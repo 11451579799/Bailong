@@ -23,7 +23,7 @@ final class FrostArt {
     static Cue cue(WhiteDragon d, float partial, float smoothYaw, float smoothClock, float ox, float oy, float oz,
             Flight.Pose pose, boolean jade) {
         int i = d.casting();
-        Move move = i > 0 ? Move.values()[i - 1] : null;
+        Move move = Move.fromCast(i);
         Vec3 headOrigin, headFwd, headUp;
         if (pose != null) {
             var sock = Flight.joint(pose, Flight.HEAD, Flight.HEAD);
@@ -38,7 +38,7 @@ final class FrostArt {
             headUp = Y;
         }
         return new Cue(move, toRadians(smoothYaw), toRadians(d.aim()), d.tickCount + partial, smoothClock,
-                d.castOrigin().subtract(d.getPosition(partial)), d.sigils(),
+                d.castOrigin().subtract(d.getPosition(partial)), move == null ? List.of() : d.sigils(),
                 Battle.phase(d.getHealth() / d.getMaxHealth()), d.flash() - partial,
                 d.posture() == Flight.ROARING ? d.clock() - partial : 0,
                 d.deathTime > 0 ? (d.deathTime + partial) / 20 : 0, ox, oy, oz, headOrigin, headFwd, headUp, pose,

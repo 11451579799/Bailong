@@ -59,6 +59,12 @@ final class Battle {
             this.damage = damage;
         }
 
+        private static final Move[] BY_ID = values();
+
+        static Move fromCast(int id) {
+            return id > 0 && id <= BY_ID.length ? BY_ID[id - 1] : null;
+        }
+
         static Move only(String token) {
             if (token == null || token.length() > 24)
                 return null;

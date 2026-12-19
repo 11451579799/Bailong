@@ -673,6 +673,8 @@ final class Flight {
     private static final class Shot {
         final Vector3f[] centers = vectors(PARTS);
         final Vector3f[] velocity = vectors(PARTS);
+        final Vector3f[] tangent = vectors(PARTS);
+        double vx, vy, vz;
         Quaternionf[] rotations;
         Vec3 origin;
         float yaw, clock;
@@ -682,12 +684,18 @@ final class Flight {
             this.yaw = yaw;
             this.clock = clock;
             rotations = pose.r;
+            vx = previous == null ? 0 : origin.x - previous.origin.x;
+            vy = previous == null ? 0 : origin.y - previous.origin.y;
+            vz = previous == null ? 0 : origin.z - previous.origin.z;
             for (int i = 0; i < PARTS; i++) {
                 centers[i].set(localPivot[i]).rotate(rotations[i]).add(pose.p[i]);
                 if (previous == null)
                     velocity[i].zero();
                 else
                     velocity[i].set(centers[i]).sub(previous.centers[i]);
+                // Use a single shared slope at both ends of adjacent Hermite spans.
+                // Only the current tick's interior knots can use lookahead.
+                tangent[i].set(velocity[i]);
             }
         }
     }
@@ -1148,6 +1156,7 @@ final class Flight {
 
     private int tier = 1;
     private boolean contact;
+    private final Spring1D engagement = new Spring1D();
     private float restLid, previousLid;
 
     float lid(float partial) {
@@ -1263,6 +1272,8 @@ final class Flight {
                 visualYaw.stepAngle(lastSubRawYaw + delta * f, 1.65f, SUB_DT);
                 subStep(visualRoot.pos(), visualYaw.val, tick - 1 + f, cast, clock - 1 + f, SUB_DT, collider, posture);
                 shots[i].capture(poseOrigin, visualYaw.val, localClock, pose, shots[i - 1]);
+                if (i > 1)
+                    blendTangents(shots[i - 1], shots[i]);
             }
         }
         lastSubRawPos = raw;
@@ -1282,23 +1293,32 @@ final class Flight {
         return prior * delta <= 0 ? 0 : 2 * prior * delta / (prior + delta);
     }
 
+    private static void blendTangents(Shot knot, Shot next) {
+        knot.vx = monotone((float) knot.vx, (float) next.vx);
+        knot.vy = monotone((float) knot.vy, (float) next.vy);
+        knot.vz = monotone((float) knot.vz, (float) next.vz);
+        for (int i = 0; i < PARTS; i++) {
+            var v = knot.velocity[i];
+            var u = next.velocity[i];
+            knot.tangent[i].set(monotone(v.x, u.x), monotone(v.y, u.y), monotone(v.z, u.z));
+        }
+    }
+
     RenderFrame interpolateClient(Vec3 raw, float t) {
         int k = Math.min(2, (int) (3 * t));
         float f = t * 3 - k;
         Shot a = shots[k], b = shots[k + 1];
-        Vec3 pivot = a.origin.lerp(b.origin, f);
+        float u = f * f * (3 - 2 * f);
+        float start = f * (1 - f) * (1 - f), end = -f * f * (1 - f);
+        Vec3 pivot = a.origin.lerp(b.origin, u).add(start * a.vx + end * b.vx,
+                start * a.vy + end * b.vy, start * a.vz + end * b.vz);
         var p = new Vector3f[PARTS];
         var r = new Quaternionf[PARTS];
-        var tangent = new Vector3f();
         var rotatedPivot = new Vector3f();
         for (int i = 0; i < PARTS; i++) {
-            var v = a.velocity[i];
-            var u = b.velocity[i];
-            tangent.set(monotone(v.x, u.x), monotone(v.y, u.y), monotone(v.z, u.z));
-            // Bound each tangent by neighbouring displacements to prevent reversal overshoot.
             r[i] = new Quaternionf(a.rotations[i]).slerp(b.rotations[i], f);
-            p[i] = new Vector3f(a.centers[i]).lerp(b.centers[i], f)
-                    .fma(f * (1 - f) * (1 - f), tangent.sub(u))
+            p[i] = new Vector3f(a.centers[i]).lerp(b.centers[i], u)
+                    .fma(start, a.tangent[i]).fma(end, b.tangent[i])
                     .sub(rotatedPivot.set(localPivot[i]).rotate(r[i]));
         }
         bindHead(p, r);
@@ -1396,6 +1416,7 @@ final class Flight {
         windSpring.reset(0f);
         pearlLag.zero();
         pearlReady = false;
+        engagement.reset(0);
         pearlX.reset(0f);
         pearlY.reset(0f);
         pearlZ.reset(0f);
@@ -1529,7 +1550,7 @@ final class Flight {
             }
         }
 
-        Move move = castId > 0 && castId <= Move.values().length ? Move.values()[castId - 1] : null;
+        Move move = Move.fromCast(castId);
         boolean isTail = move == Move.TAIL;
         float clk = move != null ? localClock : -500f;
 
@@ -1732,14 +1753,16 @@ final class Flight {
         float hold = 1f - .93f * coil;
         lastSwimMul = (.46f + .68f * pace) * hold;
         swimPhase += .114f * lastSwimMul * dt;
-        // Body and claws share this clock. Neither may drift during a hold.
-        quietPhase = (quietPhase + (.49f + .24f * pace) * hold * dt) % N;
+        // Keep a trace of motion in the hands and fins while the body is coiled.
+        quietPhase = (quietPhase + (.49f + .24f * pace) * (1f - .61f * coil) * dt) % N;
         if (!Float.isFinite(quietPhase))
             quietPhase = 0f;
 
-        float activeCastBlend = move != null
-                ? (isTail ? Math.max(action, clk >= 0f ? castBlend : 0f) : (clk >= 0f ? castBlend : 0f))
-                : 0f;
+        // Ease out of cruise before contact and unwind during the recovery echo.
+        // An interrupted cast also decays through the spring instead of jumping to idle.
+        float attackWeight = move == null ? 0f : smoother((clk + 5f) / 6f)
+                * smoother((move.duration() + 10f - clk) / 11f);
+        float activeCastBlend = engagement.step(Math.max(action, attackWeight * castBlend), 1.35f, dt);
         float swing = 45f + 4.5f * flying - roll * (50f + Math.clamp(clk * 1.35f, -20f, 14f)) + moveYaw;
         float idleTilt = 0.26f - 0.08f * flying - 0.06f * activeCastBlend;
         var root = new Quaternionf().rotationY((float) Math.toRadians(swing - yaw))
@@ -2109,7 +2132,7 @@ final class Flight {
         dip += free * fixation * body.sightDip(headUp) + pitchLead;
         dip += departure * (1f - fixation) * Math.clamp(.65f * (gamma - pitchAngle), -.30f, .30f);
         dip -= free * chest * (.17f - .03f * flying);
-        float gestureDt = contact ? dt * .055f : dt;
+        float gestureDt = contact ? dt * .72f : dt;
         float nod = nodSpring.step(dip - nearGroundHead * Math.max(0f, dip + .09f), .62f + .24f * activeCastBlend,
                 gestureDt);
         float tilt = tiltSpring.step(-.24f * bankAngle * free, (.48f - .09f * restLid), gestureDt);
@@ -2311,7 +2334,7 @@ final class Flight {
         float targetJaw = Math.max(snap, .63f * Math.max(Math.max(cry, breath), lungeCast ? .18f * roar : roar))
                 + .06f * Math.max(0f, thrustEffort);
         // Hold the bite on confirmed contact without delaying the next attack.
-        float jawOpen = jawSpring.step(Math.clamp(targetJaw, 0f, .63f), .95f, gestureDt);
+        float jawOpen = jawSpring.step(Math.clamp(targetJaw, 0f, .63f), .95f, contact ? dt * .055f : dt);
         Vector3f targetLag = new Vector3f(smoothAccel).mul(-3.8f).fma(-.36f, smoothVel);
         // An orbiting pearl has its own momentum around the turning head.
         targetLag.fma(2.3f * yawRateRad, headRight).fma(2.1f * pitchSpring.vel, headUp);

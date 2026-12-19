@@ -105,11 +105,33 @@ public final class JixueClient implements ClientModInitializer {
 
     static final class Frame extends EntityRenderState {
         Flight.Pose spine;
+        Bounds[] bounds;
         ItemStackRenderState[] parts;
         ItemStackRenderState lids;
         float lid, fade, ox, oy, oz;
         boolean hurt;
         FrostArt.Cue fx;
+    }
+
+    // Baked model extents are already relative to the item origin. Cache a sphere
+    // enclosing each rigid part, so rolling the dragon cannot clip fins at the edge.
+    private record Bounds(float x, float y, float z, double radius) {
+        static Bounds of(ItemStackRenderState part) {
+            AABB b = part.getModelBoundingBox();
+            var c = b.getCenter().scale(Flight.ITEM_SCALE);
+            double r = Math.sqrt(b.getXsize() * b.getXsize() + b.getYsize() * b.getYsize() + b.getZsize() * b.getZsize()) * (.5 * Flight.ITEM_SCALE) + .35;
+            return new Bounds((float) c.x, (float) c.y, (float) c.z, r);
+        }
+
+        boolean visible(Frame f, CameraRenderState camera, int i, org.joml.Vector3f scratch) {
+            if (camera.cullFrustum == null || i == Flight.HEAD || i == Flight.PEARL || !Double.isFinite(radius))
+                return true;
+            scratch.set(x, y, z).rotate(f.spine.r()[i]).add(f.spine.p()[i]).mul(f.fade);
+            double cx = f.x + f.ox + scratch.x, cy = f.y + f.oy + Flight.RENDER_Y_OFFSET + scratch.y;
+            double cz = f.z + f.oz + scratch.z;
+            return camera.cullFrustum.isVisible(new AABB(cx - radius, cy - radius, cz - radius,
+                    cx + radius, cy + radius, cz + radius));
+        }
     }
 
     static final class Portrait extends EntityRenderer<WhiteDragon, Frame> {
@@ -118,6 +140,7 @@ public final class JixueClient implements ClientModInitializer {
         // submeshes. Light, damage overlay and transforms remain per draw.
         private ItemStackRenderState[] cachedParts;
         private ItemStackRenderState cachedLids;
+        private Bounds[] cachedBounds;
         private DragonPalette pack, rendered;
 
         private ItemStackRenderState[] resolveParts(WhiteDragon dragon) {
@@ -140,6 +163,9 @@ public final class JixueClient implements ClientModInitializer {
             cachedLids = new ItemStackRenderState();
             items.updateForNonLiving(cachedLids, skin, ItemDisplayContext.NONE, dragon);
             rendered = selected;
+            cachedBounds = new Bounds[parts.length];
+            for (int i = 0; i < parts.length; i++)
+                cachedBounds[i] = Bounds.of(parts[i]);
             cachedParts = parts;
             return parts;
         }
@@ -163,6 +189,7 @@ public final class JixueClient implements ClientModInitializer {
         public void extractRenderState(WhiteDragon dragon, Frame f, float tick) {
             super.extractRenderState(dragon, f, tick);
             f.parts = resolveParts(dragon);
+            f.bounds = cachedBounds;
             if (dragon.flight == null)
                 dragon.flight = new Flight();
             Flight.RenderFrame rf = dragon.flight.renderFrame(dragon, tick);
@@ -185,7 +212,10 @@ public final class JixueClient implements ClientModInitializer {
             pose.scale(f.fade, f.fade, f.fade);
             int overlay = f.hurt ? OverlayTexture.pack(0, true) : OverlayTexture.NO_OVERLAY;
             if (f.spine != null) {
+                var scratch = new org.joml.Vector3f();
                 for (int i = 0; i < f.parts.length; i++) {
+                    if (!f.bounds[i].visible(f, camera, i, scratch))
+                        continue;
                     pose.pushPose();
                     var p = f.spine.p()[i];
                     pose.translate(p.x, p.y, p.z);
