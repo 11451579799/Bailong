@@ -190,6 +190,13 @@ public final class JixueClient implements ClientModInitializer {
                     var p = f.spine.p()[i];
                     pose.translate(p.x, p.y, p.z);
                     pose.rotate(f.spine.r()[i]);
+                    if (i == Flight.PEARL) {
+                        // Scale about the bead's centre so its orbit and lightning stay aligned.
+                        var pivot = Flight.pearlPivot();
+                        pose.translate(pivot.x, pivot.y, pivot.z);
+                        pose.scale(.90f, .90f, .90f);
+                        pose.translate(-pivot.x, -pivot.y, -pivot.z);
+                    }
                     if (i == Flight.HEAD && f.lid > .015f) {
                         var down = Flight.lidShift(f.lid);
                         pose.pushPose();

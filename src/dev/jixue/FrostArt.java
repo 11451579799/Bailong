@@ -413,13 +413,13 @@ final class FrostArt {
             Vec3 radial = dir(angle);
             Vec3 tip = pearl.add(radial.scale(.96 + 1.24 * (1 - power))).add(0, .83 * sin(angle * 2), 0);
             Vec3 foot = pearl.add(dir(angle + .82).scale(.85)).add(0, .55 * cos(angle * 2), 0);
-            stepBolt(foot, tip, .052 + .057 * power, tint, power, 4, i + 41);
+            stepBolt(foot, tip, .052 + .057 * power, tint, .82 * power, 4, i + 41);
         }
         if (power > .57) {
             for (int i = 0; i < 2; i++) {
                 var points = Flight.WHISKERS[i];
                 Vec3 start = anchor(5 + i, points[points.length / 2]);
-                stepBolt(start, pearl, .084, CYAN, smooth((power - .57) / .43), 8, 63 + i);
+                stepBolt(start, pearl, .084, CYAN, .82 * smooth((power - .57) / .43), 8, 63 + i);
             }
         }
     }

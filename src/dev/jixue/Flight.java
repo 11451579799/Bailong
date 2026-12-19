@@ -807,6 +807,10 @@ final class Flight {
         }
     }
 
+    static Vector3f pearlPivot() {
+        return new Vector3f(localPivot[PEARL]);
+    }
+
     static Vector3f joint(Pose pose, int parent, int joint) {
         return new Vector3f(localPivot[joint]).rotate(pose.r[parent]).add(pose.p[parent]);
     }
@@ -2488,7 +2492,7 @@ final class Flight {
             Vector3f spin = new Vector3f(localPivot[PEARL]).rotate(rot[PEARL]);
             Vector3f palm = new Vector3f(localPivot[PEARL_PALM]).rotate(rot[PEARL_PALM]).add(pos[PEARL_PALM]);
             Vector3f target = new Vector3f(palm).fma(-.46f, curTangents[attach[PEARL_PALM]])
-                    .add(0, -2.04f + .14f * (float) Math.sin(swimPhase * 1.6f), 0);
+                    .add(0, -2.04f + .11f * (float) Math.sin(swimPhase * 1.6f), 0);
             // Draw the pearl to the muzzle for the lightning sequence, then return it gradually.
             if (move == Move.THUNDER || move == Move.ECLIPSE || move == Move.PETAL) {
                 float release = move == Move.THUNDER ? 30f : 24f;
