@@ -1,0 +1,14 @@
+/build/
+*.blend1
+__pycache__/
+/art/motion.bin
+
+/*.jar
+/*.zip
+*.db
+*.log
+/art/Jixue-before-*.blend
+.env
+.env.*
+*.key
+*.pem

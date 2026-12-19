@@ -1,0 +1,22 @@
+{
+  "schemaVersion": 1,
+  "id": "setsu",
+  "version": "1.0.0+26.4",
+  "name": "霁雪 · 龙娘",
+  "license": "All-Rights-Reserved",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.setsu.Setsu"
+    ],
+    "client": [
+      "dev.setsu.Portrait"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "minecraft": "~26.4",
+    "java": ">=25",
+    "fabric-api": "*"
+  }
+}

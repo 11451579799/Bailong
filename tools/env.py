@@ -1,0 +1,38 @@
+"""Offline build helpers for a local 26.4 Fabric installation. No launcher profile secrets."""
+import os,sys,zipfile,shutil,subprocess,json,pathlib
+from pathlib import Path
+root=Path(__file__).resolve().parents[1]
+out=root/'build'
+out.mkdir(exist_ok=True)
+os.chdir(root)
+home=Path(os.getenv('MC_HOME',r'D:\minecraft\.minecraft'))
+version=os.getenv('MC_VERSION_DIR','26.4-Fabric_0.20.1')
+ver=home/'versions'/version
+jdk=Path(os.getenv('JIXUE_JDK',r'C:\Program Files\Java\jdk-25.0.5.1'))/'bin'
+def binary(name):
+    return str(jdk/(name+('.exe' if os.name=='nt' else '')))
+spec=json.loads((ver/(version+'.json')).read_text(encoding='utf-8'))
+def library(d):
+    if 'artifact' in d.get('downloads',{}):return home/'libraries'/d['downloads']['artifact']['path']
+    g,n,v=d['name'].split(':')[:3]
+    return home/'libraries'/g.replace('.','/')/n/v/(n+'-'+v+'.jar')
+def classpath():
+    arr=[ver/(version+'.jar')]
+    for mod in spec['libraries']:
+        jar=library(mod)
+        if ':natives-' in mod['name'] and not mod['name'].endswith('natives-windows'):continue
+        if jar.is_file() and 'osx-' not in mod['name']:arr.append(jar)
+    return list(dict.fromkeys(arr))
+def cp(paths):return os.pathsep.join(map(str,paths))
+def fab():
+    return next((ver/'mods').glob('fabric-api-*.jar'))
+def deps():
+    jars=[]
+    with zipfile.ZipFile(fab()) as z:
+        for f in json.loads(z.read('fabric.mod.json'))['jars']:
+            jar=out/'deps'/Path(f['file']).name
+            jar.parent.mkdir(exist_ok=True)
+            if not jar.exists() or jar.stat().st_size!=z.getinfo(f['file']).file_size:
+                jar.write_bytes(z.read(f['file']))
+            jars.append(jar)
+    return jars
