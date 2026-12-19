@@ -1,0 +1,27 @@
+{
+  "schemaVersion": 1,
+  "id": "jixue",
+  "version": "1.0.0+26.4",
+  "name": "霁雪 · 白龙降世 | Jixue",
+  "description": "A three-phase white dragon with breakable terrain, optional Setsu integration, and optional local Sign in with ChatGPT for tactics.",
+  "license": "All-Rights-Reserved",
+  "icon": "assets/jixue/crest.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.jixue.Jixue"
+    ],
+    "client": [
+      "dev.jixue.JixueClient"
+    ]
+  },
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "minecraft": "~26.4",
+    "java": ">=25",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "setsu": "*"
+  }
+}

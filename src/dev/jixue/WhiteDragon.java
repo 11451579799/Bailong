@@ -1,0 +1,1746 @@
+package dev.jixue;
+
+import java.util.*;
+import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.core.particles.*;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.syncher.*;
+import net.minecraft.server.level.*;
+import net.minecraft.sounds.*;
+import net.minecraft.util.Mth;
+import net.minecraft.world.BossEvent;
+import net.minecraft.world.damagesource.DamageSource;
+import net.minecraft.world.effect.*;
+import net.minecraft.world.entity.*;
+import net.minecraft.world.entity.ai.attributes.*;
+import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.item.*;
+import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.block.state.BlockState;
+import net.minecraft.world.level.levelgen.Heightmap;
+import net.minecraft.world.level.storage.*;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.VoxelShape;
+import dev.jixue.Battle.Move;
+
+/** Position and collision box represent the head. All attacks are resolved by the logical server. */
+public final class WhiteDragon extends Monster {
+    private static final EntityDataAccessor<Float> YAW = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Float> AIM = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Integer> CAST = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Integer> CLOCK = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Integer> FLASH = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Float> FLOOR = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Integer> POSTURE = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.INT);
+    // Only the visible player's entity id is needed. AIM stays locked to the telegraph.
+    private static final EntityDataAccessor<Integer> WATCH = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Integer> POINTS = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Boolean> PARTS_ACTIVE = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.BOOLEAN);
+    private static final List<EntityDataAccessor<org.joml.Vector3fc>> STAMPS = java.util.stream.IntStream.range(0, 6)
+            .mapToObj(i -> SynchedEntityData.defineId(WhiteDragon.class, EntityDataSerializers.VECTOR3)).toList();
+
+    // Preserve sub-block accuracy even near the world border.
+    private static final EntityDataAccessor<Long> CAST_X = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.LONG);
+    private static final EntityDataAccessor<Long> CAST_Z = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.LONG);
+    // A successful blow arrests the decorative motion only. The attack clock
+    // and player physics continue on the server's normal ticks.
+    private static final EntityDataAccessor<Integer> CONTACT = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.INT);
+
+    int contact() {
+        return entityData.get(CONTACT);
+    }
+
+    Vec3 castOrigin() {
+        return new Vec3(Double.longBitsToDouble(entityData.get(CAST_X)), floor(),
+                Double.longBitsToDouble(entityData.get(CAST_Z)));
+    }
+
+    int clock() {
+        return entityData.get(CLOCK);
+    }
+
+    int flash() {
+        return entityData.get(FLASH);
+    }
+
+    float floor() {
+        return entityData.get(FLOOR);
+    }
+
+    int posture() {
+        return entityData.get(POSTURE);
+    }
+
+    float aim() {
+        return entityData.get(AIM);
+    }
+
+    Vec3 watchedEye() {
+        int id = entityData.get(WATCH);
+        if (id < 0)
+            return null;
+        Entity e = level().getEntity(id);
+        return e instanceof net.minecraft.world.entity.player.Player p && p.isAlive() && !p.isSpectator()
+                && !p.isCreative()
+                        ? p.getEyePosition()
+                        : null;
+    }
+
+    List<Vec3> sigils() {
+        List<Vec3> r = new ArrayList<>();
+        for (int i = 0; i < entityData.get(POINTS); i++) {
+            var v = entityData.get(STAMPS.get(i));
+            r.add(new Vec3(v.x(), v.y(), v.z()));
+        }
+        return r;
+    }
+
+    private void syncSigils() {
+        entityData.set(FLOOR, (float) ground);
+        entityData.set(POINTS, marks.size());
+        for (int i = 0; i < marks.size(); i++) {
+            Vec3 v = marks.get(i).subtract(launch);
+            entityData.set(STAMPS.get(i),
+                    new org.joml.Vector3f((float) v.x, (float) (marks.get(i).y - ground), (float) v.z));
+        }
+    }
+
+    private int echo, stance, broken, openUntil;
+    private final Battle.Chain chain = new Battle.Chain();
+    private final DragonTerrain terrain = new DragonTerrain();
+    private int rite, riteLength, shieldTicks, flybyCooldown;
+    private boolean introduced, breaching, heavyFrame, impactPending, crashPending;
+    private Vec3 flybyGoal, impact;
+    private int flybyTicks;
+    private boolean gustFired;
+    private static final String[] TITLES = { "", "云海初醒", "寒潮覆野", "霜天无极" };
+    private static final BossEvent.BossBarColor[] COLORS = { null, BossEvent.BossBarColor.WHITE,
+            BossEvent.BossBarColor.BLUE, BossEvent.BossBarColor.PURPLE };
+    private final ServerBossEvent bar = new ServerBossEvent(UUID.randomUUID(), Component.literal("霁雪 · 白龙"), COLORS[1],
+            BossEvent.BossBarOverlay.NOTCHED_10);
+    private final Set<UUID> touched = new HashSet<>();
+    private final Map<UUID, Integer> lastContact = new HashMap<>();
+    private final List<Vec3> marks = new ArrayList<>();
+    private Vec3 home, goal, axis = new Vec3(0, 0, 1), launch = Vec3.ZERO, dashStart = Vec3.ZERO, dashP0 = Vec3.ZERO,
+            dashP1 = Vec3.ZERO, dashP2 = Vec3.ZERO, lanceStart2 = Vec3.ZERO, lanceGoal2 = Vec3.ZERO,
+            velocity = Vec3.ZERO, accel = Vec3.ZERO;
+    private int phase = 1, turn, wind, windTotal = 40, active, rest, wait = 48;
+    private double ground, smoothTerrainY, groundClearance = 4.0;
+    private boolean terrainInit;
+    private Move cast, last;
+    private boolean lastHit, landed, assisted;
+    private float incoming;
+    private float yawVel, castYaw, lanceYaw2;
+    private static final BlockParticleOption BLUE_ICE_SHARD = new BlockParticleOption(ParticleTypes.BLOCK,
+            Blocks.BLUE_ICE.defaultBlockState());
+    private static final BlockParticleOption ICE_PILLAR = new BlockParticleOption(ParticleTypes.DUST_PILLAR,
+            Blocks.PACKED_ICE.defaultBlockState());
+    private static final DustColorTransitionOptions FROST_SPARK = new DustColorTransitionOptions(0x7AFFEE, 0xFFBD56,
+            1.15F);
+    private double orbit, idlePhase, idleBearing;
+    private int orbitHand = 1;
+    private int idle;
+    private boolean watchingFoe, resyncOrbit;
+    private UUID quarry;
+
+    // Client-side interpolated heading state for silky 60-240fps rendering.
+    private float renderPrevHeading, renderCurHeading;
+    private boolean headingInit;
+
+    // Server-side 16-part articulated hitboxes & self-physics proxy.
+    private final DragonPart[] parts = new DragonPart[Flight.PART_COUNT];
+    private Flight serverFlight;
+    private int lastStanceTick = -1;
+    private UUID lastStanceAttacker;
+    private float lastStanceGain;
+
+    public WhiteDragon(EntityType<? extends WhiteDragon> type, Level world) {
+        super(type, world);
+        setNoGravity(true);
+        setPersistenceRequired();
+        xpReward = 140;
+    }
+
+    public static AttributeSupplier.Builder attributes() {
+        return Monster.createMonsterAttributes().add(Attributes.MAX_HEALTH, 360)
+                .add(Attributes.ARMOR, 7).add(Attributes.ATTACK_DAMAGE, 10).add(Attributes.FOLLOW_RANGE, 56)
+                .add(Attributes.MOVEMENT_SPEED, .28).add(Attributes.KNOCKBACK_RESISTANCE, 1);
+    }
+
+    /** Small 2-tick interpolation buffer prevents periodic 400-tick sync jumps while C2 springs absorb phase beats. */
+    @Override
+    protected InterpolationHandler createInterpolationHandler() {
+        return SteppedInterpolationHandler.create(this, 2);
+    }
+
+    @Override
+    protected void defineSynchedData(SynchedEntityData.Builder b) {
+        super.defineSynchedData(b);
+        b.define(CAST_X, 0L);
+        b.define(CAST_Z, 0L);
+        b.define(YAW, 0F);
+        b.define(AIM, 0F);
+        b.define(CAST, 0);
+        b.define(CLOCK, 0);
+        b.define(FLASH, 0);
+        b.define(FLOOR, 0F);
+        b.define(POSTURE, 0);
+        b.define(POINTS, 0);
+        b.define(WATCH, -1);
+        b.define(PARTS_ACTIVE, false);
+        b.define(CONTACT, 0);
+        for (var key : STAMPS)
+            b.define(key, new org.joml.Vector3f());
+    }
+
+    void face(float yaw) {
+        entityData.set(YAW, yaw);
+        setYRot(yaw);
+        setYHeadRot(yaw);
+        setYBodyRot(yaw);
+    }
+
+    Flight flight;
+
+    @Override
+    public boolean isPickable() {
+        return !entityData.get(PARTS_ACTIVE);
+    }
+
+    @Override
+    public void tick() {
+        super.tick();
+        if (level() instanceof ServerLevel s) {
+            if (isAlive())
+                updateServerPhysics(s);
+            else
+                discardParts();
+            return;
+        }
+        float h = heading();
+        if (!headingInit) {
+            renderPrevHeading = renderCurHeading = h;
+            headingInit = true;
+        } else {
+            renderPrevHeading = renderCurHeading;
+            renderCurHeading = h;
+        }
+        if (flight == null)
+            flight = new Flight();
+        flight.clientTickFallback(this);
+    }
+
+    float heading() {
+        return entityData.get(YAW);
+    }
+
+    float heading(float partial) {
+        if (!headingInit)
+            return heading();
+        float delta = (float) Math.IEEEremainder(renderCurHeading - renderPrevHeading, 360F);
+        return renderPrevHeading + delta * Math.clamp(partial, 0F, 1F);
+    }
+
+    int casting() {
+        return entityData.get(CAST);
+    }
+
+    private static double smoothstep(double x) {
+        x = Math.clamp(x, 0.0, 1.0);
+        return x * x * (3.0 - 2.0 * x);
+    }
+
+    /** Thrust acts on the previous tick's momentum. Never snap to a sampled position, even on collision. */
+    private void drive(Vec3 desired, double thrust, double response, double drag) {
+        Vec3 force = desired.subtract(velocity);
+        double mag = force.length();
+        if (mag > thrust)
+            force = force.scale(thrust / mag);
+        accel = accel.lerp(force, response);
+        velocity = velocity.scale(1 - drag).add(accel);
+    }
+
+    private void charge(ServerLevel s, Vec3 end, int step, int duration, float yaw) {
+        Vec3 to = end.subtract(position());
+        double left = to.length(), time = Math.max(1, duration - step);
+        // Launch fast, coast through the bite, then trade forward momentum for lift.
+        double speed = Math.min(3.25, Math.min(.82 + step * .88, Math.max(.42, left / time * 1.48)));
+        double lift = smoothstep((step - duration + 4) / 4.);
+        Vec3 desired = to.normalize().scale(speed).add(0, .32 * lift - .13 * (1 - lift), 0);
+        if (to.horizontal().dot(Vec3.directionFromRotation(0, yaw)) < 0)
+            desired = Vec3.directionFromRotation(0, yaw).scale(.62).add(0, .24, 0);
+        if (!terrain.allowed(s)) {
+            double floor = bilinearTerrain(s, getX() + desired.x, getZ() + desired.z, getY());
+            desired = desired.with(Direction.Axis.Y, Math.max(desired.y, Math.min(.68, floor + .35 - getY())));
+        }
+        drive(desired, step < 3 ? 1.06 : .66, .72, .035);
+        if (velocity.horizontalDistanceSqr() > .002)
+            look(velocity, 15F, 3.4F);
+        else
+            lookYaw(yaw, 12F, 2.6F);
+    }
+
+    private void plunge(Vec3 center, int remaining) {
+        Vec3 delta = center.subtract(position());
+        double speed = Math.clamp(delta.length() / Math.max(1, remaining) * 1.5, .3, 2.85);
+        drive(delta.normalize().scale(speed), .87, .69, .055);
+        if (velocity.horizontalDistanceSqr() > .02)
+            look(velocity, 9, 1.8F);
+    }
+
+    private static Vec3 bezier(Vec3 p0, Vec3 p1, Vec3 p2, Vec3 p3, double t) {
+        double u = 1.0 - t;
+        return p0.scale(u * u * u).add(p1.scale(3 * u * u * t)).add(p2.scale(3 * u * t * t)).add(p3.scale(t * t * t));
+    }
+
+    private void look(Vec3 dir, float maxSpeed, float maxAccel) {
+        if (dir.horizontalDistanceSqr() < .0001)
+            return;
+        lookYaw((float) Math.toDegrees(Math.atan2(-dir.x, dir.z)), maxSpeed, maxAccel);
+    }
+
+    private void lookYaw(float wanted, float maxSpeed, float maxAccel) {
+        float delta = (float) Math.IEEEremainder(wanted - heading(), 360F);
+        double spd = velocity.horizontalDistance();
+        float aeroMax = (float) (maxSpeed / (1.0 + 0.45 * spd));
+        float desiredVel = Math.clamp(delta * 0.24F, -aeroMax, aeroMax);
+        float dv = Math.clamp(desiredVel - yawVel, -maxAccel, maxAccel);
+        yawVel += dv;
+        if (Math.abs(delta) < 0.10F && Math.abs(yawVel) < 0.15F) {
+            yawVel = 0F;
+            face(wanted);
+            return;
+        }
+        face(heading() + yawVel);
+    }
+
+    // Allow a free pass to coast after a power stroke. Keep the original
+    // stopping authority at obstacles, on reversals and near the waypoint.
+    private void cruise(Vec3 dst, double speed, double maxAccel, double slowRadius, float yawLimit, float yawAccel) {
+        Vec3 path = dst.subtract(position());
+        double coast = PursuitPath.coast(path, velocity, speed, slowRadius);
+        steer(dst, coast, maxAccel, slowRadius);
+        if (velocity.horizontalDistanceSqr() < .003) {
+            yawVel *= .75f;
+            return;
+        }
+        // Look a few ticks into the bend, with bounded lead through reversals.
+        Vec3 nose = PursuitPath.lead(velocity, path);
+        look(nose, yawLimit, yawAccel);
+    }
+
+    /** Aerodynamic flight steering: finite-jerk thrust, anisotropic quadratic drag, PE<->KE exchange, and ground-effect cushion. */
+    private void steer(Vec3 dst, double maxSpeed, double maxAccel, double slowRadius) {
+        Vec3 d = dst.subtract(position());
+        double dist = d.length();
+        Vec3 desired;
+        if (dist < 0.015) {
+            desired = Vec3.ZERO;
+        } else {
+            double ramp = dist >= slowRadius ? 1.0 : smoothstep(dist / Math.max(0.5, slowRadius));
+            desired = d.scale((maxSpeed * ramp) / dist);
+        }
+        double speed = velocity.length();
+        Vec3 dragAccel = Vec3.ZERO;
+        Vec3 gravAccel = Vec3.ZERO;
+        if (speed > 1e-3) {
+            Vec3 nose = Vec3.directionFromRotation(0, heading());
+            Vec3 velDir = velocity.scale(1.0 / speed);
+            Vec3 fwdAxis = nose.scale(0.55).add(velDir.scale(0.45));
+            double fLen = fwdAxis.length();
+            fwdAxis = fLen > 1e-5 ? fwdAxis.scale(1.0 / fLen) : velDir;
+            Vec3 vPar = fwdAxis.scale(velocity.dot(fwdAxis));
+            Vec3 vPerp = velocity.subtract(vPar);
+            dragAccel = vPar.scale(-0.055 * vPar.length()).add(vPerp.scale(-0.26 * vPerp.length() - 0.09));
+            double climbFactor = velDir.y < 0.0 ? 1.0 : 0.60;
+            double gEff = 0.011;
+            gravAccel = velDir.scale(-gEff * climbFactor * velDir.y * smoothstep((speed - 0.08) / 0.18));
+        }
+        double ge = 0.0;
+        if (desired.y >= -0.05 && speed > 0.12 && groundClearance < 3.6) {
+            ge = 0.0075 * smoothstep((3.6 - groundClearance) / 2.2) * smoothstep((speed - 0.10) / 0.20);
+        }
+        Vec3 targetAccel = desired.subtract(velocity);
+        double aLen = targetAccel.length();
+        if (aLen > maxAccel)
+            targetAccel = targetAccel.scale(maxAccel / aLen);
+        accel = accel.lerp(targetAccel, 0.42);
+        velocity = velocity.add(accel).add(dragAccel).add(gravAccel).add(0, ge, 0);
+        double vLen = velocity.length();
+        // Preserve glide on a change of gait, including the first recovery tick.
+        double cap = Math.max(maxSpeed * 1.35, speed * .80);
+        if (vLen > cap)
+            velocity = velocity.scale(cap / vLen);
+    }
+
+    private double terrainTop(ServerLevel s, double x, double z, double refY) {
+        int bx = Mth.floor(x), bz = Mth.floor(z);
+        // Cruise altitude is above the local cave probe. Resolve open sky
+        // against the surface, never against a fictitious floor six blocks down.
+        int surface = s.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz);
+        if (surface > s.getMinY() && surface < refY - 11)
+            return surface;
+        int top = Math.min(s.getMaxY() - 1, Mth.floor(refY) + 4);
+        int bot = Math.max(s.getMinY(), Mth.floor(refY) - 12);
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int y = top; y >= bot; y--) {
+            BlockState st = s.getBlockState(pos.set(bx, y, bz));
+            if (st.isAir())
+                continue;
+            VoxelShape shape = st.getCollisionShape(s, pos);
+            if (!shape.isEmpty())
+                return y + shape.max(Direction.Axis.Y);
+        }
+        return refY - 6.0;
+    }
+
+    private double bilinearTerrain(ServerLevel s, double x, double z, double refY) {
+        double gx = x - 0.5, gz = z - 0.5;
+        int x0 = Mth.floor(gx), z0 = Mth.floor(gz);
+        double fx = gx - x0, fz = gz - z0;
+        double h00 = terrainTop(s, x0 + 0.5, z0 + 0.5, refY);
+        double h10 = terrainTop(s, x0 + 1.5, z0 + 0.5, refY);
+        double h01 = terrainTop(s, x0 + 0.5, z0 + 1.5, refY);
+        double h11 = terrainTop(s, x0 + 1.5, z0 + 1.5, refY);
+        double base = Math.min(Math.min(h00, h10), Math.min(h01, h11));
+        h00 = Math.min(h00, base + 2.5);
+        h10 = Math.min(h10, base + 2.5);
+        h01 = Math.min(h01, base + 2.5);
+        h11 = Math.min(h11, base + 2.5);
+        double hx0 = h00 + (h10 - h00) * fx;
+        double hx1 = h01 + (h11 - h01) * fx;
+        return hx0 + (hx1 - hx0) * fz;
+    }
+
+    /** Keeps flight waypoints safely above bilinear terrain with forward lookahead so climbs/dives are silky smooth. */
+    private Vec3 safePoint(ServerLevel s, Vec3 target, double minClearance) {
+        double here = bilinearTerrain(s, target.x, target.z, target.y);
+        Vec3 hVel = velocity.horizontal();
+        double sampleY = here;
+        if (hVel.lengthSqr() > 0.0025) {
+            Vec3 ahead = target.add(hVel.normalize().scale(5.0));
+            double front = bilinearTerrain(s, ahead.x, ahead.z, target.y);
+            sampleY = Math.max(here, here * 0.45 + front * 0.55);
+        }
+        if (!terrainInit) {
+            smoothTerrainY = sampleY;
+            terrainInit = true;
+        } else {
+            double dy = Math.clamp(sampleY - smoothTerrainY, -0.6, 0.6);
+            smoothTerrainY += dy * 0.28;
+        }
+        double floorY = Math.max(here, smoothTerrainY);
+        groundClearance = Math.max(0.0, getY() - floorY);
+        double y = Math.max(target.y, floorY + minClearance);
+        int bx = Mth.floor(target.x), bz = Mth.floor(target.z);
+        BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
+        for (int dy = 2; dy <= 5; dy++) {
+            int cy = Mth.floor(y) + dy;
+            if (cy >= s.getMaxY())
+                break;
+            BlockState st = s.getBlockState(pos.set(bx, cy, bz));
+            if (!st.isAir() && !st.getCollisionShape(s, pos).isEmpty()) {
+                y = Math.min(y, cy - 3.6);
+                y = Math.max(y, floorY + 1.4);
+                break;
+            }
+        }
+        Vec3 out = new Vec3(target.x, y, target.z);
+        AABB box = getDimensions(getPose()).makeBoundingBox(out);
+        if (!s.noBlockCollision(this, box)) {
+            for (double lift = 1.5; lift <= 6.0; lift += 1.5) {
+                Vec3 higher = out.add(0, lift, 0);
+                if (s.noBlockCollision(this, getDimensions(getPose()).makeBoundingBox(higher)))
+                    return higher;
+            }
+        }
+        return out;
+    }
+
+    @Override
+    public void startSeenByPlayer(ServerPlayer p) {
+        super.startSeenByPlayer(p);
+        if (distanceToSqr(p) < 64 * 64)
+            bar.addPlayer(p);
+    }
+
+    @Override
+    public void stopSeenByPlayer(ServerPlayer p) {
+        super.stopSeenByPlayer(p);
+        bar.removePlayer(p);
+    }
+
+    @Override
+    public void onRemoval(Entity.RemovalReason why) {
+        discardParts();
+        bar.removeAllPlayers();
+        super.onRemoval(why);
+    }
+
+    @Override
+    public boolean isPushable() {
+        return false;
+    }
+
+    @Override
+    public boolean causeFallDamage(double f, float m, DamageSource d) {
+        return false;
+    }
+
+    @Override
+    public void travel(Vec3 ignored) {
+        if (level() instanceof ServerLevel s && isAlive() && !isNoAi()) {
+            // Vanilla collision must see the cleared leading edge on this very tick.
+            terrain.breach(s, this, velocity, heavyFrame);
+            setDeltaMovement(velocity);
+            move(MoverType.SELF, velocity);
+            setDeltaMovement(Vec3.ZERO);
+        }
+    }
+
+    @Override
+    protected void addAdditionalSaveData(ValueOutput v) {
+        super.addAdditionalSaveData(v);
+        Vec3 h = home == null ? position() : home;
+        v.putDouble("NestX", h.x);
+        v.putDouble("NestY", h.y);
+        v.putDouble("NestZ", h.z);
+        v.putFloat("FacingCloud", heading());
+        v.putInt("Turn", turn);
+        v.putInt("CloudPhase", phase);
+        v.putBoolean("Awakened", introduced);
+        v.putBoolean("ShapedArena", terrain.shapedArena);
+    }
+
+    @Override
+    protected void readAdditionalSaveData(ValueInput v) {
+        super.readAdditionalSaveData(v);
+        // /summon can deserialize before it applies the requested position.
+        // Only restore an explicit nest. Otherwise initialize it on first AI tick.
+        double nx = v.getDoubleOr("NestX", Double.NaN), ny = v.getDoubleOr("NestY", Double.NaN),
+                nz = v.getDoubleOr("NestZ", Double.NaN);
+        home = Double.isFinite(nx) && Double.isFinite(ny) && Double.isFinite(nz) ? new Vec3(nx, ny, nz) : null;
+        float f = v.getFloatOr("FacingCloud", getYRot());
+        face(f);
+        entityData.set(AIM, f);
+        turn = v.getIntOr("Turn", 0);
+        phase = Math.clamp(v.getIntOr("CloudPhase", 1), 1, 3);
+        introduced = v.getBooleanOr("Awakened", turn > 0);
+        terrain.shapedArena = v.getBooleanOr("ShapedArena", false);
+        bar.setColor(COLORS[phase]);
+    }
+
+    @Override
+    protected SoundEvent getHurtSound(DamageSource d) {
+        return SoundEvents.ENDER_DRAGON_HURT;
+    }
+
+    @Override
+    protected SoundEvent getDeathSound() {
+        return SoundEvents.ENDER_DRAGON_DEATH;
+    }
+
+    @Override
+    protected void dropCustomDeathLoot(ServerLevel level, DamageSource src, boolean playerKill) {
+        super.dropCustomDeathLoot(level, src, playerKill);
+        if (playerKill) {
+            spawnAtLocation(level, new ItemStack(Jixue.HEART));
+            spawnAtLocation(level, new ItemStack(Items.PRISMARINE_CRYSTALS, 6 + random.nextInt(5)));
+        }
+    }
+
+    @Override
+    public boolean hurtServer(ServerLevel world, DamageSource source, float amount) {
+        Entity attacker = source.getEntity();
+        if (attacker == this || (attacker instanceof DragonPart dp && dp.isPartOf(this)))
+            return false;
+        float before = getHealth();
+        boolean took = super.hurtServer(world, source, amount * (broken > 0 ? 1.8F : rest > 0 ? 1.35F : 1F));
+        if (took) {
+            incoming += Math.max(0, before - getHealth());
+            bar.setProgress(Math.clamp(getHealth() / getMaxHealth(), 0F, 1F));
+        }
+        if (took && attacker instanceof ServerPlayer && isAlive() && broken == 0) {
+            stance += Math.min(25, Math.round((before - getHealth()) * (wind > 0 ? 1.65F : 1F)));
+            if (stance >= 100 && rite == 0)
+                shatter(world);
+        }
+        return took;
+    }
+
+    boolean hurtPart(ServerLevel world, DragonPart part, DamageSource source, float amount) {
+        Entity attacker = source.getEntity();
+        if (attacker == this || (attacker instanceof DragonPart dp && dp.isPartOf(this)))
+            return false;
+        Flight.PartSpec spec = part.spec();
+        float postureMult = part.isWeakpoint()
+                ? (broken > 0 ? 1.8F : rest > 0 ? 1.35F : 1.0F)
+                : (broken > 0 ? 1.35F : rest > 0 ? 1.15F : 1.0F);
+        float before = getHealth();
+        boolean took = super.hurtServer(world, source, amount * spec.damageScale() * postureMult);
+        if (!took)
+            return false;
+        float dealt = Math.max(0F, before - getHealth());
+        incoming += dealt;
+        bar.setProgress(Math.clamp(getHealth() / getMaxHealth(), 0F, 1F));
+        if (attacker instanceof ServerPlayer sp && isAlive() && broken == 0) {
+            float rawStance = Math.round(dealt * (wind > 0 ? 1.65F : 1.0F)) * spec.stanceScale();
+            float gain = Math.clamp(rawStance, 1F, 25F);
+            if (tickCount != lastStanceTick || !sp.getUUID().equals(lastStanceAttacker)) {
+                lastStanceTick = tickCount;
+                lastStanceAttacker = sp.getUUID();
+                lastStanceGain = 0F;
+            }
+            if (gain > lastStanceGain) {
+                stance += Math.round(gain - lastStanceGain);
+                lastStanceGain = gain;
+                if (stance >= 100 && rite == 0)
+                    shatter(world);
+            }
+        }
+        Vec3 hitPos = part.center();
+        if (part.isWeakpoint()) {
+            world.sendParticles(ParticleTypes.CRIT, hitPos.x, hitPos.y, hitPos.z, 8, 0.35, 0.35, 0.35, 0.12);
+            world.sendParticles(ParticleTypes.END_ROD, hitPos.x, hitPos.y, hitPos.z, 4, 0.25, 0.25, 0.25, 0.04);
+            if (broken > 0 || rest > 0)
+                playSound(SoundEvents.RESPAWN_ANCHOR_DEPLETE, .55F, .82F);
+        } else {
+            world.sendParticles(BLUE_ICE_SHARD, hitPos.x, hitPos.y, hitPos.z, 6, 0.35, 0.35, 0.35, 0.09);
+            world.sendParticles(ParticleTypes.SNOWFLAKE, hitPos.x, hitPos.y, hitPos.z, 5, 0.30, 0.30, 0.30, 0.04);
+        }
+        return true;
+    }
+
+    private void ensureParts(ServerLevel s) {
+        boolean ready = true;
+        for (int i = 0; i < Flight.PART_COUNT; i++) {
+            DragonPart part = parts[i];
+            if (part == null || part.isRemoved()) {
+                part = new DragonPart(Jixue.PART, s);
+                part.attach(this, i);
+                Vec3 c = serverFlight != null ? serverFlight.partCenter(position(), i)
+                        : position().add(0, Flight.RENDER_Y_OFFSET, 0);
+                part.syncToCenter(c);
+                part.setOldPosAndRot();
+                if (s.addFreshEntity(part))
+                    parts[i] = part;
+                else {
+                    parts[i] = null;
+                    ready = false;
+                }
+            }
+        }
+        if (entityData.get(PARTS_ACTIVE) != ready)
+            entityData.set(PARTS_ACTIVE, ready);
+    }
+
+    private void discardParts() {
+        for (int i = 0; i < parts.length; i++) {
+            if (parts[i] != null && !parts[i].isRemoved())
+                parts[i].discard();
+            parts[i] = null;
+        }
+        if (!level().isClientSide() && entityData.get(PARTS_ACTIVE))
+            entityData.set(PARTS_ACTIVE, false);
+    }
+
+    private void updateServerPhysics(ServerLevel s) {
+        if (serverFlight == null)
+            serverFlight = new Flight();
+        serverFlight.stepServer(this);
+        org.joml.Vector3f push = serverFlight.headTerrainPush();
+        if (push.lengthSquared() > 1e-4f) {
+            velocity = velocity.add(push.x * 0.25, Math.max(0.0, push.y * 0.30), push.z * 0.25);
+        }
+        ensureParts(s);
+        for (int i = 0; i < Flight.PART_COUNT; i++) {
+            if (parts[i] != null && !parts[i].isRemoved()) {
+                parts[i].syncToCenter(serverFlight.partCenter(position(), i));
+            }
+        }
+        boolean fighting = quarry != null && rite == 0 && !isNoAi();
+        if (fighting) {
+            if (impactPending) {
+                // Never excavate remote ground if a protected roof stopped the dive.
+                if (Math.abs(getY() - ground) < 3.8 && position().subtract(launch).horizontalDistance() < 3.5)
+                    impact = new Vec3(launch.x, ground, launch.z);
+                impactPending = false;
+            }
+            if (crashPending && goal != null && getY() <= goal.y + .45) {
+                impact = new Vec3(getX(), goal.y - .35, getZ());
+                crashPending = false;
+            }
+        }
+        int eclipseTick = fighting && cast == Move.ECLIPSE && active > 0 ? clock() - 48 : -1;
+        terrain.tick(s, this, parts, heavyFrame, fighting ? impact : null, eclipseTick);
+        resolveBodyPhysics(s);
+    }
+
+    boolean clearMovingSpine(Vec3 origin, org.joml.Vector3f[] next, org.joml.Vector3f[] previous,
+            org.joml.Vector3f travel) {
+        return level() instanceof ServerLevel s && terrain.clearSpine(s, this, origin, next, previous, travel);
+    }
+
+    private void resolveBodyPhysics(ServerLevel s) {
+        if (serverFlight == null || !serverFlight.hasPose())
+            return;
+        if ((tickCount & 31) == 0)
+            lastContact.values().removeIf(t -> tickCount - t >= 8);
+        AABB bounds = serverFlight.worldBounds();
+        List<LivingEntity> entities = s.getEntitiesOfClass(LivingEntity.class, bounds,
+                e -> e.isAlive() && !e.isSpectator() && e != this && !Regent.isMaiden(e));
+        if (entities.isEmpty())
+            return;
+        for (LivingEntity e : entities) {
+            if (e instanceof ServerPlayer sp && sp.isCreative())
+                continue;
+            // One contact, one impulse. Do not carry a player through sixteen consecutive boxes.
+            if (tickCount - lastContact.getOrDefault(e.getUUID(), -8) < 8)
+                continue;
+            AABB eb = e.getBoundingBox();
+            DragonPart best = null;
+            double bestD2 = Double.POSITIVE_INFINITY;
+            Vec3 ec = eb.getCenter();
+            for (DragonPart part : parts) {
+                if (part == null || part.isRemoved())
+                    continue;
+                if (!part.getBoundingBox().inflate(0.12).intersects(eb))
+                    continue;
+                double d2 = part.center().distanceToSqr(ec);
+                if (d2 < bestD2) {
+                    bestD2 = d2;
+                    best = part;
+                }
+            }
+            if (best == null)
+                continue;
+            Vec3 pc = best.center();
+            Vec3 pVel = best.moveDelta();
+            double dx = ec.x - pc.x, dz = ec.z - pc.z;
+            double hLen = Math.hypot(dx, dz);
+            double nx, nz;
+            if (hLen > 1e-4) {
+                nx = dx / hLen;
+                nz = dz / hLen;
+            } else {
+                double pLen = pVel.horizontalDistance();
+                if (pLen > 1e-4) {
+                    nx = -pVel.z / pLen;
+                    nz = pVel.x / pLen;
+                } else {
+                    nx = 1.0;
+                    nz = 0.0;
+                }
+            }
+            lastContact.put(e.getUUID(), tickCount);
+            double strength = rest > 0 ? .08 : best.isWeakpoint() ? .30 : .21;
+            Vec3 impulse = new Vec3(nx * strength + pVel.x * .14, 0, nz * strength + pVel.z * .14);
+            double cap = rest > 0 ? .1 : .42;
+            if (impulse.lengthSqr() > cap * cap)
+                impulse = impulse.normalize().scale(cap);
+            double py = ec.y >= pc.y - .3 && e.onGround() && rest == 0 ? .1 : 0;
+            e.push(impulse.x, py, impulse.z);
+            if (e instanceof ServerPlayer sp)
+                sp.syncVelocity = true;
+        }
+    }
+
+    @Override
+    public void die(DamageSource source) {
+        discardParts();
+        if (level() instanceof ServerLevel s && isAliveOrDying()) {
+            s.sendParticles(ParticleTypes.END_ROD, getX(), getEyeY(), getZ(), 130, 2, 1, 2, .15);
+            s.sendParticles(ParticleTypes.SNOWFLAKE, getX(), getEyeY(), getZ(), 130, 2, 2, 2, .24);
+            bar.setProgress(0);
+        }
+        super.die(source);
+    }
+
+    private boolean isAliveOrDying() {
+        return deathTime == 0 && !isRemoved();
+    }
+
+    private void say(String line) {
+        for (ServerPlayer p : bar.getPlayers())
+            p.sendOverlayMessage(Component.literal(line));
+    }
+
+    String description() {
+        return "霁雪 · " + TITLES[phase] + "  " + Math.round(getHealth()) + "/360  第" + turn + "式  " +
+                (cast == null ? (rest > 0 ? "破绽" : "游弋") : cast.title) + "  " + (assisted ? "GPT 战术" : "本地战术");
+    }
+
+    private void shatter(ServerLevel s) {
+        cancelSequence();
+        broken = rest = 68;
+        stance = 0;
+        wait = 0;
+        crashPending = true;
+        entityData.set(CAST, 0);
+        entityData.set(FLASH, 32);
+        double floorY = terrainTop(s, getX(), getZ(), getY());
+        goal = new Vec3(getX(), floorY + .52, getZ());
+        s.sendParticles(ParticleTypes.ELECTRIC_SPARK, getX(), getEyeY(), getZ(), 95, 1, 1, 1, .24);
+        playSound(SoundEvents.RESPAWN_ANCHOR_DEPLETE, 1.42F, .87F);
+        say("§6霁雪  §f……好。");
+    }
+
+    private boolean deflect(ServerLevel s, ServerPlayer p) {
+        if (!p.isUsingItem() || !p.getUseItem().is(Items.SHIELD) || p.getTicksUsingItem() > 8)
+            return false;
+        if (p.getLookAngle().normalize().dot(getEyePosition().subtract(p.getEyePosition()).normalize()) < .22)
+            return false;
+        p.playSound(SoundEvents.WARDEN_SONIC_BOOM, .86F, .75F);
+        playSound(SoundEvents.ANVIL_LAND, .48F, .78F);
+        Vec3 pos = p.getEyePosition().add(p.getLookAngle().scale(1.4));
+        s.sendParticles(ParticleTypes.CRIT, pos.x, pos.y, pos.z, 52, .19, .16, .19, .38);
+        s.sendParticles(ParticleTypes.END_ROD, pos.x, pos.y, pos.z, 32, .32, .24, .32, .17);
+        stance += 42;
+        entityData.set(FLASH, 17);
+        return true;
+    }
+
+    private void hud(ServerLevel s) {
+        if (flash() > 0)
+            entityData.set(FLASH, flash() - 1);
+        if (contact() > 0)
+            entityData.set(CONTACT, contact() - 1);
+        if (broken > 0)
+            broken--;
+        if (echo > 0 && cast == null) {
+            entityData.set(CLOCK, clock() + 1);
+            if (--echo == 0)
+                entityData.set(CAST, 0);
+        }
+        if (tickCount % 10 == 1) {
+            for (ServerPlayer p : s.players()) {
+                if (distanceToSqr(p) < 64 * 64)
+                    bar.addPlayer(p);
+                else
+                    bar.removePlayer(p);
+            }
+        }
+        bar.setProgress(Math.clamp(getHealth() / getMaxHealth(), 0F, 1F));
+        int pState = rite > 0 ? Flight.ROARING : broken > 0 ? 2 : rest > 0 ? 1 : 0;
+        if (entityData.get(POSTURE) != pState)
+            entityData.set(POSTURE, pState);
+        bar.setName(Component.literal("§f霁雪 §7· §b" + TITLES[phase] + "  §6◇ " + Math.min(100, stance) + "%"));
+    }
+
+    private boolean valid(ServerPlayer p) {
+        return !p.isCreative() && !p.isSpectator() && p.isAlive() && p.distanceToSqr(home) < 54 * 54
+                && distanceToSqr(p) < 56 * 56;
+    }
+
+    private Battle.State snapshot(ServerPlayer focus, List<ServerPlayer> party) {
+        return new Battle.State(phase, Math.round(getHealth() * 100 / getMaxHealth()),
+                Math.round(focus.getHealth() * 100 / focus.getMaxHealth()),
+                (int) Math.round(focus.position().subtract(position()).horizontalDistance()), party.size(),
+                focus.isBlocking(),
+                (int) Math.min(200, Math.round(focus.getDeltaMovement().horizontalDistance() * 200)),
+                Math.round(incoming), last, lastHit);
+    }
+
+    private static boolean isSwoopMove(Move m) {
+        return m == Move.DASH || m == Move.TAIL || m == Move.FROST || m == Move.WAVE || m == Move.RING
+                || m == Move.LANCE;
+    }
+
+    /** Dynamic body motion during active multi-tick moves (not frozen in place). */
+    private void activeMotion(ServerLevel s, int age, Vec3 foe) {
+        Vec3 originPos = dashStart != null ? dashStart : launch;
+        double safeY = Math.max(originPos.y, ground + 2.4);
+        Vec3 anchor = new Vec3(originPos.x, safeY, originPos.z);
+        Vec3 right = new Vec3(axis.z, 0, -axis.x);
+        switch (cast) {
+        case DASH -> charge(s, goal, age, cast.duration(), castYaw);
+        case TAIL -> {
+            lookYaw(castYaw, 10F, 2.0F);
+            double t = (double) age / Math.max(1, cast.duration());
+            double whip = Math.sin(Math.PI * Math.pow(t, 0.72));
+            Vec3 sway = new Vec3(anchor.x, ground + 2.4, anchor.z).add(right.scale(-0.95 * whip)).add(0, 0.35 * whip,
+                    0);
+            steer(safePoint(s, sway, 1.9), 0.20 + 0.24 * whip, 0.035 + 0.025 * whip, 1.8);
+        }
+        case FROST -> {
+            double t = (double) age / Math.max(1, cast.duration());
+            double sweepRad = Battle.breathAngle(age);
+            lookYaw(castYaw - (float) Math.toDegrees(sweepRad), 14F, 3.2F);
+            Vec3 glide = new Vec3(anchor.x, ground + 4.8, anchor.z).add(right.scale(Math.sin(Math.PI * t) * 1.2));
+            steer(safePoint(s, glide, 2.8), 0.22, 0.032, 2.0);
+        }
+        case RING -> {
+            double u = (double) age / Math.max(1, cast.duration());
+            double spinEnv = Math.sin(Math.PI * Math.pow(u, 0.82));
+            orbit += (0.16 + 0.28 * spinEnv) * orbitHand;
+            Vec3 ringPos = new Vec3(launch.x + 6.5 * Math.cos(orbit), ground + 3.8, launch.z + 6.5 * Math.sin(orbit));
+            steer(safePoint(s, ringPos, 2.5), 0.30 + 0.42 * spinEnv, 0.045 + 0.045 * spinEnv, 1.2);
+            if (velocity.horizontalDistanceSqr() > 0.002)
+                look(velocity, 14F, 3.2F);
+        }
+        case WAVE -> {
+            Vec3 floor = new Vec3(launch.x, ground + .28, launch.z);
+            if (age < 4 || age >= 15 && age <= 24) {
+                plunge(floor, age < 4 ? 1 : 22 - age);
+            } else if (age < 15) {
+                Vec3 apex = floor.add(right.scale(1.35 * orbitHand)).add(0, 6.3, 0);
+                steer(safePoint(s, apex, 2.5), 1.04, .26, 2.1);
+            } else {
+                steer(safePoint(s, floor.add(0, 3.5, 0), 1.4), .44, .09, 2);
+            }
+        }
+        case LANCE -> {
+            if (age < 14) {
+                charge(s, goal, age, 14, castYaw);
+                if (age == 5) {
+                    marks.clear();
+                    marks.add(new Vec3(getX(), ground + 0.18, getZ()));
+                    syncSigils();
+                } else if (age == 10) {
+                    marks.add(new Vec3(getX(), ground + 0.18, getZ()));
+                    syncSigils();
+                }
+            } else if (age < 19) {
+                Vec3 swingTarget = goal.add(right.scale(3.5 * orbitHand)).add(0, 2.2, 0);
+                steer(safePoint(s, swingTarget, 2.4), .76, .24, 1.2);
+                if (velocity.horizontalDistanceSqr() > 0.002)
+                    look(velocity, 11F, 2.2F);
+                if (age == 18) {
+                    lanceStart2 = position();
+                    Vec3 d2 = foe.subtract(lanceStart2).horizontal();
+                    Vec3 ax2 = d2.lengthSqr() < 1e-4 ? axis.scale(-1) : d2.normalize();
+                    lanceYaw2 = (float) Math.toDegrees(Math.atan2(-ax2.x, ax2.z));
+                    lanceGoal2 = new Vec3(foe.x + ax2.x * 4.8, ground + .8, foe.z + ax2.z * 4.8);
+                }
+            } else {
+                charge(s, lanceGoal2, age - 19, 13, lanceYaw2);
+                if (age == 24) {
+                    if (marks.size() >= 4)
+                        marks.removeFirst();
+                    marks.add(new Vec3(getX(), ground + 0.18, getZ()));
+                    syncSigils();
+                }
+            }
+        }
+        case HAIL -> {
+            circleTarget(s, foe, false);
+            if (age == 1 && phase >= 2) {
+                marks.clear();
+                marks.add(foe.add(0, 0.18, 0));
+                marks.add(foe.add(3.2, 0.18, 1.8));
+                marks.add(foe.add(-3.2, 0.18, -1.8));
+                if (phase == 3)
+                    marks.add(foe.add(1.8, 0.18, -3.2));
+                syncSigils();
+            }
+        }
+        case STAR -> circleTarget(s, foe, false);
+        case THUNDER -> {
+            circleTarget(s, foe, false);
+            double maxSky = ground + 22.0;
+            if (getY() < maxSky)
+                velocity = new Vec3(velocity.x, Math.min(0.32, velocity.y + 0.04), velocity.z);
+        }
+        case PETAL -> {
+            if (age < 8) {
+                steer(safePoint(s, anchor.with(Direction.Axis.Y, ground + 4.8), 2.6), 0.36, 0.050, 1.4);
+                if (velocity.horizontalDistanceSqr() > 0.004)
+                    look(velocity, 8.0F, 1.4F);
+                else
+                    yawVel *= 0.75F;
+            } else {
+                circleTarget(s, foe, false);
+            }
+        }
+        case ECLIPSE -> {
+            Vec3 center = new Vec3(launch.x, ground + .32, launch.z);
+            if (age < 31) {
+                // Ascending helix collapses towards its axis before the terminal dive.
+                Vec3 spiral = PursuitPath.ahead(position(), center, orbitHand, 9 - 7 * smoothstep(age / 30.),
+                        11 + 9 * smoothstep(age / 26.), false);
+                steer(safePoint(s, spiral, 3), 1.22, .20, 2.1);
+                if (velocity.horizontalDistanceSqr() > .005)
+                    look(velocity, 11, 2.1F);
+            } else if (age <= 35) {
+                drive(center.add(0, 19, 0).subtract(position()).normalize().scale(.24), .34, .6, .14);
+            } else if (age <= 49) {
+                plunge(center, 48 - age);
+            } else {
+                steer(safePoint(s, center.add(0, 1.1, 0), .52), .32, .085, 1.6);
+            }
+        }
+        }
+    }
+
+    private void circleTarget(ServerLevel s, Vec3 foe, boolean low) {
+        double swell = Math.sin(orbit * 1.45 + .5);
+        orbit += low ? .019 : .023 + .0024 * phase;
+        double radius = low ? 10.5 + 1.1 * swell : (phase == 3 ? 16.5 : 18.0) + 2.4 * Math.sin(orbit * 1.15);
+        double height = low ? 1.15 + .4 * swell : 12.5 + 7.2 * swell;
+        Vec3 wanted = PursuitPath.ahead(position(), foe, orbitHand, radius, height, low);
+        if (wanted.distanceToSqr(home) > 52 * 52)
+            wanted = wanted.lerp(home, .24);
+        double diveBoost = smoothstep((getY() - wanted.y) / 5.0);
+        double climbDrag = smoothstep((wanted.y - getY()) / 6.0);
+        double speed = low
+                ? .26 + .07 * smoothstep((distanceToSqr(foe) - 25) / 80)
+                : .40 + .04 * phase + .10 * diveBoost - .05 * climbDrag;
+        double maxAcc = low ? .032 : .046 + .012 * diveBoost;
+        cruise(safePoint(s, wanted, low ? .45 : 3.2), speed, maxAcc, low ? 1.8 : 3.8, low ? 5.5f : 7.2f,
+                low ? .85f : 1.15f);
+    }
+
+    private void cancelSequence() {
+        chain.reset();
+        wind = active = rest = wait = broken = echo = openUntil = flybyTicks = rite = 0;
+        cast = null;
+        goal = flybyGoal = impact = null;
+        heavyFrame = impactPending = crashPending = breaching = false;
+        assisted = false;
+        entityData.set(CAST, 0);
+        entityData.set(POSTURE, 0);
+    }
+
+    // The roar resists stagger, never damage. A break earned during it is paid immediately afterwards.
+    private void beginRite(int next) {
+        cancelSequence();
+        boolean opening = !introduced && next == 1;
+        phase = next;
+        introduced = true;
+        rite = riteLength = opening ? 64 : 46;
+        openUntil = opening ? 0 : phase;
+        bar.setColor(COLORS[phase]);
+        bar.setDarkenScreen(phase == 3);
+        entityData.set(WATCH, -1);
+        entityData.set(POSTURE, Flight.ROARING);
+        playSound(SoundEvents.ENDER_DRAGON_FLAP, 1.8F, .62F);
+        say(opening ? "§b霁雪  §f风雪，听令。" : phase == 2 ? "§b霁雪  §f云海已冻。" : "§d霁雪  §f此身即天关。");
+    }
+
+    private void riteMotion(ServerLevel s, List<ServerPlayer> party, Vec3 foe) {
+        int age = riteLength - rite;
+        entityData.set(CLOCK, rite);
+        Vec3 above = PursuitPath.ahead(position(), foe, orbitHand, 15, phase == 1 ? 16 : 18, false);
+        if (rite > 24) {
+            steer(safePoint(s, above, 4), .89, .095, 2.8);
+            look(velocity, 9, 1.6F);
+        } else {
+            if (rite == 24) {
+                entityData.set(FLASH, 17);
+                playSound(SoundEvents.ENDER_DRAGON_GROWL, 2.8F, phase == 3 ? .52F : .64F);
+                playSound(SoundEvents.WARDEN_SONIC_BOOM, 1.35F, .60F);
+                if (phase > 1) {
+                    playSound(SoundEvents.LIGHTNING_BOLT_THUNDER, 1.35F, .62F);
+                    for (ServerPlayer p : party) {
+                        Vec3 away = p.position().subtract(position()).horizontal();
+                        if (away.lengthSqr() > 24 * 24 || !hasLineOfSight(p))
+                            continue;
+                        p.push(away.normalize().scale(.55).add(0, .20, 0));
+                        p.syncVelocity = true;
+                    }
+                }
+            }
+            if (phase > 1 && (rite == 24 || rite == 16 || phase == 3 && rite == 8)) {
+                double angle = orbit + rite * .31;
+                skyBolt(s, foe.add(11 * Math.sin(angle), 0, 11 * Math.cos(angle)));
+            }
+            double radius = (25 - rite) * .93;
+            if (rite % 3 == 0)
+                circle(s, new Vec3(getX(), foe.y + .65, getZ()), radius, 20, ParticleTypes.SNOWFLAKE);
+            // Settle into a forward glide under the crest of the roar.
+            Vec3 descent = PursuitPath.ahead(position(), foe, orbitHand, 11.5, 9, false);
+            steer(safePoint(s, descent, 3), .44, .071, 2.6);
+            if (velocity.horizontalDistance() > .1)
+                look(velocity, 6, 1);
+        }
+        if (age % 3 == 0)
+            s.sendParticles(ParticleTypes.SNOWFLAKE, getX(), getEyeY(), getZ(), 14, 2.7, 1.7, 2.7, .13);
+        if (--rite == 0 && stance >= 100)
+            shatter(s);
+    }
+
+    private boolean onPillar(ServerLevel s, ServerPlayer target) {
+        if (!target.onGround())
+            return false;
+        BlockPos feet = target.blockPosition();
+        int open = 0;
+        for (Direction d : Direction.Plane.HORIZONTAL) {
+            BlockPos beside = feet.relative(d);
+            if (s.getBlockState(beside.below()).isAir() && s.getBlockState(beside.below(2)).isAir()
+                    && s.getBlockState(beside.below(3)).isAir())
+                open++;
+        }
+        return open >= 3;
+    }
+
+    private void encircle(ServerLevel s, Vec3 foe) {
+        double swell = Math.sin(orbit += .084 * orbitHand);
+        Vec3 ahead = PursuitPath.ahead(position(), foe, orbitHand, 13 + 1.4 * swell, 2.2 + .65 * swell, true);
+        steer(safePoint(s, ahead, 1.25), .56, .085, 1.7);
+        if (velocity.horizontalDistance() > .06)
+            look(velocity, 10, 2);
+    }
+
+    /** A committed low pass. Keep the exit point fixed so a sidestep avoids the gust. */
+    private void flyby(ServerLevel s, Vec3 foe, List<ServerPlayer> party) {
+        if (flybyTicks == 0) {
+            Vec3 line = foe.subtract(position()).horizontal().normalize();
+            flybyGoal = foe.add(line.scale(8)).add(0, 4.8, 0);
+            flybyTicks = 30;
+            gustFired = false;
+            playSound(SoundEvents.ENDER_DRAGON_FLAP, 1.8F, .69F);
+        }
+        steer(safePoint(s, flybyGoal, 3.4), 1.28, .155, 2.8);
+        look(velocity, 10, 2);
+        if (!gustFired && position().subtract(foe).horizontalDistanceSqr() < 5 * 5
+                && Math.abs(getY() - foe.y - 5) < 2.8) {
+            gustFired = true;
+            playSound(SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), 1.5F, .56F);
+            s.sendParticles(ParticleTypes.GUST, getX(), getY() - .6, getZ(), 4, 1.8, .5, 1.8, .08);
+            for (ServerPlayer p : party)
+                if (distanceToSqr(p) < 8 * 8 && hasLineOfSight(p)) {
+                    p.push(velocity.horizontal().normalize().scale(.23).add(0, .07, 0));
+                    p.syncVelocity = true;
+                }
+        }
+        if (--flybyTicks == 0 || distanceToSqr(flybyGoal) < 1.5) {
+            flybyTicks = 0;
+            flybyCooldown = 105;
+        }
+    }
+
+    @Override
+    protected void customServerAiStep(ServerLevel s) {
+        super.customServerAiStep(s);
+        heavyFrame = impactPending = false;
+        impact = null;
+        if (flybyCooldown > 0)
+            flybyCooldown--;
+        if (home == null)
+            home = position();
+        if (tickCount == 1) {
+            if (heading() == 0)
+                face(getYRot());
+            entityData.set(AIM, heading());
+            ground = terrainTop(s, getX(), getZ(), getY()) + .17;
+            entityData.set(FLOOR, (float) ground);
+        }
+        if (cast == null && echo == 0 && tickCount % 4 == 0) {
+            ground = terrainTop(s, getX(), getZ(), getY()) + 0.17;
+            entityData.set(FLOOR, (float) ground);
+        }
+        hud(s);
+        if (velocity.horizontalDistanceSqr() > 0.06 && groundClearance < 4.4 && tickCount % 2 == 0) {
+            s.sendParticles(ParticleTypes.SNOWFLAKE, getX(), ground + 0.35, getZ(), 3, 0.95, 0.25, 0.95, 0.05);
+            if (tickCount % 6 == 0)
+                s.sendParticles(ParticleTypes.SMALL_GUST, getX(), ground + 0.45, getZ(), 1, 0.5, 0.1, 0.5, 0.02);
+        }
+        List<ServerPlayer> nearby = s.getPlayers(this::valid);
+        if (nearby.isEmpty()) {
+            watchingFoe = false;
+            entityData.set(WATCH, -1);
+            if (quarry != null) {
+                cancelSequence();
+                wait = 20;
+                quarry = null;
+                bar.setDarkenScreen(false);
+                shieldTicks = 0;
+            }
+            if (++idle > 400 && idle % 20 == 0 && getHealth() < getMaxHealth()) {
+                heal(2);
+                phase = Battle.phase(getHealth() / getMaxHealth());
+                bar.setColor(COLORS[phase]);
+            }
+            idlePhase = PursuitPath.nextPatrolPhase(idlePhase);
+            double swell = Math.sin(1.5 * idlePhase);
+            // Align the first tangent (17,18) with the spawn heading.
+            // Keep the figure eight fixed about the nest for the whole patrol.
+            if (idle == 1)
+                idleBearing = Math.toRadians(heading()) + Math.atan2(17, 18);
+            double dx = 17 * Math.sin(idlePhase), dz = 9 * Math.sin(2 * idlePhase);
+            double c = Math.cos(idleBearing), sine = Math.sin(idleBearing);
+            double x = home.x + c * dx - sine * dz, z = home.z + sine * dx + c * dz;
+            double baseGround = bilinearTerrain(s, home.x, home.z, home.y);
+            double surface = bilinearTerrain(s, x, z, Math.min(getY(), baseGround + 6));
+            // Don't follow the void downward when crossing the edge of an island.
+            double y = Math.max(baseGround - 1, surface) + 19 + 4.0 * swell;
+            Vec3 targetPos = safePoint(s, new Vec3(x, Math.min(s.getMaxY() - 6, y), z), 3.0);
+            // Keep a small speed reserve for catching the moving waypoint.
+            cruise(targetPos, PursuitPath.PATROL_SPEED + .04, .045, 3.2, 9.5f, 2f);
+            return;
+        }
+        ServerPlayer target = nearby.stream()
+                .min(Comparator.comparingDouble(p -> distanceToSqr(p) - (p.getUUID().equals(quarry) ? 30 : 0)))
+                .orElseThrow();
+        Vec3 foe = target.position();
+        Vec3 toFoeH = foe.subtract(position()).horizontal();
+        Vec3 velH = velocity.horizontal();
+        double fwdDot = (toFoeH.lengthSqr() > 4.0 && velH.lengthSqr() > 0.01) ? toFoeH.normalize().dot(velH.normalize())
+                : -1.0;
+        watchingFoe = watchingFoe ? (fwdDot > 0.65) : (fwdDot > 0.80);
+        boolean directionalWindup = cast != null && Battle.needsFacing(cast) && wind > 0 && wind <= 12;
+        boolean naturalAhead = cast == null && rest == 0 && watchingFoe;
+        boolean sight = hasLineOfSight(target);
+        boolean hoverWatch = wind > 0 && wind <= 12 && (cast == Move.THUNDER || cast == Move.ECLIPSE) && watchingFoe;
+        boolean visible = rite == 0 && broken == 0 && echo == 0 && (directionalWindup || naturalAhead || hoverWatch)
+                && sight;
+        entityData.set(WATCH, visible ? target.getId() : -1);
+        if (!target.getUUID().equals(quarry)) {
+            shieldTicks = 0;
+            flybyTicks = 0;
+            bar.setDarkenScreen(phase == 3);
+            orbitHand = PursuitPath.direction(position().subtract(foe), velocity, heading());
+            orbit = Math.atan2(getZ() - foe.z, getX() - foe.x);
+        }
+        idle = 0;
+        idlePhase = 0;
+        quarry = target.getUUID();
+        shieldTicks = target.isBlocking() ? Math.min(80, shieldTicks + 1) : 0;
+        int next = Battle.phase(getHealth() / getMaxHealth());
+        if (rite == 0 && rest == 0 && broken == 0 && (!introduced || next > phase))
+            beginRite(next);
+        if (rite > 0) {
+            riteMotion(s, nearby, foe);
+            return;
+        }
+        Battle.State state = snapshot(target, nearby);
+        Tactics.request(s.getServer(), getUUID(), state);
+        if (cast != null) {
+            if (wind > 0) {
+                entityData.set(CLOCK, -wind);
+                windMotion(s, foe, nearby);
+                if (cast == Move.TAIL && wind == 11)
+                    playSound(SoundEvents.ENDER_DRAGON_FLAP, 1.7F, .68F);
+                if (wind == 8)
+                    playSound(SoundEvents.WARDEN_HEARTBEAT, 1.55F, .69F);
+                if (wind % 4 == 0 || wind == 1)
+                    warning(s);
+                if (--wind == 0) {
+                    active = cast.duration();
+                    dashStart = position();
+                    playSound(cast == Move.DASH || cast == Move.LANCE ? SoundEvents.BREEZE_WIND_CHARGE_BURST.value()
+                            : SoundEvents.WARDEN_SONIC_BOOM, 1.52F, .66F);
+                }
+            } else if (active > 0) {
+                int age = cast.duration() - active;
+                entityData.set(CLOCK, age);
+                heavyFrame = switch (cast) {
+                case DASH -> true;
+                case LANCE -> age < 14 || age >= 19;
+                case TAIL -> age <= 12;
+                case WAVE -> age <= 3 || age >= 17 && age <= 24;
+                case ECLIPSE -> age >= 36 && age <= 49;
+                default -> false;
+                };
+                impactPending = cast == Move.WAVE && (age == 0 || age == 22) || cast == Move.ECLIPSE && age == 48;
+                activeMotion(s, age, foe);
+                if (cast.pulse(age)) {
+                    touched.clear();
+                    if (age > 0)
+                        playSound(SoundEvents.DRAGON_FIREBALL_EXPLODE, .91F, .75F);
+                }
+                if (cast == Move.THUNDER && (age == 1 || age == 16)) {
+                    marks.clear();
+                    marks.add(foe.add(0, .18, 0));
+                    syncSigils();
+                }
+                strike(s, nearby);
+                if (stance >= 100) {
+                    shatter(s);
+                    return;
+                }
+                if (--active == 0)
+                    end();
+            }
+            return;
+        }
+        if (rest > 0) {
+            if (broken > 0) {
+                heavyFrame = crashPending && velocity.y < -.15;
+                steer(goal, .94, .18, 2.3);
+                yawVel *= .77F;
+            } else if (echo > 0 && goal != null) {
+                steer(safePoint(s, goal, .55), .58, .105, 2.2);
+                look(velocity, 7, 1.1F);
+            } else {
+                alignOrbit(foe);
+                circleTarget(s, foe, true);
+            }
+            if (rest % 9 == 0)
+                s.sendParticles(ParticleTypes.END_ROD, getX(), getEyeY() + .6, getZ(), 6, .54, .3, .54, .01);
+            if (--rest == 0)
+                crashPending = false;
+            return;
+        }
+        alignOrbit(foe);
+        if (wait > 0) {
+            boolean pass = flybyCooldown == 0 && echo < 12 && turn % 3 == 1 && state.range() >= 6 && state.range() <= 17
+                    && sight;
+            if (flybyTicks > 0 || pass)
+                flyby(s, foe, nearby);
+            else if (echo > 0 && goal != null) {
+                steer(safePoint(s, goal, .9), .84, .105, 2.4);
+                look(velocity, 8, 1.25F);
+            } else
+                encircle(s, foe);
+            wait--;
+            return;
+        }
+        // Only close very large gaps before locking an attack. Cover is itself a target.
+        if (state.range() > 25) {
+            steer(safePoint(s, foe.add(0, 6, 0), 3.4), 1.36, .17, 3.8);
+            look(velocity, 10, 1.6F);
+            return;
+        }
+        boolean obstacle = !sight, pillar = onPillar(s, target);
+        boolean far = state.range() > 17, shielding = shieldTicks >= 18;
+        boolean freeChoice = openUntil == 0 && !chain.pending() && !obstacle && !pillar && !far && !shielding;
+        Move suggestion = freeChoice ? Tactics.take(s.getServer(), getUUID(), state) : null;
+        cast = chain.next(state, turn, suggestion, openUntil != 0, obstacle, pillar, shielding, far);
+        assisted = chain.assisted();
+        openUntil = 0;
+        breaching = (obstacle || pillar) && terrain.allowed(s);
+        if (flybyTicks > 0) {
+            flybyTicks = 0;
+            flybyCooldown = 105;
+        }
+        turn++;
+        double terrainFoe = terrainTop(s, foe.x, foe.z, foe.y);
+        ground = (Math.abs(foe.y - terrainFoe) < 2.5 ? terrainFoe : foe.y) + .17;
+        wind = cast == Move.TAIL ? cast.wind : cast.wind - 4 * (phase - 1);
+        windTotal = wind;
+        active = 0;
+        landed = false;
+        incoming = 0;
+        if (isSwoopMove(cast)) {
+            Vec3 glideDir = velocity.horizontalDistanceSqr() > .0025 ? velH.normalize()
+                    : Vec3.directionFromRotation(0, heading());
+            double range = toFoeH.length();
+            Vec3 toward = range > .01 ? toFoeH.normalize() : glideDir;
+            Vec3 side = new Vec3(-toward.z, 0, toward.x);
+            if (side.dot(glideDir) < 0)
+                side = side.scale(-1);
+            double inward = Math.clamp(range - 8, 0, cast == Move.WAVE ? 10 : 4);
+            double targetY = ground + switch (cast) {
+            case TAIL -> 1.6;
+            case WAVE -> 5.6;
+            case DASH, LANCE -> breaching ? 3.8 : 5.2;
+            default -> 4.3;
+            };
+            dashP0 = position();
+            Vec3 raw = dashP0.add(side.scale(Math.clamp(wind * .10, 2.2, 3.5))).add(toward.scale(inward));
+            if (cast == Move.WAVE && breaching)
+                raw = foe;
+            if (cast == Move.TAIL) {
+                // Enter on a tangent and leave enough space for the sweeping arc.
+                raw = foe.subtract(toward.scale(Math.clamp(range, 8.5, 11.5))).add(side.scale(5.4));
+            }
+            launch = safePoint(s, new Vec3(raw.x, targetY, raw.z), cast == Move.TAIL ? 1.2 : 2.2);
+            dashP1 = safePoint(s, dashP0.add(glideDir.scale(4.2)), 2.2);
+        } else if (cast == Move.ECLIPSE) {
+            launch = foe;
+        } else
+            launch = position();
+        entityData.set(CAST_X, Double.doubleToRawLongBits(launch.x));
+        entityData.set(CAST_Z, Double.doubleToRawLongBits(launch.z));
+        Vec3 delta = foe.subtract(launch).horizontal();
+        axis = delta.lengthSqr() < .0001 ? Vec3.directionFromRotation(0, heading()) : delta.normalize();
+        if (cast == Move.DASH)
+            dashP2 = safePoint(s, launch.subtract(axis.scale(2.8)), 2.6);
+        else if (cast == Move.TAIL)
+            dashP2 = launch.add(dashP0.subtract(launch).horizontal().scale(.42)).add(0, 1.6, 0);
+        else if (isSwoopMove(cast))
+            dashP2 = safePoint(s, launch.subtract(axis.scale(4.2)), cast == Move.TAIL ? 1.9 : 2.5);
+        castYaw = (float) Math.toDegrees(Math.atan2(-axis.x, axis.z));
+        entityData.set(AIM, castYaw);
+        goal = new Vec3(foe.x - axis.x * 2.8, ground + 1.45, foe.z - axis.z * 2.8);
+        marks.clear();
+        touched.clear();
+        marks.add(foe.add(target.getDeltaMovement().horizontal().scale(5)).add(0, .18, 0));
+        if (cast == Move.HAIL)
+            for (ServerPlayer p : nearby) {
+                if (p != target && marks.size() < 4 && hasLineOfSight(p))
+                    marks.add(p.position().add(0, .18, 0));
+            }
+        if (cast == Move.HAIL && phase >= 2)
+            marks.add(marks.getFirst().add(3.4, 0, 1.65));
+        if (cast == Move.HAIL && phase == 3)
+            marks.add(marks.getFirst().add(-3.4, 0, -1.65));
+        if (cast == Move.DASH)
+            goal = new Vec3(foe.x + axis.x * 3.0, ground + (pillar && breaching ? -2.4 : .48), foe.z + axis.z * 3.0);
+        if (cast == Move.LANCE)
+            goal = new Vec3(foe.x + axis.x * 4.5 + axis.z * 1.1, ground + (pillar && breaching ? -2.4 : .63),
+                    foe.z + axis.z * 4.5 - axis.x * 1.1);
+        if (cast == Move.DASH || cast == Move.LANCE) {
+            marks.clear();
+            marks.add(goal);
+        }
+        syncSigils();
+        echo = 0;
+        entityData.set(CLOCK, -wind);
+        entityData.set(CAST, cast.ordinal() + 1);
+        playSound(SoundEvents.WARDEN_SONIC_CHARGE, .9F, .65F);
+        warning(s);
+    }
+
+    private void alignOrbit(Vec3 foe) {
+        if (!resyncOrbit)
+            return;
+        orbitHand = PursuitPath.direction(position().subtract(foe), velocity, heading());
+        orbit = Math.atan2(getZ() - foe.z, getX() - foe.x);
+        resyncOrbit = false;
+    }
+
+    private void windMotion(ServerLevel s, Vec3 foe, List<ServerPlayer> nearby) {
+        boolean lunge = cast == Move.DASH || cast == Move.LANCE;
+        if (isSwoopMove(cast)) {
+            double progress = 1. - (double) wind / windTotal;
+            double bow = lunge ? Flight.coil(-wind) : 0;
+            Vec3 target = bezier(dashP0, dashP1, dashP2, launch, smoothstep(
+                    progress * (lunge ? 1.52 : cast == Move.TAIL ? 1 : 1.15) + (cast == Move.TAIL ? .035 : .12)));
+            if (cast == Move.WAVE && wind <= 7) {
+                heavyFrame = wind <= 4;
+                plunge(new Vec3(launch.x, ground + .36, launch.z), wind);
+            } else if (lunge && wind <= 14) {
+                Vec3 tension = launch.subtract(position()).scale(.25);
+                double mag = tension.length();
+                if (mag > .62)
+                    tension = tension.scale(.62 / mag);
+                drive(tension.scale(1. - bow), .32, .64, .08 + .22 * bow);
+            } else {
+                steer(safePoint(s, target, cast == Move.TAIL ? 1.2 : 2.2), .85 + .24 * progress, .125, 2.6);
+            }
+            if (cast == Move.TAIL && wind <= 26)
+                lookYaw(castYaw, 8, 1.35F);
+            else if (Battle.needsFacing(cast) && wind <= 12)
+                lookYaw(castYaw, 12, 2.2F);
+            else if (velocity.horizontalDistance() > .04)
+                look(velocity, 8, 1.3F);
+            else
+                yawVel *= .75F;
+        } else if (cast == Move.THUNDER || cast == Move.ECLIPSE) {
+            if (wind <= 12) {
+                // Only a short hover. The head tracks while the torso holds its heading.
+                drive(Vec3.ZERO, .21, .55, .095);
+                yawVel *= .7F;
+                if (velocity.horizontalDistanceSqr() > .01)
+                    look(velocity, 5.6F, 1.15F);
+            } else
+                circleTarget(s, foe, false);
+        } else if (cast == Move.HAIL && (turn % 3 == 1 && flybyCooldown == 0 || flybyTicks > 0)) {
+            flyby(s, foe, nearby);
+        } else if (cast == Move.PETAL)
+            encircle(s, foe);
+        else
+            circleTarget(s, foe, false);
+    }
+
+    private void end() {
+        last = cast;
+        lastHit = landed;
+        rest = chain.rest();
+        wait = chain.gap();
+        wind = active = 0;
+        cast = null;
+        echo = 14;
+        resyncOrbit = last == Move.DASH || last == Move.LANCE;
+        // Leave on the open side of the right-hand sweep, clear of the flank.
+        if (last == Move.TAIL)
+            orbitHand = -1;
+        if (resyncOrbit) {
+            Vec3 ahead = velocity.horizontalDistanceSqr() > .01 ? velocity.horizontal().normalize() : axis;
+            Vec3 right = new Vec3(ahead.z, 0, -ahead.x);
+            goal = position().add(ahead.scale(3.5)).add(right.scale(orbitHand * 4.2))
+                    .with(Direction.Axis.Y, ground + (rest > 0 ? 1.3 : 4.1));
+        } else
+            goal = null;
+        // Steering and aerodynamic drag dissipate the remaining momentum on following ticks.
+    }
+
+    private void skyBolt(ServerLevel s, Vec3 pos) {
+        LightningBolt bolt = new LightningBolt(EntityTypes.LIGHTNING_BOLT, s);
+        bolt.setVisualOnly(true);
+        bolt.setPos(pos.x, pos.y, pos.z);
+        s.addFreshEntity(bolt);
+    }
+
+    private void dot(ServerLevel s, Vec3 v, ParticleOptions particle) {
+        s.sendParticles(particle, v.x, v.y, v.z, 1, 0, .012, 0, 0);
+    }
+
+    private void circle(ServerLevel s, Vec3 center, double radius, int n, ParticleOptions type) {
+        for (int i = 0; i < n; i++) {
+            double a = i * 2 * Math.PI / n;
+            dot(s, center.add(radius * Math.cos(a), 0, radius * Math.sin(a)), type);
+        }
+    }
+
+    private void warning(ServerLevel s) {
+        Vec3 start = new Vec3(launch.x, ground, launch.z);
+        ParticleOptions p = wind < 11 ? ParticleTypes.ELECTRIC_SPARK : FROST_SPARK;
+        s.sendParticles(ParticleTypes.END_ROD, getX(), getEyeY(), getZ(), 3, .55, .45, .55, .02);
+        s.sendParticles(ParticleTypes.ENCHANT, getX(), getEyeY() + 0.4, getZ(), 5, .8, .5, .8, .15);
+        switch (cast) {
+        case DASH, LANCE -> {
+            Vec3 side = new Vec3(axis.z, 0, -axis.x).scale(cast == Move.DASH ? 2.45 : 1.65);
+            double size = goal.subtract(launch).horizontalDistance();
+            for (double u = 0; u <= size; u += 1.4) {
+                Vec3 mid = start.add(axis.scale(u));
+                dot(s, mid.add(side), p);
+                dot(s, mid.subtract(side), p);
+            }
+        }
+        case FROST -> {
+            for (int sign : new int[] { -1, 1 }) {
+                Vec3 ray = axis.yRot((float) Math.toRadians(sign * 26));
+                for (int j = 2; j <= 17; j += 2)
+                    dot(s, start.add(ray.scale(j)), p);
+            }
+            for (int i = -25; i <= 25; i += 5)
+                dot(s, start.add(axis.yRot((float) Math.toRadians(i)).scale(17)), p);
+        }
+        case TAIL -> {
+            for (int j = -16; j <= 16; j += 2) {
+                Vec3 ray = axis.yRot((float) (Battle.SWEEP * j / 16));
+                dot(s, start.add(ray.scale(15)), p);
+                if (j % 4 == 0)
+                    dot(s, start.add(ray.scale(3)), p);
+            }
+        }
+        case RING -> {
+            circle(s, start, 3.25, 14, p);
+            circle(s, start, 12, 36, p);
+        }
+        case HAIL, THUNDER -> {
+            for (Vec3 v : marks)
+                circle(s, v, cast == Move.HAIL ? 2.85 : 2.62, 14, p);
+        }
+        }
+    }
+
+    private double headMinDist(Vec3 pos) {
+        double best = pos.subtract(position()).horizontalDistance();
+        if (serverFlight != null && serverFlight.hasPose()) {
+            best = Math.min(best, pos.subtract(serverFlight.worldSnout(position())).horizontalDistance());
+            best = Math.min(best, pos.subtract(serverFlight.worldSkull(position())).horizontalDistance());
+        }
+        return best;
+    }
+
+    private boolean hitsLanceWake(Vec3 pos, int age) {
+        if (age != 12 && age != 28)
+            return false;
+        for (int i = 0; i < marks.size(); i++)
+            if (Battle.lanceWakeHits(i, age, marks.get(i).subtract(pos).horizontalDistance(), pos.y - ground))
+                return true;
+        return false;
+    }
+
+    private void strike(ServerLevel s, List<ServerPlayer> party) {
+        int age = cast.duration() - active;
+        boolean wave = cast == Move.WAVE || cast == Move.ECLIPSE && age >= 48;
+        boolean sweep = cast == Move.FROST || cast == Move.LANCE;
+        if (!wave && !sweep && cast != Move.DASH && !cast.pulse(age))
+            return;
+        if (cast.pulse(age)) {
+            if (cast == Move.THUNDER || (cast == Move.LANCE && (age == 12 || age == 28))
+                    || (cast == Move.DASH && age == 10))
+                playSound(SoundEvents.LIGHTNING_BOLT_THUNDER, .88F, .74F);
+            if (cast == Move.STAR || cast == Move.RING)
+                playSound(SoundEvents.CONDUIT_ATTACK_TARGET, 1.31F, .86F);
+        }
+        Vec3 start = new Vec3(launch.x, ground, launch.z);
+        switch (cast) {
+        case DASH -> {
+            s.sendParticles(ParticleTypes.SNOWFLAKE, getX(), getEyeY(), getZ(), 5, .85, .45, .85, .07);
+            s.sendParticles(ParticleTypes.ELECTRIC_SPARK, getX(), ground + 0.6, getZ(), 6, .6, .3, .6, .05);
+            if (age % 3 == 0)
+                s.sendParticles(ParticleTypes.SMALL_GUST, getX(), getY() + 0.8, getZ(), 1, .3, .2, .3, .02);
+            if (age == 10) {
+                double size = goal.subtract(launch).horizontalDistance();
+                for (double u = 1; u <= size; u += 3.0) {
+                    Vec3 mid = start.add(axis.scale(u));
+                    s.sendParticles(BLUE_ICE_SHARD, mid.x, mid.y + 0.3, mid.z, 8, .5, .3, .5, .12);
+                    s.sendParticles(ParticleTypes.GUST, mid.x, mid.y + 0.6, mid.z, 1, .2, .1, .2, .02);
+                }
+            }
+        }
+        case LANCE -> {
+            if (age < 14 || age >= 19) {
+                s.sendParticles(ParticleTypes.ELECTRIC_SPARK, getX(), getEyeY() - 0.2, getZ(), 5, .6, .35, .6, .05);
+                if (age % 3 == 0)
+                    s.sendParticles(ParticleTypes.SMALL_GUST, getX(), getY() + 0.6, getZ(), 1, .25, .15, .25, .02);
+            }
+            if (age == 12 || age == 28)
+                for (int i = 0; i < marks.size(); i++) {
+                    if (Battle.lanceWakeTick(i) != age)
+                        continue;
+                    Vec3 v = marks.get(i);
+                    skyBolt(s, v);
+                    s.sendParticles(BLUE_ICE_SHARD, v.x, v.y + 0.3, v.z, 16, .8, .4, .8, .15);
+                    s.sendParticles(ParticleTypes.ELECTRIC_SPARK, v.x, v.y + 0.6, v.z, 14, .7, .6, .7, .08);
+                }
+        }
+        case HAIL -> {
+            for (Vec3 v : marks) {
+                skyBolt(s, v);
+                s.sendParticles(BLUE_ICE_SHARD, v.x, v.y + .4, v.z, 24, 1.2, .6, 1.2, .16);
+                s.sendParticles(ParticleTypes.SNOWFLAKE, v.x, v.y + .6, v.z, 28, 1.3, .7, 1.3, .10);
+                s.sendParticles(ParticleTypes.END_ROD, v.x, v.y + 1.0, v.z, 10, .6, 1.4, .6, .04);
+            }
+        }
+        case THUNDER -> {
+            for (Vec3 v : marks) {
+                skyBolt(s, v);
+                s.sendParticles(BLUE_ICE_SHARD, v.x, v.y + .3, v.z, 18, .9, .4, .9, .15);
+                s.sendParticles(ParticleTypes.GUST, v.x, v.y + .7, v.z, 1, .2, .1, .2, .02);
+            }
+        }
+        case TAIL -> {
+            for (int j = -16; j <= 16; j += 2) {
+                Vec3 ray = axis.yRot((float) (Battle.SWEEP * j / 16));
+                Vec3 m = start.add(ray.scale(9.5));
+                s.sendParticles(BLUE_ICE_SHARD, m.x, m.y + .3, m.z, 4, .5, .25, .5, .12);
+                s.sendParticles(ParticleTypes.SNOWFLAKE, m.x, m.y + .3, m.z, 3, .4, .2, .4, .08);
+                if (j % 4 == 0)
+                    s.sendParticles(ParticleTypes.SWEEP_ATTACK, m.x, m.y + .7, m.z, 1, 0, 0, 0, 0);
+                if (j % 6 == 0)
+                    s.sendParticles(ParticleTypes.GUST, m.x, m.y + .5, m.z, 1, .2, .1, .2, .02);
+            }
+        }
+        case RING -> {
+            for (int r = 4; r <= 12; r += 4) {
+                circle(s, start.add(0, 0.4, 0), r, 18, BLUE_ICE_SHARD);
+                circle(s, start.add(0, 0.6, 0), r, 14, ParticleTypes.ELECTRIC_SPARK);
+                circle(s, start.add(0, 0.8, 0), r, 6, ParticleTypes.SMALL_GUST);
+            }
+            s.sendParticles(ParticleTypes.END_ROD, start.x, start.y + 1.2, start.z, 24, 4.0, 0.8, 4.0, .05);
+        }
+        case WAVE -> {
+            if (age == 0 || age == 22) {
+                s.sendParticles(ICE_PILLAR, start.x, start.y + 0.2, start.z, 28, 1.5, .2, 1.5, .18);
+                s.sendParticles(BLUE_ICE_SHARD, start.x, start.y + 0.4, start.z, 36, 1.6, .5, 1.6, .18);
+                s.sendParticles(ParticleTypes.GUST, start.x, start.y + 0.7, start.z, 3, .8, .2, .8, .05);
+            }
+            if (age % 2 == 0) {
+                double rWave = Battle.wave(Battle.waveTick(age));
+                circle(s, start.add(0, 0.25, 0), rWave, 18, BLUE_ICE_SHARD);
+                circle(s, start.add(0, 0.45, 0), rWave, 12, ParticleTypes.ELECTRIC_SPARK);
+            }
+        }
+        case FROST -> {
+            Vec3 mouth = getEyePosition();
+            Vec3 beamDir = axis.yRot((float) Battle.breathAngle(age));
+            for (int i = 2; i <= 17; i += 2) {
+                Vec3 mid = mouth.lerp(start.add(0, .85, 0), Math.min(1, i / 8.)).add(beamDir.scale(i));
+                s.sendParticles(ParticleTypes.SNOWFLAKE, mid.x, mid.y, mid.z, 5, .45, .35, .45, .05);
+                s.sendParticles(FROST_SPARK, mid.x, mid.y, mid.z, 3, .35, .25, .35, .02);
+                if (i % 4 == 0)
+                    s.sendParticles(BLUE_ICE_SHARD, mid.x, ground + 0.3, mid.z, 4, .4, .2, .4, .10);
+            }
+        }
+        case STAR -> {
+            for (int i = 0; i < 6; i++) {
+                double a = Battle.ray(i, age >= 24);
+                Vec3 ray = axis.yRot((float) a);
+                for (int d = 3; d <= 16; d += 3) {
+                    Vec3 m = start.add(ray.scale(d));
+                    s.sendParticles(ParticleTypes.END_ROD, m.x, m.y + 0.5, m.z, 2, .2, .3, .2, .03);
+                    s.sendParticles(ParticleTypes.ELECTRIC_SPARK, m.x, m.y + 0.4, m.z, 3, .3, .2, .3, .04);
+                }
+            }
+        }
+        case PETAL, ECLIPSE -> {
+            Vec3 center = marks.isEmpty() ? start : marks.getFirst();
+            if (age == 0) {
+                skyBolt(s, center);
+                s.sendParticles(BLUE_ICE_SHARD, center.x, center.y + 0.4, center.z, 28, 1.5, .5, 1.5, .16);
+                s.sendParticles(ParticleTypes.GUST, center.x, center.y + 0.8, center.z, 2, .5, .2, .5, .04);
+            } else if (age == 24) {
+                for (int i = 0; i < 4; i++) {
+                    double a = i * Math.PI / 2;
+                    skyBolt(s, center.add(7.5 * Math.cos(a), 0, 7.5 * Math.sin(a)));
+                }
+                circle(s, center.add(0, 0.4, 0), 7.5, 24, BLUE_ICE_SHARD);
+            } else if (cast == Move.ECLIPSE && age == 48) {
+                skyBolt(s, start);
+                s.sendParticles(ParticleTypes.SONIC_BOOM, start.x, start.y + 1.2, start.z, 1, 0, 0, 0, 0);
+                s.sendParticles(ICE_PILLAR, start.x, start.y + 0.2, start.z, 40, 2.2, .2, 2.2, .22);
+                s.sendParticles(BLUE_ICE_SHARD, start.x, start.y + 0.5, start.z, 48, 2.2, .6, 2.2, .20);
+                s.sendParticles(ParticleTypes.GUST, start.x, start.y + 0.9, start.z, 4, 1.2, .3, 1.2, .05);
+            } else if (cast == Move.ECLIPSE && age > 48 && age % 2 == 0) {
+                double rWave = Battle.wave(age - 48);
+                circle(s, start.add(0, 0.25, 0), rWave, 20, BLUE_ICE_SHARD);
+            }
+        }
+        }
+        for (ServerPlayer p : party) {
+            if (touched.contains(p.getUUID()) || !hasLineOfSight(p))
+                continue;
+            Vec3 gap = p.position().subtract(launch).horizontal();
+            double r = gap.length();
+            double x = gap.x * axis.z - gap.z * axis.x, z = gap.dot(axis);
+            double dist = marks.getFirst().subtract(p.position()).horizontalDistance();
+            boolean hit = switch (cast) {
+            case TAIL -> Battle.tail(r, z, p.getY() - ground);
+            case WAVE -> Math.abs(r - Battle.wave(Battle.waveTick(age))) < .88 && Math.abs(p.getY() - ground) < .65;
+            case STAR -> Battle.crossing(x, z, age >= 24) && Math.abs(p.getY() - ground) < 3.6;
+            case LANCE ->
+                ((age < 14 || age >= 19) && headMinDist(p.position()) <= 2.75 && Math.abs(p.getY() - getY()) < 3.4)
+                        || hitsLanceWake(p.position(), age);
+            case THUNDER -> dist <= 2.62 && Math.abs(p.getY() - ground) < 6;
+            case PETAL, ECLIPSE -> wave ? Math.abs(r - Battle.wave(age - 48)) < .94 && Math.abs(p.getY() - ground) < .65
+                    : (age == 0 ? dist <= 3.95 : dist > 3.95 && dist < 11.3) && Math.abs(p.getY() - ground) < 4;
+            case DASH -> (Math.abs(x) <= 2.45 && z >= 0 && z <= goal.subtract(launch).horizontalDistance()
+                    && headMinDist(p.position()) <= 2.65 && Math.abs(p.getY() - getY()) < 3.6)
+                    || (age == 10 && Math.abs(x) <= 2.2 && z >= 0 && z <= goal.subtract(launch).horizontalDistance()
+                            && Math.abs(p.getY() - ground) < 3.0);
+            case RING -> Battle.ring(r) && Math.abs(p.getY() - ground) < 2.8;
+            case FROST -> r >= 1.5 && r <= 17.5
+                    && axis.yRot((float) Battle.breathAngle(age)).dot(gap.normalize()) >= Math.cos(Math.toRadians(11.0))
+                    && Math.abs(p.getY() - ground) < 3.4;
+            case HAIL -> marks.stream().anyMatch(
+                    m -> Math.abs(p.getY() - m.y) < 4 && m.subtract(p.position()).horizontalDistance() <= 2.85);
+            };
+            if (!hit)
+                continue;
+            touched.add(p.getUUID());
+            if (deflect(s, p))
+                continue;
+            if (p.hurtServer(s, damageSources().mobAttack(this), cast.damage + (phase - 1) * 1.5F)) {
+                if (heavyFrame && contact() == 0)
+                    entityData.set(CONTACT, 3);
+                landed = true;
+                if (cast == Move.HAIL || cast == Move.FROST)
+                    p.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 44, 0));
+                else {
+                    if (cast == Move.DASH || cast == Move.RING || cast == Move.LANCE || cast == Move.THUNDER
+                            || cast == Move.STAR || cast == Move.PETAL || cast == Move.ECLIPSE) {
+                        s.sendParticles(ParticleTypes.ELECTRIC_SPARK, p.getX(), p.getEyeY(), p.getZ(), 16, .4, .5, .4,
+                                .08);
+                        p.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 30, 0));
+                    }
+                    lastContact.put(p.getUUID(), tickCount);
+                    p.push(gap.normalize().scale(.84).add(0, .3, 0));
+                    p.syncVelocity = true;
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,77 @@
+"""Package just the artwork, clean source, build inputs, instructions and tested mod."""
+import argparse
+from pathlib import Path
+from hashlib import sha256
+from zipfile import ZipFile, ZIP_DEFLATED
+from struct import unpack
+import json,os
+from art.src import flight_storage
+root=Path(__file__).resolve().parent
+os.chdir(root)
+jar=Path('jixue-boss-1.0.0+26.4.jar')
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("--tested", type=Path, help="JAR used by an independent client fixture")
+parser.add_argument("--compact", action="store_true", help="Omit optional Blender projects")
+args = parser.parse_args()
+tested = args.tested or Path("build/arena/mods") / jar
+digest=sha256(jar.read_bytes()).hexdigest()
+if args.tested is not None or tested.exists():
+    if tested.read_bytes() != jar.read_bytes():
+        raise SystemExit(f"Selected test build differs from {jar}: {tested}")
+with ZipFile(jar) as z:
+    assert z.testzip()==None
+    assert not any('Probe' in x or 'Studio' in x or 'SelfTest' in x for x in z.namelist())
+    data = z.read('dev/jixue/flight.bin')
+    assert data == flight_storage.flight(Path('art/work/flight.bin').read_bytes())
+    print('flight', unpack('>iii', data[:12]))
+    assert not any('maiden' in key.lower() or 'visage' in key.lower() for key in z.namelist())
+    for style in ('jade','violet'):
+        item='dragon_parts_jade' if style=='jade' else 'dragon_parts'
+        texture='jixue:item/dragon_'+style
+        path=f'assets/jixue/textures/item/dragon_{style}.png'
+        assert z.read(path)==Path(f'art/variants/{style}.png').read_bytes()
+        with ZipFile(f'resourcepacks/Jixue-{style.title()}-26.4.zip') as pack:
+            assert pack.testzip() is None and pack.read(path)==z.read(path)
+            assert pack.read('assets/jixue/dragon_palette.txt').decode().strip()==style
+        parts=json.loads(z.read(f'assets/jixue/items/{item}.json'))['model']['entries']
+        assert len(parts)==unpack('>i',z.read('dev/jixue/flight.bin')[:4])[0]
+        for i,entry in enumerate(parts):
+            key=entry['model']['model'].removeprefix('jixue:')
+            assert entry['threshold']==i and key.endswith(f'/p{i}')
+            mesh=json.loads(z.read(f'assets/jixue/models/{key}.json'))
+            assert mesh['textures']['atlas']==texture
+            if style=='jade':assert mesh['parent']==f'jixue:item/motion/dragon/p{i}'
+            else:assert mesh['elements']
+files = [jar, Path("README.md"), Path("build.py"), Path("BossEnv.py"), Path("release.py"),
+         Path("art/src/dragon_colors.py"), Path("art/src/flight_storage.py")]
+for pattern in ("src/**/*.java", "resources/**/*", "test/**/*.java", "art/src/materials/*.py"):
+    files.extend(f for f in sorted(Path(".").glob(pattern)) if f.is_file())
+for name in ("dragon.json", "uv.json", "flight.bin"):
+    files.append(Path("art/work") / name)
+for style in ("Jade", "Violet"):
+    files.extend([Path(f"art/variants/{style.lower()}.png"), Path(f"resourcepacks/Jixue-{style}-26.4.zip")])
+
+if not args.compact:
+    for name in ("Bailong", "Flight", "Pursuit", "variants/Jade", "variants/Violet"):
+        blend = Path("art") / (name + ".blend")
+        if blend.is_file():
+            files.append(blend)
+
+suffix = "-Compact" if args.compact else ""
+outfile = Path(f"Jixue-Boss-26.4{suffix}.zip")
+# Keep the previous release intact until all entries have been checked.
+staging = outfile.with_suffix(".zip.tmp")
+with ZipFile(staging, "w", ZIP_DEFLATED, compresslevel=6) as z:
+    for f in files:
+        z.write(f, f.as_posix())
+with ZipFile(staging) as z:
+    if len(files) != len(set(z.namelist())):
+        raise ValueError("Duplicate paths in release")
+    for f in files:
+        if z.read(f.as_posix()) != f.read_bytes():
+            raise ValueError(f"Archive mismatch: {f}")
+    if sha256(z.read(jar.as_posix())).hexdigest() != digest:
+        raise ValueError("JAR changed during packaging")
+staging.replace(outfile)
+print("Verified", len(files), "entries", outfile, outfile.stat().st_size, "bytes")
+print("Jar SHA-256", digest)

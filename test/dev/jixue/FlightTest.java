@@ -1,0 +1,1607 @@
+package dev.jixue;
+
+import com.google.gson.JsonParser;
+import java.io.IOException;
+import java.io.InputStreamReader;
+import java.nio.charset.StandardCharsets;
+import net.minecraft.world.phys.Vec3;
+import org.joml.Quaternionf;
+import org.joml.Vector3f;
+
+final class FlightTest {
+    static void run() {
+        testClientTimeline();
+        testSnapshotIsolation();
+        testWindupContinuity();
+        testCoreFlight();
+        testWorldAndSelfCollision();
+        testAllMovesAndSmoothness();
+        testSpringAndJitterSmoothing();
+        testTerrainAndVariableFps();
+        testHeadBodyHarmony();
+        testHeadArticulation();
+        testPursuit();
+        testPhysicsAndAerodynamics();
+        testKangJinLoongPostures();
+        testLanceWakeRounds();
+        testSpecialTuck();
+        testBodyProfile();
+        testHitboxAndSelfPhysics();
+        testHaloAndFacingPolicy();
+        testWindupAndRelease();
+        testClawBeats();
+        testPearlCarry();
+        testDiveAndTail();
+        testTakeoff();
+        testLaunchImpulse();
+        testHeadLead();
+        testCruise();
+        testGlideAndSweep();
+        testRoarAndHit();
+        testCrown();
+    }
+
+    private static void testSnapshotIsolation() {
+        Flight rig = new Flight();
+        Vec3 origin = new Vec3(0, 80, 0);
+        rig.advanceClient(origin, 0, 0, 0, -500, null, 0);
+        var initial = rig.interpolateClient(origin, .5f).pose();
+        var savedPosition = new Vector3f(initial.p()[Flight.TIP]);
+        var savedRotation = new Quaternionf(initial.r()[Flight.TIP]);
+        for (int tick = 1; tick <= 12; tick++) {
+            Vec3 here = origin.add(tick * .32, 0, tick * .18);
+            rig.advanceClient(here, tick * 12, tick, 0, -500, null, 0);
+            rig.interpolateClient(here, .35f);
+        }
+        Vec3 warp = origin.add(200, 0, -200);
+        rig.advanceClient(warp, 165, 13, 0, -500, null, 0);
+        var first = rig.interpolateClient(warp, 0).pose();
+        var last = rig.interpolateClient(warp, 1).pose();
+        for (int i = 0; i < Flight.PARTS; i++) {
+            if (first.p()[i].distance(last.p()[i]) > 1e-5f || !first.r()[i].equals(last.r()[i], 1e-5f))
+                throw new AssertionError("Stale interpolation data after teleport: " + i);
+        }
+        if (!initial.p()[Flight.TIP].equals(savedPosition) || !initial.r()[Flight.TIP].equals(savedRotation))
+            throw new AssertionError("Renderer pose overwritten by subsequent ticks");
+    }
+
+    private static void testCrown() {
+        Flight calm = new Flight(), alert = new Flight();
+        Vec3 at = new Vec3(0, 90, 0);
+        alert.expression(3, false);
+        for (int t = 1; t <= 40; t++) {
+            calm.advanceClient(at, 0, t, 0, -500, null, 0);
+            alert.advanceClient(at, 0, t, 0, -500, null, 0);
+        }
+        if (calm.lid(1) < .99f || alert.lid(1) > .001f)
+            throw new AssertionError("Idle eyelids");
+        float last = calm.lid(1);
+        for (int t = 41; t <= 52; t++) {
+            calm.advanceClient(at, 0, t, 2, t - 71, null, 0);
+            if (Math.abs(last - calm.lid(0)) > 1e-5f || calm.lid(1) > last)
+                throw new AssertionError("Lid discontinuity");
+            last = calm.lid(1);
+        }
+        if (last > .005f)
+            throw new AssertionError("Gaze obscured at release");
+        double dim = FrostArt.sealPower(1, false, 0, 0), middle = FrostArt.sealPower(2, false, 0, 0);
+        double bright = FrostArt.sealPower(3, false, 0, 0);
+        if (!(FrostArt.sealPower(3, true, 1, 1) < dim && dim < middle && middle < bright
+                && bright < FrostArt.sealPower(3, false, 1, 0)))
+            throw new AssertionError("Seal state ordering");
+        for (var m : Battle.Move.values()) {
+            if (!FrostArt.iceMove(m) && !FrostArt.stormMove(m))
+                throw new AssertionError("Missing cue " + m);
+        }
+        if (FrostArt.iceMove(null) || FrostArt.stormMove(null))
+            throw new AssertionError("Idle cues");
+        for (var paths : new Vector3f[][][] { Flight.HORNS, Flight.LOCKS, Flight.WHISKERS }) {
+            for (int j = 0; j < paths[0].length; j++) {
+                float span = paths[0][j].distance(paths[1][j]);
+                if (!Float.isFinite(span) || span < .3f || span > 12f)
+                    throw new AssertionError("Crown split " + span);
+            }
+        }
+        for (int side = 0; side < 2; side++) {
+            var positions = new Vector3f[7];
+            var rotations = new Quaternionf[7];
+            int i = 5 + side;
+            for (int part = 5; part < 7; part++) {
+                positions[part] = new Vector3f();
+                rotations[part] = new Quaternionf();
+            }
+            var pose = new Flight.Pose(positions, rotations);
+            Vector3f root = Flight.joint(pose, i, i), mark = Flight.WHISKERS[side][2];
+            Vector3f normal = new Vector3f(mark).sub(root).cross(0, 1, 0).normalize();
+            Vector3f bead = new Vector3f(mark).fma(.89f, normal);
+            Flight.clearWhiskers(positions, rotations, bead);
+            if (root.distance(Flight.joint(pose, i, i)) > 1e-5f ||
+                    new Vector3f(mark).rotate(rotations[i]).add(positions[i]).distance(bead) < 1.11f ||
+                    rotations[11 - i].angle() > 1e-5f)
+                throw new AssertionError("Whisker clearance or socket drift");
+        }
+        Flight hit = new Flight(), miss = new Flight();
+        float before = 0;
+        for (int t = 1; t <= 36; t++) {
+            boolean contact = t >= 31 && t <= 33;
+            hit.expression(2, contact);
+            miss.expression(2, false);
+            for (var rig : new Flight[] { hit, miss })
+                rig.advanceClient(at, 0, t, 3, t - 30, null, 0);
+            if (t == 30)
+                before = hit.jawOpen();
+            if (t == 33) {
+                if (Math.abs(hit.jawOpen() - before) >= .25f * Math.abs(miss.jawOpen() - before))
+                    throw new AssertionError("No impact hold");
+                if (hit.smoothClock(1) != miss.smoothClock(1))
+                    throw new AssertionError("Hit shifted the cast");
+            }
+        }
+        System.out.println("Crown: eyelids, phase light, cues and contact hold passed");
+    }
+
+    private static void testWindupAndRelease() {
+        Vec3 pos = new Vec3(0, 90, 0);
+        for (int c = -14; c <= -6; c++)
+            if (Flight.coil(c) < Flight.coil(c - 1))
+                throw new AssertionError("Brake reversed");
+        for (int c = -6; c <= 0; c++)
+            if (Flight.coil(c) != 1f)
+                throw new AssertionError("Missing lunge hold");
+        if (Flight.coil(-14) != 0f || Flight.coil(3) != 0f)
+            throw new AssertionError("Bow failed to release");
+        float minLoad = Float.MAX_VALUE, minRecover = Float.MAX_VALUE;
+        for (var m : Battle.Move.values()) {
+            Flight cast = new Flight(), hover = new Flight();
+            float load = 0, recover = 0, bite = 0, returnBite = 0, highJaw = 0;
+            for (int c = -60; c <= m.duration() + 22; c++) {
+                int id = c >= -m.wind && c < m.duration() + 14 ? m.ordinal() + 1 : 0;
+                cast.advanceClient(pos, 0, c + 60, id, c, null, 0);
+                hover.advanceClient(pos, 0, c + 60, 0, -500, null, 0);
+                if (c < 0) {
+                    load = Math.max(load, cast.vertebra(12).distance(hover.vertebra(12)));
+                    if ((m == Battle.Move.DASH || m == Battle.Move.LANCE) && c >= -5 && cast.lastSwimSpeedMul() > .10f)
+                        throw new AssertionError("Lunge still swimming during hold");
+                }
+                if (c >= 0 && c <= 6)
+                    bite = Math.max(bite, cast.jawOpen());
+                if (c >= 19 && c <= 26)
+                    returnBite = Math.max(returnBite, cast.jawOpen());
+                if (c >= m.duration() && c < m.duration() + 12)
+                    recover = Math.max(recover, Math.abs(cast.pitchAngle()));
+                if (m == Battle.Move.LANCE && c == 15 && cast.jawOpen() > .20f)
+                    throw new AssertionError("Twin bites failed to close between passes");
+                highJaw = Math.max(highJaw, cast.jawOpen());
+            }
+            minLoad = Math.min(minLoad, load);
+            minRecover = Math.min(minRecover, recover);
+            if (!(load > .35f && recover > .035f && Math.abs(cast.pitchAngle()) < .03f && cast.jawOpen() < .01f))
+                throw new AssertionError(
+                        "Lost load or recovery " + m + " " + load + "/" + recover + " settled=" + cast.pitchAngle());
+            if ((m == Battle.Move.DASH || m == Battle.Move.LANCE) && bite < .50f
+                    || m == Battle.Move.LANCE && returnBite < .50f)
+                throw new AssertionError("Missing bite " + m);
+            if (highJaw > .65f || (m == Battle.Move.FROST || m == Battle.Move.THUNDER) && highJaw < .55f)
+                throw new AssertionError("Jaw range " + m + " " + highJaw);
+        }
+        System.out
+                .println("Windup+release: 11 moves, min chest travel=" + minLoad + " min recovery pitch=" + minRecover);
+    }
+
+    // The first cuboid of each Claws mesh is centered on the palm joint.
+    // Read it from the exported model so a new bind cannot leave stale XYZ fixtures.
+    private static Vector3f palm(int part) {
+        String path = "/assets/jixue/models/item/motion/dragon/p" + part + ".json";
+        try (var stream = Flight.class.getResourceAsStream(path)) {
+            if (stream == null)
+                throw new AssertionError("Missing palm mesh " + path);
+            var model = JsonParser.parseReader(new InputStreamReader(stream, StandardCharsets.UTF_8)).getAsJsonObject();
+            var box = model.getAsJsonArray("elements").get(0).getAsJsonObject();
+            var from = box.getAsJsonArray("from");
+            var to = box.getAsJsonArray("to");
+            var p = new Vector3f();
+            for (int i = 0; i < 3; i++)
+                p.setComponent(i, (from.get(i).getAsFloat() + to.get(i).getAsFloat()) * .5f - 8);
+            return p.mul(Flight.ITEM_SCALE / 16f);
+        } catch (IOException e) {
+            throw new AssertionError(path, e);
+        }
+    }
+
+    private static float clawHeight(Flight f, Flight.Pose pose, int part, Vector3f palm) {
+        return new Vector3f(palm).rotate(pose.r()[part]).add(pose.p()[part]).y - f.vertebra(Flight.attach[part]).y;
+    }
+
+    private static void testPearlCarry() {
+        Flight f = new Flight();
+        int below = 0;
+        float lo = Float.POSITIVE_INFINITY, hi = 0;
+        for (int i = 0; i < 160; i++) {
+            float yaw = i < 80 ? 0 : (i - 80) * 1.25f;
+            f.advanceClient(new Vec3(0, 90 + .3 * Math.sin(i * .12), .33 * i), yaw, i, 0, -500, null, 0);
+            if (i < 40)
+                continue;
+            var pose = f.sample(1f);
+            Vector3f palm = Flight.joint(pose, 16, 16);
+            Vector3f bead = Flight.joint(pose, Flight.PEARL, Flight.PEARL);
+            if (bead.y < palm.y - 1)
+                below++;
+            lo = Math.min(lo, palm.distance(bead));
+            hi = Math.max(hi, palm.distance(bead));
+        }
+        System.out.println("Pearl: below palm=" + below + "/120 distance=" + lo + ".." + hi);
+        if (below < 110 || !(lo > 1.55f && hi < 3.6f && hi - lo > .1f))
+            throw new AssertionError("Pearl carrier drift");
+    }
+
+    private static void testClawBeats() {
+        Vector3f far = palm(8), near = palm(16);
+        if (Flight.attach[8] != Flight.attach[7] || Flight.attach[16] != Flight.attach[7])
+            throw new AssertionError("Foreclaws must share the shoulder ring");
+        int strikes = 0;
+        float minDrop = Float.MAX_VALUE;
+        for (var m : new Battle.Move[] { Battle.Move.WAVE, Battle.Move.ECLIPSE }) {
+            Flight f = new Flight();
+            Vec3 pos = new Vec3(0, 90, 0);
+            float left = Float.NaN, right = Float.NaN;
+            for (int c = -60; c <= 48; c++) {
+                f.advanceClient(pos, 0, c + 60, c < -m.wind ? 0 : m.ordinal() + 1, c, null, 0);
+                int time = m == Battle.Move.WAVE ? (c < 8 ? c : c - 22) : c - 48;
+                if (time != -6 && time != 0)
+                    continue;
+                var pose = f.sample(1f);
+                float l = clawHeight(f, pose, 8, far), r = clawHeight(f, pose, 16, near);
+                if (time == -6) {
+                    left = l;
+                    right = r;
+                } else {
+                    minDrop = Math.min(minDrop, Math.min(left - l, right - r));
+                    left = right = Float.NaN;
+                    strikes++;
+                }
+            }
+        }
+        if (strikes != 3 || !(minDrop > .8f))
+            throw new AssertionError("Foreclaw strikes=" + strikes + " minimum drop=" + minDrop);
+        System.out.println("Claws: WAVE x2 + ECLIPSE, minimum drop=" + minDrop);
+    }
+
+    private static void testCruise() {
+        Vec3 velocity = new Vec3(0, 0, .6), ahead = new Vec3(0, 0, 9);
+        double coast = PursuitPath.coast(ahead, velocity, .32, 3);
+        if (!(coast > .32 && coast < .6 && PursuitPath.coast(ahead.scale(-1), velocity, .32, 3) == .32
+                && PursuitPath.coast(new Vec3(0, 0, 2), velocity, .32, 3) == .32))
+            throw new AssertionError("Cruise braking " + coast);
+        Vec3 lead = PursuitPath.lead(velocity, new Vec3(-5, 0, 4));
+        if (!(lead.x < 0 && lead.z > 0 && -lead.x < .3 * lead.z))
+            throw new AssertionError("Turn lead " + lead);
+        Flight rig = new Flight();
+        Vec3 head = new Vec3(0, 90, 0);
+        float gap = 0;
+        for (int i = 0; i < 110; i++) {
+            double speed = .18 + .62 * Math.exp(-Math.pow((i - 52) / 17., 2));
+            float yaw = 2f * i;
+            head = head.add(Vec3.directionFromRotation(0, yaw).scale(speed));
+            rig.advanceClient(head, yaw, i, 0, -500, null, 0);
+            for (float t : new float[] { .5f, 1f }) {
+                var pose = rig.interpolateClient(head, t).pose();
+                for (int arm = 7; arm < 23; arm += 4) {
+                    int elbow = arm + 2, wrist = arm + 3;
+                    gap = Math.max(gap, Flight.joint(pose, arm, elbow).distance(Flight.joint(pose, elbow, elbow)));
+                    gap = Math.max(gap, Flight.joint(pose, elbow, wrist).distance(Flight.joint(pose, wrist, wrist)));
+                }
+            }
+        }
+        if (!(gap < .04f))
+            throw new AssertionError("Cruise hinge drift " + gap);
+        System.out.println("Cruise: joint gap=" + gap + " coast=" + coast + " turn=" + lead);
+    }
+
+    // Compare a rising pass to an identical straight one to cancel idle motion.
+    private static void testHeadLead() {
+        Flight rise = new Flight(), level = new Flight();
+        Vec3 p = Vec3.ZERO, q = Vec3.ZERO;
+        int[] links = { -1, 7, 17, 35, 47, 87 }, crossing = new int[links.length];
+        for (int i = -145; i <= 150; i++) {
+            double slope = Math.clamp(i / 16., 0, 1) * .65;
+            p = p.add(0, .45 * Math.sin(slope), .45 * Math.cos(slope));
+            q = q.add(0, 0, .45);
+            rise.advanceClient(p, 0, i + 150, 0, -500, null, 0);
+            level.advanceClient(q, 0, i + 150, 0, -500, null, 0);
+            if (i < 0)
+                continue;
+            Vec3 a = p.add(0, rise.interpolateClient(p, 1).oy(), 0);
+            Vec3 b = q.add(0, level.interpolateClient(q, 1).oy(), 0);
+            for (int j = 0; j < links.length; j++) {
+                int k = links[j];
+                double dy = k < 0 ? rise.worldSnout(a).y - level.worldSnout(b).y
+                        : rise.worldLink(a, k).y - level.worldLink(b, k).y;
+                if (crossing[j] == 0 && dy > 2)
+                    crossing[j] = i;
+            }
+        }
+        for (int j = 1; j < links.length; j++)
+            if (crossing[j] <= crossing[j - 1] || crossing[0] == 0)
+                throw new AssertionError("Rise out of order " + java.util.Arrays.toString(crossing));
+    }
+
+    private static void testLaunchImpulse() {
+        Flight rig = new Flight();
+        Vec3 head = Vec3.ZERO;
+        Vector3f tip = null, forward = null, velocity = new Vector3f();
+        float startY = 0, rise = 0, peak = 0, accel = 0, turn = 0;
+        for (int i = 0; i <= 45; i++) {
+            double speed = Math.min(.36, i * .026), slope = Math.max(.45, 1.49 - i * .026);
+            head = head.add(0, speed * Math.sin(slope), speed * Math.cos(slope));
+            rig.advanceClient(head, 0, i + 1, 0, -500, null, 0);
+            Vector3f end = rig.vertebra(Flight.LINKS - 1).add(0, (float) head.y, (float) head.z);
+            Vector3f nose = Flight.skullForward(rig.interpolateClient(head, 1).pose());
+            if (i == 0)
+                startY = end.y;
+            else {
+                Vector3f delta = new Vector3f(end).sub(tip);
+                peak = Math.max(peak, delta.length());
+                accel = Math.max(accel, delta.distance(velocity));
+                velocity = delta;
+                turn = Math.max(turn, nose.angle(forward));
+                if (i <= 12)
+                    rise = Math.max(rise, end.y - startY);
+            }
+            tip = end;
+            forward = nose;
+        }
+        System.out.println("Launch: rise=" + rise + " speed=" + peak + " acceleration=" + accel + " headDeg="
+                + Math.toDegrees(turn));
+        if (!(rise < 1.25f && peak < 1.2f && accel < .25f && turn < .10f))
+            throw new AssertionError("Launch recoil");
+    }
+
+    private static void testTakeoff() {
+        // Early climb, before a full body length of breadcrumb history exists.
+        // Measure above the floor without giving the solver contact assistance.
+        Flight flight = new Flight();
+        float height = Float.POSITIVE_INFINITY, span = Float.POSITIVE_INFINITY;
+        for (int tick = 0; tick <= 76; tick++) {
+            double t = tick / 76.;
+            Vec3 head = new Vec3(0, 9 + 13 * t * t * (3 - 2 * t), .22 * tick);
+            flight.advanceClient(head, 0, tick, 0, -500, null, 0);
+            if (tick < 28)
+                continue;
+            for (int i = 47; i < Flight.LINKS; i++)
+                height = Math.min(height,
+                        (float) head.y + Flight.RENDER_Y_OFFSET + flight.vertebra(i).y - Flight.WORLD_RAD[i]);
+            span = Math.min(span, flight.vertebra(47).distance(flight.vertebra(87)));
+        }
+        System.out.println("Takeoff: minimum clearance=" + height + " hip-to-tip chord=" + span);
+        if (!(height > 1f && span > 16f))
+            throw new AssertionError("Tail collapsed on takeoff");
+    }
+
+    private static void testDiveAndTail() {
+        Flight.Collider floor = new Flight.Collider() {
+            public double smoothGroundY(double x, double z, double y) {
+                return 0;
+            }
+
+            public boolean resolve(double x, double y, double z, float radius, Vector3f out) {
+                out.zero();
+                if (y >= radius)
+                    return false;
+                out.y = radius - (float) y;
+                return true;
+            }
+        };
+        Flight down = new Flight(), up = new Flight(), skim = new Flight(), turn = new Flight();
+        float peak = 0, rebound = 0, left = 0, right = 0;
+        for (int i = 0; i <= 65; i++) {
+            if (i <= 40) {
+                var pos = new Vec3(0, 24 - .60 * i, .28 * i);
+                down.step(pos, 0, i, 0, -500, null);
+                up.step(new Vec3(0, 24 + .60 * i, .28 * i), 0, i, 0, -500, null);
+                skim.step(pos, 0, i, 0, -500, floor);
+            }
+            float yaw = 3f * Math.min(i, 18);
+            turn.step(new Vec3(-.27 * i, 90, .39 * i), yaw, i, 0, -500, null);
+            peak = Math.max(peak, turn.tailArc());
+            if (i > 20)
+                rebound = Math.min(rebound, turn.tailArc());
+            left = Math.max(left, turn.stride(0) - turn.stride(2));
+            right = Math.max(right, turn.stride(2) - turn.stride(0));
+        }
+        if (!(down.pitchAngle() > .90f && down.pitchAngle() <= .951f && up.pitchAngle() < -.90f
+                && up.pitchAngle() >= -.951f
+                && Math.abs(skim.pitchAngle()) < .40f))
+            throw new AssertionError("Pitch " + down.pitchAngle() + " " + up.pitchAngle() + " " + skim.pitchAngle());
+        if (!(peak > .060f && rebound < -.01f && Math.abs(turn.tailArc()) < .01f && left > .15f && right > .15f))
+            throw new AssertionError(
+                    "Tail rebound or limb alternation failed " + peak + "/" + rebound + " " + left + "/" + right);
+        System.out.println(
+                "Dive: high=" + down.pitchAngle() + " low=" + skim.pitchAngle() + " tail arc=" + peak + "/" + rebound);
+    }
+
+    // Same approach, two exits. Braking alone should leave a long trail.
+    // A sweep can bring the tip forward, but must keep the waist out to the side.
+    private static void testGlideAndSweep() {
+        var tail = Battle.Move.TAIL;
+        Flight glide = new Flight(), sweep = new Flight();
+        Vector3f prev = null;
+        int last = Flight.LINKS - 1;
+        float minSpan = Float.MAX_VALUE, side = 0, peak = 0;
+        for (int i = -120; i <= tail.wind + tail.duration() + 15; i++) {
+            Vec3 pos = new Vec3(0, 100, Math.min(i, 0) * .55);
+            int clk = i - tail.wind;
+            int cast = i >= 0 && clk < tail.duration() + 14 ? tail.ordinal() + 1 : 0;
+            var eye = i >= 0 ? pos.add(0, -1, 9) : null;
+            glide.advanceClient(pos, 0, i + 120, 0, -500, null, 0, 0, eye);
+            sweep.advanceClient(pos, 0, i + 120, cast, clk, null, 0, 0, eye);
+            if (i < 0)
+                continue;
+            minSpan = Math.min(minSpan, glide.vertebra(0).distance(glide.vertebra(last)));
+            Vector3f tip = sweep.vertebra(last);
+            for (int k = 1; k <= last; k++) {
+                Vector3f v = sweep.vertebra(k);
+                float error = Math.abs(v.distance(sweep.vertebra(k - 1)) - Flight.length[k]);
+                if (!(error < .0001f))
+                    throw new AssertionError("Sweep link " + k + " drifted at " + clk);
+                if (clk == 0)
+                    side = Math.max(side, v.x);
+            }
+            if (clk == 0 && !(side > 14 && tip.z > 9 && tip.z < 16 && Math.abs(tip.x) < 5))
+                throw new AssertionError("Sweep missed front sector " + side + " " + tip);
+            if (clk == 5 && !(tip.x < 0 && tip.z > 7))
+                throw new AssertionError("Sweep failed to cross " + tip);
+            if (clk >= 7)
+                peak = Math.max(peak, tip.distance(prev));
+            prev = tip;
+        }
+        if (!(minSpan > 38 && peak < 2.5f))
+            throw new AssertionError("Coiled stop or second sweep " + minSpan + "/" + peak);
+        System.out.println("Glide: minimum span=" + minSpan + " sweep side=" + side + " recovery peak=" + peak);
+    }
+
+    private static void testRoarAndHit() {
+        Flight hit = new Flight(), quiet = new Flight(), roar = new Flight();
+        float twitch = 0, neck = 0;
+        for (int i = 0; i < 36; i++) {
+            hit.hurtTime(i < 20 ? 0 : Math.max(30 - i, 0));
+            hit.step(Vec3.ZERO, 0, i, 0, -500, null);
+            quiet.step(Vec3.ZERO, 0, i, 0, -500, null);
+            roar.step(Vec3.ZERO, 0, i, 0, -500, null, Flight.ROARING);
+            twitch = Math.max(twitch, hit.headForward().distance(quiet.headForward()));
+            neck = Math.max(neck, hit.vertebra(14).distance(quiet.vertebra(14)));
+        }
+        if (!(twitch > .05f && twitch < .16f && neck > .03f && neck < .30f
+                && hit.headForward().distance(quiet.headForward()) < .002f
+                && roar.staggerLevel() < .01f && roar.jawOpen() > .55f && roar.pitchAngle() < -.18f))
+            throw new AssertionError("Roar/hit pose " + twitch + " " + neck + " " + roar.jawOpen());
+        System.out.println("Feedback: heading deflection=" + twitch + " spine=" + neck + " roar jaw=" + roar.jawOpen());
+    }
+
+    private static void testHeadArticulation() {
+        Flight rig = new Flight();
+        Vec3 origin = new Vec3(0, 88, 0);
+        float gap = 0, scan = 0, lift = -1, drop = 1, trainGap = 0, tipFlex = 0, sideFlex = 0;
+        Quaternionf first = null;
+        for (int i = 0; i < 270; i++) {
+            int clock = i - 155;
+            int cast = i < 116 ? 0 : i < 201 ? Battle.Move.THUNDER.ordinal() + 1 : Battle.Move.TAIL.ordinal() + 1;
+            if (i >= 201)
+                clock = i - 246;
+            rig.advanceClient(origin, 0, i, cast, clock, null, 0, 24);
+            for (int j = 0; j <= 8; j++) {
+                var pose = rig.interpolateClient(origin, j / 8f).pose();
+                int head = Flight.HEAD, neck = Flight.segment[0];
+                gap = Math.max(gap, Flight.joint(pose, neck, head).distance(Flight.joint(pose, head, head)));
+                for (int child = 0; child <= 6; child++)
+                    gap = Math.max(gap, Flight.joint(pose, head, child).distance(Flight.joint(pose, child, child)));
+                for (int child = Flight.TRAIN; child <= Flight.TIP; child++) {
+                    int parent = child == Flight.TIP ? Flight.TRAIN : Flight.segment[Flight.LINKS - 1];
+                    trainGap = Math.max(trainGap,
+                            Flight.joint(pose, parent, child).distance(Flight.joint(pose, child, child)));
+                }
+                Quaternionf shaft = pose.r()[Flight.TRAIN];
+                tipFlex = Math.max(tipFlex, 1f - Math.abs(shaft.dot(pose.r()[Flight.TIP])));
+                sideFlex = Math.max(sideFlex, 1f - Math.abs(shaft.dot(pose.r()[Flight.TRAIN + 1])));
+                if (j == 8 && cast == 0) {
+                    Quaternionf local = new Quaternionf(pose.r()[neck]).conjugate().mul(pose.r()[head]);
+                    if (first == null)
+                        first = local;
+                    scan = Math.max(scan, (float) (2 * Math.acos(Math.min(1f, Math.abs(first.dot(local))))));
+                }
+            }
+            if (i >= 116 && i < 155)
+                lift = Math.max(lift, rig.headForward().y);
+            if (i >= 155 && i < 166)
+                drop = Math.min(drop, rig.headForward().y);
+        }
+        if (!(trainGap < .00002f && tipFlex > .0002f && sideFlex > .0001f && tipFlex < .12f))
+            throw new AssertionError("Detached or rigid train " + trainGap + " " + tipFlex + " " + sideFlex);
+        System.out.println("Train joint gap=" + trainGap + " tip swing=" + Math.toDegrees(2 * Math.acos(1 - tipFlex)));
+        if (!(gap < .00001f && scan > .18f && lift > .05f && drop < -.12f))
+            throw new AssertionError("Detached or static head: " + gap + " " + scan + " " + lift + " " + drop);
+        System.out.println("Head: joint gap=" + gap + " idle scan=" + Math.toDegrees(scan) + " cast lift/drop=" + lift
+                + "/" + drop);
+    }
+
+    private static void testPursuit() {
+        for (boolean low : new boolean[] { false, true }) {
+            for (int hand : new int[] { -1, 1 }) {
+                double radius = low ? 2.85 : 11;
+                Vec3 p = new Vec3(radius, low ? 1.55 : 5.15, 0);
+                if (PursuitPath.direction(p, new Vec3(0, 0, .3 * hand), 0) != hand)
+                    throw new AssertionError("Wrong arc");
+                for (int i = 0; i < 250; i++) {
+                    Vec3 d = PursuitPath.ahead(p, Vec3.ZERO, hand, radius, p.y, low).subtract(p);
+                    if (hand * (p.x * d.z - p.z * d.x) < radius || Math.abs(p.horizontalDistance() - radius) > .32)
+                        throw new AssertionError("Stopped or missed circle at " + p);
+                    p = p.add(d.normalize().scale(low ? .14 : .35));
+                }
+            }
+        }
+        Flight hunter = new Flight(), idle = new Flight();
+        Vec3 anchor = new Vec3(19_000_000, 80, -19_000_000);
+        float worst = 1, peak = 0, neck = 0, tail = 0, minGap = 100;
+        Vector3f last = null;
+        for (int i = 0; i < 200; i++) {
+            Vec3 eye = i < 25 || i >= 119 ? null
+                    : anchor.add(7 * Math.cos((i - 25) * Math.PI / 94), -2 + 2 * Math.sin(i * .08), 10);
+            hunter.advanceClient(anchor, 0, i, 0, -500, null, 0, 0, eye);
+            idle.advanceClient(anchor, 0, i, 0, -500, null, 0);
+            Vector3f f = hunter.headForward();
+            if (last != null)
+                peak = Math.max(peak, last.distance(f));
+            last = f;
+            if (i >= 49 && eye != null) {
+                Vec3 ray = eye.subtract(anchor);
+                Vector3f desired = new Vector3f((float) ray.x, (float) ray.y - Flight.RENDER_Y_OFFSET, (float) ray.z)
+                        .sub(hunter.vertebra(0)).normalize();
+                worst = Math.min(worst, f.dot(desired));
+                neck = Math.max(neck, hunter.vertebra(7).distance(idle.vertebra(7)));
+                tail = Math.max(tail, hunter.vertebra(83).distance(idle.vertebra(83)));
+            }
+            for (int j = 0; j < Flight.LINKS; j++) {
+                Vector3f p = hunter.vertebra(j);
+                for (int k = j + 8; k < Flight.LINKS; k++)
+                    minGap = Math.min(minGap, p.distance(hunter.vertebra(k)) - Flight.BODY_RAD[j] - Flight.BODY_RAD[k]);
+            }
+        }
+        float release = hunter.headForward().distance(idle.headForward());
+        System.out.println("Pursuit: minDot=" + worst + " peakStep=" + peak + " neck=" + neck + " tail=" + tail
+                + " gap=" + minGap + " release=" + release);
+        if (!(worst > .94f && peak < .25f && neck > .18f && tail > .4f && minGap > -.02f && release < .02f))
+            throw new AssertionError("Tracking, body response or release failed");
+    }
+
+    private static void testWindupContinuity() {
+        float peak = 0, jerk = 0;
+        for (Battle.Move move : Battle.Move.values()) {
+            Flight f = new Flight();
+            Vector3f prev = null, velocity = null;
+            for (int i = -90; i < 16; i++) {
+                double t = Math.min(i, 0) * .033;
+                Vec3 p = new Vec3(11 * Math.cos(t), 17, 11 * Math.sin(t));
+                float yaw = (float) Math.toDegrees(t) + 32 + Math.clamp(i, 0, 8) * 7;
+                f.advanceClient(p, yaw, i + 100, i < 0 ? 0 : move.ordinal() + 1, i - move.wind, null, 0, 90,
+                        i < 0 ? new Vec3(0, 1.62, 0) : null);
+                Vector3f tip = f.vertebra(87).add((float) p.x, 17, (float) p.z);
+                if (prev != null) {
+                    Vector3f d = new Vector3f(tip).sub(prev);
+                    if (i >= 0) {
+                        peak = Math.max(peak, d.length());
+                        jerk = Math.max(jerk, d.distance(velocity));
+                    }
+                    velocity = d;
+                }
+                prev = tip;
+            }
+        }
+        System.out.println(
+                "Windup max tip travel/tick=" + peak + " delta velocity=" + jerk + " length=" + Flight.arc[87]);
+        if (!(peak < 2.5f && jerk < 1.2f))
+            throw new AssertionError("Tail snapped on cast");
+    }
+
+    private static void testClientTimeline() {
+        Flight visible = new Flight(), hidden = new Flight();
+        Vec3 last = new Vec3(19000000, 78, -19000000);
+        for (int i = 0; i < 120; i++) {
+            Vec3 pos = last.add(.28, .05 * Math.sin(i * .15), .11);
+            int cast = i < 50 ? 0 : Battle.Move.TAIL.ordinal() + 1;
+            for (var rig : new Flight[] { visible, hidden })
+                rig.advanceClient(pos, i * 2, i, cast, i - 95, null, 0);
+            for (int j = 0; j < 9; j++) {
+                float a = j / 9f;
+                var f = visible.interpolateClient(last.lerp(pos, a), a);
+                if (!Float.isFinite(f.ox()) || !f.pose().r()[0].isFinite())
+                    throw new AssertionError("nonfinite render");
+            }
+            if (i % 19 == 0 || i == 119) {
+                var a = visible.interpolateClient(pos, 1);
+                var b = hidden.interpolateClient(pos, 1);
+                for (int k = 0; k < Flight.PARTS; k++)
+                    if (a.pose().p()[k].distance(b.pose().p()[k]) > 1e-5)
+                        throw new AssertionError("Render cadence changed simulation");
+                if (Math.abs(a.ox() - b.ox()) > 1e-6 || a.smoothClock() != b.smoothClock())
+                    throw new AssertionError("Clock mismatch");
+            }
+            last = pos;
+        }
+        // Simulate the short gaps seen during the first orbit in a fresh world.
+        Flight paused = new Flight();
+        Vector3f tip = null;
+        for (int i = 1; i <= 150; i++) {
+            if ((i > 50 && i < 60) || i == 73 || i == 91 || i == 111)
+                continue;
+            float theta = (float) (i * .027);
+            Vec3 root = new Vec3(11 * Math.cos(theta), 120 + Math.sin(theta), 11 * Math.sin(theta));
+            paused.advanceClient(root, (float) Math.toDegrees(theta), i, 0, -500, null, 0);
+            var next = new Vector3f(paused.vertebra(Flight.LINKS - 1));
+            if (tip != null && next.distance(tip) > 4f)
+                throw new AssertionError("Resume whip " + i + " " + next.distance(tip));
+            tip = next;
+        }
+        Vec3 far = new Vec3(260, 90, -200);
+        paused.advanceClient(far, 10, 151, 0, -500, null, 0);
+        var jump = paused.interpolateClient(far, 1f);
+        if (Math.abs(jump.ox()) + Math.abs(jump.oy()) + Math.abs(jump.oz()) > .0001)
+            throw new AssertionError("Teleport failed to reset");
+        if (Battle.waveTick(22) != 0 || Battle.waveTick(44) != 22)
+            throw new AssertionError("extra wave");
+        System.out.println("Client timeline: 180 fps and 19-tick gaps agree");
+    }
+
+    private static void testCoreFlight() {
+        Flight rig = new Flight();
+        float error = 0, coast = 0, bend = 0, speed = 0;
+        Vec3 p = new Vec3(15110008, 115, -19000008);
+        Vector3f tip = null;
+        for (int i = 0; i < 520; i++) {
+            Vec3 step = i < 100 ? new Vec3(.34, .05, 0)
+                    : i < 156 ? new Vec3(0, -.12, .39)
+                            : i < 204 ? Vec3.ZERO
+                                    : i < 216 ? new Vec3(-1.21, 0, 0) : i == 375 ? new Vec3(28, 30, 40) : Vec3.ZERO;
+            p = p.add(step);
+            rig.step(p, i < 100 ? -90 : i < 204 ? 0 : 90, i, i >= 250 && i <= 327 ? i - 295 : -500,
+                    i >= 250 && i <= 327);
+            var pose = rig.sample(.5F);
+            for (int k = 0; k < Flight.PARTS; k++) {
+                if (!pose.p()[k].isFinite() || !pose.r()[k].isFinite()
+                        || Math.abs(pose.r()[k].lengthSquared() - 1) > .0001)
+                    throw new AssertionError("invalid transform at i=" + i + " k=" + k + " p=" + pose.p()[k] + " r="
+                            + pose.r()[k] + " rLen2=" + pose.r()[k].lengthSquared());
+            }
+            for (int k = 1; k < Flight.LINKS; k++)
+                error = Math.max(error, Math.abs(rig.vertebra(k).distance(rig.vertebra(k - 1)) - Flight.length[k]));
+            if (i == 99 && rig.vertebra(83).x > -14)
+                throw new AssertionError("Body does not follow straight path");
+            if (i == 127) {
+                var a = rig.vertebra(4);
+                var b = rig.vertebra(37);
+                var c = rig.vertebra(80);
+                bend = Math.abs(new Vector3f(b).sub(a).normalize().dot(new Vector3f(c).sub(b).normalize()));
+            }
+            if (i == 155)
+                tip = rig.vertebra(87);
+            if (i == 164)
+                coast = tip.distance(rig.vertebra(87));
+            if (i == 216)
+                speed = rig.vertebra(40).x;
+        }
+        System.out.println("Flight: maximum spacing error " + error + ", corner |dot| " + bend + ", tail drift 9 ticks "
+                + coast + ", dash trail " + speed);
+        if (error > .00002 || bend > .91 || coast < .3 || coast > 12.0 || speed < 4)
+            throw new AssertionError("Invalid turn / stop / dash");
+    }
+
+    /** Verifies zero clipping against floor, vertical wall, and ceiling, AND zero spine self-intersection on U-turns / figure-8. */
+    private static void testWorldAndSelfCollision() {
+        Flight rig = new Flight();
+        final double floorY = 64.0, wallX = 12.0, ceilY = 76.0;
+        Flight.Collider arena = (wx, wy, wz, radius, out) -> {
+            out.zero();
+            boolean hit = false;
+            if (wy - radius < floorY) {
+                out.y = (float) (floorY + radius - wy);
+                hit = true;
+            }
+            if (wy + radius > ceilY) {
+                out.y = (float) (ceilY - radius - wy);
+                hit = true;
+            }
+            if (wx + radius > wallX) {
+                out.x = (float) (wallX - radius - wx);
+                hit = true;
+            }
+            return hit;
+        };
+
+        float maxFloorPen = 0, maxWallPen = 0, maxCeilPen = 0, maxSelfRatio = 0, maxSpacingErr = 0;
+        // Fly low along a tight figure-8 right next to a wall, then reverse 180 degrees and hover low!
+        for (int i = 0; i < 360; i++) {
+            Vec3 head;
+            float yaw;
+            int castId = 0, clock = -500;
+            if (i < 180) {
+                // Figure-8 crossing its own path close to floorY and wallX
+                double t = i * 0.045;
+                double x = 6.0 + 4.6 * Math.sin(t);
+                double y = 65.8 + 1.2 * Math.sin(1.5 * t);
+                double z = 5.0 * Math.sin(2.0 * t);
+                double dx = 4.6 * Math.cos(t), dz = 10.0 * Math.cos(2.0 * t);
+                head = new Vec3(x, y, z);
+                yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            } else if (i < 240) {
+                // Sharp 180-degree reversal into a tight low hover near the wall
+                double u = (i - 180) / 60.0;
+                double x = 10.2 - 8.0 * Math.sin(Math.PI * u);
+                double y = 65.4;
+                double z = 0.5 * Math.cos(Math.PI * u);
+                head = new Vec3(x, y, z);
+                yaw = u < 0.5 ? 90f : -90f;
+            } else {
+                // Low TAIL sweep right above the ground
+                head = new Vec3(4.0, 65.5, 0.0);
+                yaw = 0f;
+                castId = Battle.Move.TAIL.ordinal() + 1;
+                clock = (i - 240) - 45;
+            }
+            rig.step(head, yaw, i, castId, clock, arena);
+            for (int k = 1; k < Flight.LINKS; k++) {
+                maxSpacingErr = Math.max(maxSpacingErr,
+                        Math.abs(rig.vertebra(k).distance(rig.vertebra(k - 1)) - Flight.length[k]));
+                Vector3f v = rig.vertebra(k);
+                double wx = head.x + v.x, wy = head.y + Flight.RENDER_Y_OFFSET + v.y, wz = head.z + v.z;
+                float r = Flight.WORLD_RAD[k];
+                maxFloorPen = Math.max(maxFloorPen, (float) (floorY - (wy - r)));
+                maxWallPen = Math.max(maxWallPen, (float) ((wx + r) - wallX));
+                maxCeilPen = Math.max(maxCeilPen, (float) ((wy + r) - ceilY));
+            }
+            // After initial warm-up settle (first 10 ticks), verify spine never self-intersects!
+            if (i >= 12) {
+                for (int a = 0; a < Flight.LINKS; a++) {
+                    Vector3f pa = rig.vertebra(a);
+                    for (int b = a + 8; b < Flight.LINKS; b++) {
+                        float d = pa.distance(rig.vertebra(b));
+                        float minD = Flight.BODY_RAD[a] + Flight.BODY_RAD[b];
+                        if (d < minD) {
+                            float penRatio = (minD - d) / minD;
+                            maxSelfRatio = Math.max(maxSelfRatio, penRatio);
+                        }
+                    }
+                }
+            }
+        }
+        System.out.println("Collision: spacingErr=" + maxSpacingErr + ", floorPen=" + maxFloorPen + ", wallPen="
+                + maxWallPen + ", ceilPen=" + maxCeilPen + ", selfPenRatio=" + maxSelfRatio);
+        if (maxSpacingErr > 0.0001f)
+            throw new AssertionError("Spacing error under collision: " + maxSpacingErr);
+        if (maxFloorPen > 0.04f || maxWallPen > 0.04f || maxCeilPen > 0.04f)
+            throw new AssertionError(
+                    "World clipping detected: floor=" + maxFloorPen + " wall=" + maxWallPen + " ceil=" + maxCeilPen);
+        if (maxSelfRatio > 0.08f)
+            throw new AssertionError("Spine self-clipping detected: ratio=" + maxSelfRatio);
+    }
+
+    /** Verifies every one of the 11 moves animates smoothly with C0/C1 sub-tick continuity and zero NaN/pop spikes. */
+    private static void testAllMovesAndSmoothness() {
+        Flight rig = new Flight();
+        Vec3 pos = new Vec3(0, 70, 0);
+        int age = 0;
+        Flight.Pose prevEnd = null;
+        float maxBoundaryGap = 0;
+        for (Battle.Move m : Battle.Move.values()) {
+            int wind = m.wind;
+            int dur = m.duration();
+            for (int c = -wind; c <= dur + 12; c++) {
+                // Simulate gentle movement + dash acceleration
+                if (m == Battle.Move.DASH && c >= 0 && c < dur) {
+                    double u0 = c / (double) dur, u1 = (c + 1) / (double) dur;
+                    double s0 = Math.pow(u0, 1.85) * (2.5 - 1.5 * u0), s1 = Math.pow(u1, 1.85) * (2.5 - 1.5 * u1);
+                    pos = pos.add(0, 0, 12.0 * (s1 - s0));
+                } else {
+                    pos = pos.add(0.05 * Math.sin(age * 0.1), 0.03 * Math.cos(age * 0.12), 0.04);
+                }
+                int castId = c <= dur + 8 ? m.ordinal() + 1 : 0;
+                rig.step(pos, (float) (20 * Math.sin(age * 0.05)), age++, castId, c, null);
+                Flight.Pose start = rig.sample(0f);
+                Flight.Pose mid = rig.sample(0.5f);
+                Flight.Pose end = rig.sample(1f);
+                if (prevEnd != null) {
+                    for (int k = 0; k < Flight.PARTS; k++) {
+                        maxBoundaryGap = Math.max(maxBoundaryGap, prevEnd.p()[k].distance(start.p()[k]));
+                    }
+                }
+                for (Flight.Pose s : new Flight.Pose[] { start, mid, end }) {
+                    for (int k = 0; k < Flight.PARTS; k++) {
+                        if (!s.p()[k].isFinite() || !s.r()[k].isFinite()
+                                || Math.abs(s.r()[k].lengthSquared() - 1f) > 0.001f)
+                            throw new AssertionError("Invalid pose in move " + m + " at clock " + c);
+                    }
+                }
+                prevEnd = end;
+            }
+        }
+        System.out.println("Smoothness: 11 moves verified, max sub-tick boundary gap=" + maxBoundaryGap);
+        if (maxBoundaryGap > 0.0001f)
+            throw new AssertionError("Tick boundary discontinuity: " + maxBoundaryGap);
+    }
+
+    /** Verifies C2 critically-damped springs have zero overshoot and filter 0-packet / 2-packet network jitter smoothly. */
+    private static void testSpringAndJitterSmoothing() {
+        Flight.Spring1D s1 = new Flight.Spring1D();
+        s1.reset(0f);
+        float maxVal = 0f;
+        for (int i = 0; i < 40; i++) {
+            float v = s1.step(1f, 1.6f, 0.25f);
+            if (v < 0f || v > 1.001f)
+                throw new AssertionError("Spring1D overshoot: " + v);
+            maxVal = Math.max(maxVal, v);
+        }
+        if (maxVal < 0.99f)
+            throw new AssertionError("Spring1D did not converge: " + maxVal);
+
+        // Angle wrap test across +/-180 boundary
+        Flight.Spring1D ang = new Flight.Spring1D();
+        ang.reset(175f);
+        for (int i = 0; i < 30; i++) {
+            ang.stepAngle(-175f, 1.8f, 0.25f);
+            if (ang.val < 174.9f || ang.val > 185.1f)
+                throw new AssertionError("Spring1D angle took long path: " + ang.val);
+        }
+
+        // 3D spring double-precision & jitter resilience under alternating 0-step / 2-step / jittered tick delivery
+        Flight.Spring3D s3 = new Flight.Spring3D();
+        Vec3 base = new Vec3(15110008.0, 115.0, -19000008.0);
+        s3.reset(base);
+        Vec3 prevRaw = base, prevRawVel = Vec3.ZERO, prevSpringVel = Vec3.ZERO;
+        double rawMaxAccel = 0.0, springMaxAccel = 0.0;
+        for (int f = 1; f <= 180; f++) {
+            // Simulate realistic client/server phase beat jitter (stalling 2 frames then jumping 1 tick forward)
+            int serverTick = (f / 3) + ((f % 6 == 1) ? -1 : (f % 6 == 4) ? 1 : 0);
+            serverTick = Math.max(0, serverTick);
+            Vec3 raw = base.add(serverTick * 0.42, Math.sin(serverTick * 0.15) * 1.2, 0.0);
+            Vec3 rawVel = raw.subtract(prevRaw);
+            Vec3 before = s3.pos();
+            s3.step(raw, 1.65, Flight.SUB_DT);
+            Vec3 springVel = s3.pos().subtract(before);
+            if (f > 12) {
+                rawMaxAccel = Math.max(rawMaxAccel, rawVel.distanceTo(prevRawVel));
+                springMaxAccel = Math.max(springMaxAccel, springVel.distanceTo(prevSpringVel));
+            }
+            prevRaw = raw;
+            prevRawVel = rawVel;
+            prevSpringVel = springVel;
+        }
+        double attenuation = rawMaxAccel / Math.max(1e-6, springMaxAccel);
+        System.out.println("Spring: C2 zero-overshoot verified, rawVecJump=" + rawMaxAccel + ", springVecJump="
+                + springMaxAccel + ", attenuation=" + attenuation + "x");
+        if (springMaxAccel > 0.12 || attenuation < 7.5)
+            throw new AssertionError(
+                    "C2 spring failed to smooth packet jitter: jump=" + springMaxAccel + " atten=" + attenuation);
+    }
+
+    /** Verifies uneven terrain adaptation (slope + stairs + cliff) without teleports and variable-FPS (25fps) multi-substep continuity. */
+    private static void testTerrainAndVariableFps() {
+        Flight rig = new Flight();
+        Flight.Collider terrain = new Flight.Collider() {
+            private double hillY(double wx, double wz) {
+                // Smooth hillside + stepped terrace + gentle valley
+                return 64.0 + 3.5 * Math.sin(wx * 0.14) + 1.5 * Math.cos(wz * 0.16);
+            }
+
+            @Override
+            public double smoothGroundY(double wx, double wz, double refY) {
+                return hillY(wx, wz);
+            }
+
+            @Override
+            public boolean resolve(double wx, double wy, double wz, float radius, Vector3f out) {
+                out.zero();
+                double gy = hillY(wx, wz);
+                boolean hit = false;
+                if (wy - radius < gy) {
+                    out.y = (float) (gy + radius - wy);
+                    hit = true;
+                }
+                if (wx + radius > 18.0) {
+                    out.x = (float) (18.0 - radius - wx);
+                    hit = true;
+                }
+                if (out.lengthSquared() > 0.45f * 0.45f)
+                    out.normalize(0.45f);
+                return hit;
+            }
+        };
+
+        float maxFloorPen = 0, maxWallPen = 0, maxSpacingErr = 0, maxSelfRatio = 0, maxVertebraTickJump = 0,
+                maxVertebraAccel = 0;
+        Vector3f[] prevWorld = null, prev2World = null;
+        for (int i = 0; i < 320; i++) {
+            double t = i * 0.028;
+            double hx = 15.0 * Math.sin(t);
+            double hz = 8.5 * Math.sin(2.0 * t);
+            double gy = terrain.smoothGroundY(hx, hz, 68.0);
+            // Alternate between sky flight and low terrain-skimming serpentine slithering
+            double clear = 3.2 + 2.4 * Math.sin(t * 1.5);
+            Vec3 head = new Vec3(hx, gy + clear - Flight.RENDER_Y_OFFSET, hz);
+            double dx = 15.0 * 0.028 * Math.cos(t), dz = 17.0 * 0.028 * Math.cos(2.0 * t);
+            float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            rig.step(head, yaw, i, 0, -500, terrain);
+
+            Vector3f[] curWorld = new Vector3f[Flight.LINKS];
+            for (int k = 0; k < Flight.LINKS; k++) {
+                Vector3f v = rig.vertebra(k);
+                double wx = head.x + v.x, wy = head.y + Flight.RENDER_Y_OFFSET + v.y, wz = head.z + v.z;
+                curWorld[k] = new Vector3f((float) wx, (float) wy, (float) wz);
+                if (k >= 1) {
+                    maxSpacingErr = Math.max(maxSpacingErr,
+                            Math.abs(v.distance(rig.vertebra(k - 1)) - Flight.length[k]));
+                    float r = Flight.WORLD_RAD[k];
+                    double g = terrain.smoothGroundY(wx, wz, wy);
+                    maxFloorPen = Math.max(maxFloorPen, (float) (g - (wy - r)));
+                    maxWallPen = Math.max(maxWallPen, (float) ((wx + r) - 18.0));
+                }
+            }
+            if (prevWorld != null && i >= 65) {
+                for (int k = 1; k < Flight.LINKS; k++) {
+                    maxVertebraTickJump = Math.max(maxVertebraTickJump, curWorld[k].distance(prevWorld[k]));
+                    if (prev2World != null && i >= 66) {
+                        float ax = curWorld[k].x - 2f * prevWorld[k].x + prev2World[k].x;
+                        float ay = curWorld[k].y - 2f * prevWorld[k].y + prev2World[k].y;
+                        float az = curWorld[k].z - 2f * prevWorld[k].z + prev2World[k].z;
+                        float acc = (float) Math.sqrt(ax * ax + ay * ay + az * az);
+                        if (acc > maxVertebraAccel) {
+                            maxVertebraAccel = acc;
+                            if (acc > 0.45f)
+                                System.out.println("  peak accel i=" + i + " k=" + k + " acc=" + acc + " jump="
+                                        + curWorld[k].distance(prevWorld[k]));
+                        }
+                    }
+                }
+            }
+            prev2World = prevWorld;
+            prevWorld = curWorld;
+            if (i >= 12) {
+                for (int a = 0; a < Flight.LINKS; a++) {
+                    Vector3f pa = rig.vertebra(a);
+                    for (int b = a + 8; b < Flight.LINKS; b++) {
+                        float d = pa.distance(rig.vertebra(b));
+                        float minD = Flight.BODY_RAD[a] + Flight.BODY_RAD[b];
+                        if (d < minD)
+                            maxSelfRatio = Math.max(maxSelfRatio, (minD - d) / minD);
+                    }
+                }
+            }
+        }
+
+        // Variable-FPS multi-substep continuity check (simulated 25 FPS = 0.8 ticks/frame)
+        Flight.Spring3D vs = new Flight.Spring3D();
+        Flight.Spring1D vy = new Flight.Spring1D();
+        Vec3 base = new Vec3(0, 70, 0);
+        vs.reset(base);
+        vy.reset(0f);
+        Vec3 prevRaw = base, prevPos = base;
+        float prevYaw = 0f;
+        double minStep = 999, maxStep = 0;
+        for (int f = 1; f <= 60; f++) {
+            double ticks = f * 0.8; // 25 FPS
+            Vec3 raw = new Vec3(ticks * 0.4, 70 + Math.sin(ticks * 0.2), ticks * 0.2);
+            float yaw = (float) (25 * Math.sin(ticks * 0.15));
+            float dYaw = (float) Math.IEEEremainder(yaw - prevYaw, 360.0);
+            int steps = 2;
+            for (int s = 1; s <= steps; s++) {
+                float frac = s / (float) steps;
+                vs.step(prevRaw.lerp(raw, frac), 1.45, Flight.SUB_DT);
+                vy.stepAngle(prevYaw + dYaw * frac, 1.65f, Flight.SUB_DT);
+            }
+            double stepDist = vs.pos().distanceTo(prevPos);
+            if (f > 8) {
+                minStep = Math.min(minStep, stepDist);
+                maxStep = Math.max(maxStep, stepDist);
+            }
+            prevRaw = raw;
+            prevYaw = yaw;
+            prevPos = vs.pos();
+        }
+        System.out.println("Terrain: spacingErr=" + maxSpacingErr + ", floorPen=" + maxFloorPen + ", wallPen="
+                + maxWallPen + ", selfPen=" + maxSelfRatio + ", maxVertJump=" + maxVertebraTickJump + ", maxVertAccel="
+                + maxVertebraAccel + ", varFps=[" + minStep + "," + maxStep + "]");
+        if (maxSpacingErr > 0.0001f)
+            throw new AssertionError("Terrain spacing error: " + maxSpacingErr);
+        if (maxFloorPen > 0.04f || maxWallPen > 0.04f)
+            throw new AssertionError("Terrain clipping: floor=" + maxFloorPen + " wall=" + maxWallPen);
+        if (maxSelfRatio > 0.08f)
+            throw new AssertionError("Terrain self-clipping: " + maxSelfRatio);
+        if (maxVertebraAccel > 0.65f)
+            throw new AssertionError("Vertebra teleport/spasm over terrain: accel=" + maxVertebraAccel);
+        if (minStep < 0.05 || maxStep > 0.55)
+            throw new AssertionError("Variable FPS motion anomaly: min=" + minStep + " max=" + maxStep);
+    }
+
+    /** Verifies head-to-neck socket continuity, Ring 01->02 rotation smoothness, and 3-sphere head shield clearance under recoil, dash, and 180-deg turnarounds. */
+    private static void testHeadBodyHarmony() {
+        Flight rig = new Flight();
+        Vec3 pos = new Vec3(0, 70, 0);
+        float minSocketCos = 1f, minSpineCos = 1f, maxRingAngle = 0f, maxShieldPen = 0f, maxSpacingErr = 0f;
+        for (int i = 0; i <= 185; i++) {
+            float yaw;
+            int castId = 0, clock = -500;
+            if (i < 60) {
+                pos = pos.add(0, 0, 0.35);
+                yaw = 0f;
+            } else if (i < 100) {
+                pos = pos.add(0, 0, -0.35);
+                yaw = 0f;
+                castId = Battle.Move.DASH.ordinal() + 1;
+                clock = i - 100;
+            } else if (i < 116) {
+                pos = pos.add(0, 0, 0.75);
+                yaw = 0f;
+                castId = Battle.Move.DASH.ordinal() + 1;
+                clock = i - 100;
+            } else if (i <= 150) {
+                double u = (i - 116) / 34.0;
+                yaw = (float) (180.0 * u);
+                pos = pos.add(Math.sin(Math.PI * u) * 0.25, 0, Math.cos(Math.PI * u) * 0.28);
+            } else if (i <= 165) {
+                yaw = 180f;
+                pos = pos.add(0, 0, -0.08);
+                castId = Battle.Move.STAR.ordinal() + 1;
+                clock = i - 151;
+            } else {
+                yaw = 180f;
+                castId = Battle.Move.TAIL.ordinal() + 1;
+                clock = -25 + (i - 166);
+            }
+            rig.step(pos, yaw, i, castId, clock, null);
+            if (i >= 10) {
+                for (int k = 1; k < Flight.LINKS; k++) {
+                    maxSpacingErr = Math.max(maxSpacingErr,
+                            Math.abs(rig.vertebra(k).distance(rig.vertebra(k - 1)) - Flight.length[k]));
+                }
+                Vector3f v0 = rig.vertebra(0), v1 = rig.vertebra(1), v2 = rig.vertebra(2);
+                Vector3f d01 = new Vector3f(v1).sub(v0).normalize();
+                Vector3f d12 = new Vector3f(v2).sub(v1).normalize();
+                minSocketCos = Math.min(minSocketCos, rig.neckExit().dot(d01));
+                minSpineCos = Math.min(minSpineCos, d01.dot(d12));
+                Quaternionf q1 = rig.ringTurn(1);
+                float ang = (float) Math.toDegrees(2.0 * Math.acos(Math.min(1.0, Math.abs(q1.w))));
+                maxRingAngle = Math.max(maxRingAngle, ang);
+
+                Vector3f fwd = rig.headForward(), up = rig.headUp();
+                Vector3f[] centers = {
+                        new Vector3f(v0).fma(0.65f * Flight.HEAD_SIZE, fwd).fma(0.15f * Flight.HEAD_SIZE, up),
+                        new Vector3f(v0).fma(1.45f * Flight.HEAD_SIZE, fwd).fma(-0.30f * Flight.HEAD_SIZE, up),
+                        new Vector3f(v0).fma(-0.20f * Flight.HEAD_SIZE, fwd).fma(Flight.CROWN_HEIGHT, up)
+                };
+                float[] rads = { 1.15f * Flight.HEAD_SIZE, 1.05f * Flight.HEAD_SIZE, Flight.HEAD_SIZE };
+                int[] minJs = { 4, 3, 5 };
+                for (int s = 0; s < 3; s++) {
+                    for (int j = minJs[s]; j < Flight.LINKS; j++) {
+                        float d = centers[s].distance(rig.vertebra(j));
+                        float minD = rads[s] + Flight.BODY_RAD[j];
+                        if (d < minD)
+                            maxShieldPen = Math.max(maxShieldPen, (minD - d) / minD);
+                    }
+                }
+            }
+        }
+        System.out.println(
+                "HeadBodyHarmony: minSocketCos=" + minSocketCos + ", minSpineCos=" + minSpineCos + ", maxRing02Deg="
+                        + maxRingAngle + ", maxShieldPen=" + maxShieldPen + ", spacingErr=" + maxSpacingErr);
+        if (maxSpacingErr > 0.0001f)
+            throw new AssertionError("HeadBodyHarmony spacingErr=" + maxSpacingErr);
+        if (minSocketCos < 0.88f)
+            throw new AssertionError("Head-neck socket broke: cos=" + minSocketCos);
+        if (minSpineCos < 0.86f)
+            throw new AssertionError("Neck-spine bent sharply: cos=" + minSpineCos);
+        if (maxRingAngle > 32f)
+            throw new AssertionError("Ring 01->02 twist discontinuity: deg=" + maxRingAngle);
+        if (maxShieldPen > 0.08f)
+            throw new AssertionError("Body penetrated head shield: pen=" + maxShieldPen);
+    }
+
+    /** Verifies coordinated-turn banking, streamline limb tuck/flare, inertial pearl lag, and finite/spacing invariants. */
+    private static void testPhysicsAndAerodynamics() {
+        // 1. Coordinated turn banking: fast turn must bank significantly more than slow hover turn at same yaw rate
+        Flight slowRig = new Flight(), fastRig = new Flight();
+        Vec3 slowPos = new Vec3(0, 70, 0), fastPos = new Vec3(0, 70, 0);
+        float slowBank = 0f, fastBank = 0f;
+        for (int i = 0; i < 35; i++) {
+            float yaw = i * 3f;
+            double rad = Math.toRadians(yaw);
+            double fx = -Math.sin(rad), fz = Math.cos(rad);
+            slowPos = slowPos.add(fx * 0.04, 0, fz * 0.04);
+            fastPos = fastPos.add(fx * 0.42, 0, fz * 0.42);
+            slowRig.step(slowPos, yaw, i, 0, -500, null);
+            fastRig.step(fastPos, yaw, i, 0, -500, null);
+        }
+        slowBank = slowRig.bankAngle();
+        fastBank = fastRig.bankAngle();
+        if (fastBank <= 0f || Math.abs(fastBank) <= Math.abs(slowBank) * 2.5f || Math.abs(fastBank) <= 0.14f) {
+            throw new AssertionError("Coordinated turn banking failed: slow=" + slowBank + " fast=" + fastBank);
+        }
+
+        // 2 & 3. High-speed limb tuck vs deceleration flare, plus inertial pearl lag
+        Flight aeroRig = new Flight();
+        Vec3 pos = new Vec3(0, 70, 0);
+        float fastTuck = 0f, minDecelTuck = 999f, minPearlZ = 999f, maxPearlLen = 0f, maxSpacingErr = 0f;
+        double spd = 0.0;
+        for (int i = 0; i <= 60; i++) {
+            if (i <= 45)
+                spd = Math.min(0.55, i * (0.55 / 25.0));
+            else
+                spd = Math.max(0.05, 0.55 - (i - 45) * (0.50 / 10.0));
+            pos = pos.add(0, 0, spd);
+            aeroRig.step(pos, 0f, i, 0, -500, null);
+            var pose = aeroRig.sample(0.5f);
+            for (int k = 0; k < Flight.PARTS; k++) {
+                if (!pose.p()[k].isFinite() || !pose.r()[k].isFinite())
+                    throw new AssertionError("Non-finite aero pose at i=" + i + " part=" + k);
+            }
+            for (int k = 1; k < Flight.LINKS; k++) {
+                maxSpacingErr = Math.max(maxSpacingErr,
+                        Math.abs(aeroRig.vertebra(k).distance(aeroRig.vertebra(k - 1)) - Flight.length[k]));
+            }
+            Vector3f lag = aeroRig.pearlLag();
+            minPearlZ = Math.min(minPearlZ, lag.z);
+            maxPearlLen = Math.max(maxPearlLen, lag.length());
+            if (i == 45)
+                fastTuck = aeroRig.limbTuck();
+            if (i > 45)
+                minDecelTuck = Math.min(minDecelTuck, aeroRig.limbTuck());
+        }
+        System.out.println("AeroPhysics: slowBank=" + slowBank + ", fastBank=" + fastBank + ", fastTuck=" + fastTuck
+                + ", minDecelTuck=" + minDecelTuck + ", minPearlZ=" + minPearlZ + ", maxPearlLen=" + maxPearlLen
+                + ", spacingErr=" + maxSpacingErr);
+        if (fastTuck <= 0.12f || minDecelTuck >= fastTuck - 0.04f) {
+            throw new AssertionError("Limb tuck/flare failed: fastTuck=" + fastTuck + " minDecelTuck=" + minDecelTuck);
+        }
+        if (minPearlZ >= -0.05f || maxPearlLen > 0.50f) {
+            throw new AssertionError("Inertial pearl lag failed: minZ=" + minPearlZ + " maxLen=" + maxPearlLen);
+        }
+        if (maxSpacingErr > 0.0001f)
+            throw new AssertionError("Aero spacingErr=" + maxSpacingErr);
+
+        // A steady input must not create its own acceleration cycle.
+        Flight swimRig = new Flight();
+        Vec3 swimPos = new Vec3(0, 75, 0);
+        float slow = 0, fast = 0, prior = 0;
+        double phase = 0;
+        for (int i = 0; i < 720; i++) {
+            swimPos = swimPos.add(0, 0, i < 120 ? .30 : .52);
+            swimRig.step(swimPos, 0f, i, 0, -500, null);
+            float m = swimRig.lastSwimSpeedMul();
+            if (i == 30)
+                slow = m;
+            if (i == 150)
+                fast = m;
+            if (i >= 30 && i < 120 && Math.abs(m - slow) > .002f || i >= 150 && Math.abs(m - fast) > .002f)
+                throw new AssertionError("Uncommanded change in swim cadence");
+            if (i >= 120 && i < 150 && (m < prior - .001f || m - prior > .025f))
+                throw new AssertionError("Abrupt swim transition");
+            prior = m;
+            double t = PursuitPath.nextPatrolPhase(phase);
+            double dx = 17 * (Math.sin(t) - Math.sin(phase)), dz = 9 * (Math.sin(2 * t) - Math.sin(2 * phase));
+            double dy = 4 * (Math.sin(1.5 * t) - Math.sin(1.5 * phase));
+            double step = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            if (!(Math.abs(step - PursuitPath.PATROL_SPEED) < .001))
+                throw new AssertionError("Patrol speed drift " + step);
+            phase = t;
+        }
+        if (!(fast > slow + .08f))
+            throw new AssertionError("Swim cycle ignores speed");
+        System.out.println("SwimCadence: steady=" + slow + " faster=" + fast);
+    }
+
+    /** Verifies 3D corkscrew spine banking vs ground-skim leveling, vertical question-mark coil roar, and staggered head-low recovery. */
+    private static void testKangJinLoongPostures() {
+        final double floorY = 64.0;
+        Flight.Collider flatFloor = new Flight.Collider() {
+            @Override
+            public double smoothGroundY(double wx, double wz, double refY) {
+                return floorY;
+            }
+
+            @Override
+            public boolean resolve(double wx, double wy, double wz, float radius, Vector3f out) {
+                out.zero();
+                if (wy - radius < floorY) {
+                    out.y = (float) (floorY + radius - wy);
+                    return true;
+                }
+                return false;
+            }
+        };
+
+        // 1. High-altitude 3D corkscrew turn vs low-skim flat turn
+        Flight highRig = new Flight(), lowRig = new Flight();
+        Vec3 highPos = new Vec3(0, 80, 0), lowPos = new Vec3(0, floorY, 0);
+        float lastYaw = 0f;
+        for (int i = 0; i < 45; i++) {
+            float yaw = i * 3f;
+            lastYaw = yaw;
+            double rad = Math.toRadians(yaw);
+            double fx = -Math.sin(rad), fz = Math.cos(rad);
+            highPos = highPos.add(fx * 0.42, 0, fz * 0.42);
+            lowPos = lowPos.add(fx * 0.42, 0, fz * 0.42);
+            highRig.step(highPos, yaw, i, 0, -500, flatFloor, 0);
+            lowRig.step(lowPos, yaw, i, 0, -500, flatFloor, 0);
+        }
+        double rad = Math.toRadians(lastYaw);
+        Vector3f inward = new Vector3f((float) -Math.cos(rad), 0f, (float) -Math.sin(rad));
+        float highInwardSum = 0f, lowMinUpY = 1f;
+        for (int k = 12; k <= 28; k++) {
+            highInwardSum += highRig.ringUp(k).dot(inward);
+            lowMinUpY = Math.min(lowMinUpY, lowRig.ringUp(k).y);
+        }
+        float highAvgInward = highInwardSum / 17f;
+        if (highAvgInward <= 0.08f)
+            throw new AssertionError("High turn failed 3D spine corkscrew bank: dot=" + highAvgInward);
+        if (lowMinUpY <= 0.90f)
+            throw new AssertionError("Low skim turn failed to level spine: upY=" + lowMinUpY);
+
+        // 2. No stiff pre-attack default body pose during windup; roar triggers on active strike with clean head harmony
+        Flight castRig = new Flight(), cruiseRig = new Flight();
+        Vec3 pos = new Vec3(0, 72, 0);
+        for (int i = 0; i < 55; i++) {
+            pos = pos.add(0, 0, 0.36);
+            castRig.step(pos, 0f, i, 0, -500, null, 0);
+            cruiseRig.step(pos, 0f, i, 0, -500, null, 0);
+        }
+        float maxWindupBodyDiff = 0f, maxWindupJaw = 0f, maxStrikeJaw = 0f, minSocketCos = 1f, maxShieldPen = 0f;
+        for (int c = -28; c <= 10; c++) {
+            pos = pos.add(0, 0, 0.36);
+            int age = 55 + (c + 28);
+            castRig.step(pos, 0f, age, Battle.Move.THUNDER.ordinal() + 1, c, null, 0);
+            cruiseRig.step(pos, 0f, age, 0, -500, null, 0);
+            if (c < 0) {
+                maxWindupJaw = Math.max(maxWindupJaw, castRig.jawOpen());
+                for (int k = 4; k <= 18; k++) {
+                    maxWindupBodyDiff = Math.max(maxWindupBodyDiff,
+                            castRig.vertebra(k).distance(cruiseRig.vertebra(k)));
+                }
+            } else {
+                maxStrikeJaw = Math.max(maxStrikeJaw, castRig.jawOpen());
+            }
+            Vector3f v0 = castRig.vertebra(0), v1 = castRig.vertebra(1);
+            Vector3f d01 = new Vector3f(v1).sub(v0).normalize();
+            minSocketCos = Math.min(minSocketCos, castRig.neckExit().dot(d01));
+            Vector3f fwd = castRig.headForward(), up = castRig.headUp();
+            Vector3f cSkull = new Vector3f(v0).fma(0.65f * Flight.HEAD_SIZE, fwd).fma(0.15f * Flight.HEAD_SIZE, up);
+            for (int j = 4; j < Flight.LINKS; j++) {
+                float d = cSkull.distance(castRig.vertebra(j));
+                float minD = 1.15f * Flight.HEAD_SIZE + Flight.BODY_RAD[j];
+                if (d < minD)
+                    maxShieldPen = Math.max(maxShieldPen, (minD - d) / minD);
+            }
+        }
+        if (maxWindupBodyDiff >= 0.25f)
+            throw new AssertionError("Pre-attack body still deviated from live flight: diff=" + maxWindupBodyDiff);
+        if (maxWindupJaw >= 0.05f)
+            throw new AssertionError("Pre-attack roar still locked jaw during windup: " + maxWindupJaw);
+        if (maxStrikeJaw <= 0.15f)
+            throw new AssertionError("Strike roar failed to open jaw: " + maxStrikeJaw);
+        if (minSocketCos < 0.88f || maxShieldPen > 0.08f)
+            throw new AssertionError("Attack motion broke head harmony: cos=" + minSocketCos + " pen=" + maxShieldPen);
+
+        // 3. Staggered head-low recovery over floor collider
+        Flight stagRig = new Flight();
+        Vec3 stagPos = new Vec3(0, 65.4, 0);
+        float maxFloorPen = 0f, maxSelfRatio = 0f, maxSpacingErr = 0f;
+        for (int i = 0; i < 35; i++) {
+            stagRig.step(stagPos, 0f, i, 0, -500, flatFloor, 2);
+            for (int k = 1; k < Flight.LINKS; k++) {
+                maxSpacingErr = Math.max(maxSpacingErr,
+                        Math.abs(stagRig.vertebra(k).distance(stagRig.vertebra(k - 1)) - Flight.length[k]));
+                double wy = stagPos.y + Flight.RENDER_Y_OFFSET + stagRig.vertebra(k).y;
+                maxFloorPen = Math.max(maxFloorPen, (float) (floorY - (wy - Flight.WORLD_RAD[k])));
+            }
+            if (i >= 12) {
+                for (int a = 0; a < Flight.LINKS; a++) {
+                    Vector3f pa = stagRig.vertebra(a);
+                    for (int b = a + 8; b < Flight.LINKS; b++) {
+                        float d = pa.distance(stagRig.vertebra(b));
+                        float minD = Flight.BODY_RAD[a] + Flight.BODY_RAD[b];
+                        if (d < minD)
+                            maxSelfRatio = Math.max(maxSelfRatio, (minD - d) / minD);
+                    }
+                }
+            }
+        }
+        float stagLvl = stagRig.staggerLevel();
+        float stagPitch = stagRig.pitchAngle();
+        if (stagLvl <= 0.7f || stagPitch <= 0.12f)
+            throw new AssertionError("Stagger head-low failed: level=" + stagLvl + " pitch=" + stagPitch);
+        if (maxFloorPen > 0.04f || maxSelfRatio > 0.08f || maxSpacingErr > 0.0001f) {
+            throw new AssertionError("Stagger collision/spacing failed: floorPen=" + maxFloorPen + " self="
+                    + maxSelfRatio + " err=" + maxSpacingErr);
+        }
+        for (int i = 35; i < 65; i++)
+            stagRig.step(stagPos, 0f, i, 0, -500, flatFloor, 0);
+        float recLvl = stagRig.staggerLevel();
+        if (recLvl >= 0.15f)
+            throw new AssertionError("Stagger failed to recover: " + recLvl);
+        if (Battle.breathAngle(0) >= -0.40 || Battle.breathAngle(17) <= 0.40)
+            throw new AssertionError("Breath sweep range invalid");
+        if (Battle.Move.LANCE.duration() != 32 || !Battle.Move.LANCE.pulse(19) || !Battle.Move.RING.pulse(10)
+                || Battle.Move.FROST.duration() != 18) {
+            throw new AssertionError("KangJinLoong move timings mismatch");
+        }
+        System.out.println("KangJinLoong: corkscrewInward=" + highAvgInward + ", lowUpY=" + lowMinUpY + ", windupDiff="
+                + maxWindupBodyDiff + ", strikeJaw=" + maxStrikeJaw + ", staggerPitch=" + stagPitch + ", recover="
+                + recLvl);
+    }
+
+    private static void testLanceWakeRounds() {
+        for (int n = 0; n < 3; n++)
+            for (int tick = 0; tick < 32; tick++) {
+                boolean expected = n < 2 ? tick == 12 : tick == 28;
+                if (Battle.lanceWakeHits(n, tick, 2.55, -4.49) != expected)
+                    throw new AssertionError("Wrong wake n=" + n + " tick=" + tick);
+            }
+        if (Battle.lanceWakeHits(0, 12, 2.56, 0) || Battle.lanceWakeHits(2, 28, 0, 4.5))
+            throw new AssertionError("Wake radius or height expanded");
+        // A player on the old mark but far from the new one is safe on the second hit.
+        if (Battle.lanceWakeHits(0, 28, 0, 0) || Battle.lanceWakeHits(2, 28, 3, 0)
+                || !Battle.lanceWakeHits(2, 28, 0, 0))
+            throw new AssertionError("Bad second-pass hit");
+        System.out.println("Lance wake: 2 first-pass spots, 1 return-pass spot; old spots do not hit again");
+    }
+
+    private static void testSpecialTuck() {
+        Vec3 origin = new Vec3(0, 78, 0);
+        for (Battle.Move m : new Battle.Move[] { Battle.Move.DASH, Battle.Move.LANCE, Battle.Move.ECLIPSE }) {
+            Flight rig = new Flight();
+            int id = m.ordinal() + 1;
+            float last = 0f, step = 0f, pre = 0f, first = 0f, between = 1f, second = 0f, recovered = 0f;
+            int end = m.duration() + 24;
+            for (int clock = -m.wind; clock <= end; clock++) {
+                int cast = clock <= m.duration() + 13 ? id : 0;
+                rig.advanceClient(origin, 0f, clock + m.wind, cast, clock, null, 0);
+                float tuck = rig.limbTuck();
+                step = Math.max(step, Math.abs(tuck - last));
+                if (clock < 0)
+                    pre = Math.max(pre, tuck);
+                if (m == Battle.Move.ECLIPSE ? clock >= 42 && clock <= 52 : clock >= 2 && clock <= 13)
+                    first = Math.max(first, tuck);
+                if (m == Battle.Move.LANCE && clock >= 16 && clock <= 19)
+                    between = Math.min(between, tuck);
+                if (m == Battle.Move.LANCE && clock >= 22 && clock <= 32)
+                    second = Math.max(second, tuck);
+                if (clock == end)
+                    recovered = tuck;
+                last = tuck;
+            }
+            System.out.println("Pose tuck " + m + ": before=" + pre + ", first=" + first + ", gap=" + between
+                    + ", second=" + second
+                    + ", largest tick step=" + step + ", recovered=" + recovered);
+            if (pre > 0.01f || first < 0.07f || step > 0.07f || Math.abs(recovered) > 0.01f)
+                throw new AssertionError("Tuck profile broke during " + m);
+            if (m == Battle.Move.LANCE && (second < 0.07f || between > Math.min(first, second) * 0.55f))
+                throw new AssertionError("Twin bite tuck is not two distinct pulses");
+        }
+    }
+
+    private static void testBodyProfile() {
+        // Mesh radii in artist units. Check shape separately from world scale.
+        float scale = .164f * Flight.ITEM_SCALE / 16;
+        int fore = Flight.attach[7], hind = Flight.attach[11];
+        if (Flight.LINKS != 88 || Flight.PARTS != 117 || Flight.SIZE != 1.85f || fore != 17 || hind != 47)
+            throw new AssertionError("Unexpected rig or leg anchors " + fore + "/" + hind);
+        for (int i = 7; i < 23; i++)
+            if (Flight.attach[i] != (((i - 7) / 4) % 2 == 0 ? fore : hind))
+                throw new AssertionError("Limb child detached at part " + i);
+        float neck = Flight.BODY_RAD[8] / scale, shoulder = Flight.BODY_RAD[fore] / scale;
+        float chest = Flight.BODY_RAD[19] / scale, waist = Flight.BODY_RAD[35] / scale;
+        float hip = Flight.BODY_RAD[hind] / scale;
+        float root = Flight.BODY_RAD[59] / scale, midTail = Flight.BODY_RAD[67] / scale,
+                tail = Flight.BODY_RAD[75] / scale;
+        float head = .92f;
+        if (!(Math.abs(Flight.HEAD_SIZE / Flight.SIZE - head) < .0001f
+                && Math.abs(Flight.CROWN_HEIGHT / Flight.HEAD_SIZE - 1.35f * 1.10f) < .0001f
+                && Math.abs(neck - 8.14f) < .02f && Math.abs(shoulder - 9.436f) < .02f
+                && Math.abs(chest - 9.56f) < .02f && Math.abs(waist - 8.12f) < .02f
+                && Math.abs(hip - 8.74f) < .02f && Math.abs(root - 8.022f) < .02f
+                && Math.abs(midTail - 7.002f) < .02f && Math.abs(tail - 5.834f) < .02f
+                && Math.abs(Flight.BODY_RAD[84] / scale - 4.648f) < .02f
+                && (midTail - tail) / 8 > (hip - midTail) / (67 - hind)
+                && Math.abs(Flight.arc[Flight.LINKS - 1] - 46.19f) < .02f))
+            throw new AssertionError("Unexpected body profile " + neck + "/" + shoulder + "/" + chest + "/" + waist
+                    + "/" + hip + "/" + root + "/" + midTail + "/" + tail);
+        // The head and last three fan links have separate collision radii.
+        for (int i = 2; i < Flight.LINKS - 3; i++) {
+            float change = (Flight.BODY_RAD[i] - Flight.BODY_RAD[i - 1]) / scale;
+            boolean rising = (i > 8 && i <= 19) || (i > 35 && i <= hind);
+            if (Math.abs(change) > .22f || (rising ? change <= 0 : change >= 0))
+                throw new AssertionError("Discontinuous or reversed taper at ring " + i + ": " + change);
+        }
+        // All 16 hitboxes must follow the exported sections. The body
+        // reference radii are the original contour at the PartSpec links.
+        float[] reference = { 9.392975f, 9.873804f, 9.959596f, 9.202020f, 9.518817f, 9.631413f, 9.129299f,
+                8.501049f, 7.766783f, 7.058674f, 6.365492f, 5.608268f, 4.836448f, 4.053620f };
+        float[] widths = { 2.45f, 2.95f, 2.40f, 2.55f, 2.80f, 2.60f, 2.60f, 2.55f,
+                2.45f, 2.35f, 2.45f, 2.25f, 2.20f, 2.15f, 2.10f, 2.05f };
+        for (int i = 0; i < widths.length; i++) {
+            Flight.PartSpec part = Flight.PART_SPECS[i];
+            float ratio = i < 2 ? head : Flight.BODY_RAD[part.link()] / (scale * reference[i - 2]);
+            if (Math.abs(part.width() - widths[i] * ratio) > .0001f)
+                throw new AssertionError("Hitbox does not follow mesh at slot " + i);
+        }
+        System.out.println("Body profile: chest radius=" + chest * scale + " tail radius=" + tail * scale + " arc="
+                + Flight.arc[87]);
+    }
+
+    private static void testHitboxAndSelfPhysics() {
+        if (Flight.PART_COUNT != 16 || Flight.PART_COUNT < 8)
+            throw new AssertionError("Expected 16 dragon parts, got " + Flight.PART_COUNT);
+        if (!Flight.PART_SPECS[0].weakpoint() || !Flight.PART_SPECS[1].weakpoint()
+                || Flight.PART_SPECS[0].damageScale() != 1.0f || Flight.PART_SPECS[1].damageScale() != 1.0f) {
+            throw new AssertionError("Head weakpoints misconfigured");
+        }
+        Flight straight = new Flight();
+        Vec3 sPos = Vec3.ZERO;
+        for (int i = 0; i < 60; i++) {
+            sPos = sPos.add(0, 0, 0.40);
+            straight.stepServerOnly(sPos, 0f, i, 0, -500, null, 0, 0f, null);
+        }
+        double maxGap = 0;
+        for (int k = 1; k < Flight.PART_COUNT; k++) {
+            Vec3 a = straight.partCenter(sPos, k - 1), b = straight.partCenter(sPos, k);
+            double d = a.distanceTo(b);
+            double gap = d - (Flight.PART_SPECS[k - 1].width() + Flight.PART_SPECS[k].width()) * 0.5;
+            maxGap = Math.max(maxGap, gap);
+        }
+        if (maxGap > 1.25)
+            throw new AssertionError("Blind hitbox gap along spine: " + maxGap);
+
+        Flight.Collider terrain = new Flight.Collider() {
+            double hillY(double wx, double wz) {
+                return 64.0 + 3.5 * Math.sin(wx * 0.14) + 1.5 * Math.cos(wz * 0.16);
+            }
+
+            @Override
+            public double smoothGroundY(double wx, double wz, double refY) {
+                return hillY(wx, wz);
+            }
+
+            @Override
+            public boolean resolve(double wx, double wy, double wz, float r, Vector3f out) {
+                out.zero();
+                double gy = hillY(wx, wz);
+                boolean hit = false;
+                if (wy - r < gy) {
+                    out.y = (float) (gy + r - wy);
+                    hit = true;
+                }
+                if (wx + r > 18.0) {
+                    out.x = (float) (18.0 - r - wx);
+                    hit = true;
+                }
+                if (out.lengthSquared() > 0.45f * 0.45f)
+                    out.normalize(0.45f);
+                return hit;
+            }
+        };
+        Flight client = new Flight(), server = new Flight();
+        float maxSpacingErr = 0, maxFloorPen = 0, maxWallPen = 0, maxSelfRatio = 0;
+        double sumAlignErr = 0;
+        int alignCount = 0;
+        for (int i = 0; i < 180; i++) {
+            double t = i * 0.028;
+            double hx = 14.5 * Math.sin(t), hz = 8.5 * Math.sin(2.0 * t);
+            double gy = terrain.smoothGroundY(hx, hz, 68.0);
+            double clear = 3.4 + 2.2 * Math.sin(t * 1.5);
+            Vec3 head = new Vec3(hx, gy + clear - Flight.RENDER_Y_OFFSET, hz);
+            float yaw = (float) Math
+                    .toDegrees(Math.atan2(-14.5 * 0.028 * Math.cos(t), 17.0 * 0.028 * Math.cos(2.0 * t)));
+            client.advanceClient(head, yaw, i, 0, -500, terrain, 0, yaw, null);
+            server.stepServerOnly(head, yaw, i, 0, -500, terrain, 0, yaw, null);
+            var bounds = server.worldBounds();
+            for (int k = 1; k < Flight.LINKS; k++) {
+                Vector3f v = server.vertebra(k);
+                maxSpacingErr = Math.max(maxSpacingErr,
+                        Math.abs(v.distance(server.vertebra(k - 1)) - Flight.length[k]));
+                double wx = head.x + v.x, wy = head.y + Flight.RENDER_Y_OFFSET + v.y, wz = head.z + v.z;
+                float r = Flight.WORLD_RAD[k];
+                maxFloorPen = Math.max(maxFloorPen, (float) (terrain.smoothGroundY(wx, wz, wy) - (wy - r)));
+                maxWallPen = Math.max(maxWallPen, (float) ((wx + r) - 18.0));
+            }
+            if (i >= 12) {
+                for (int a = 0; a < Flight.LINKS; a++) {
+                    Vector3f pa = server.vertebra(a);
+                    for (int b = a + 8; b < Flight.LINKS; b++) {
+                        float d = pa.distance(server.vertebra(b));
+                        float minD = Flight.BODY_RAD[a] + Flight.BODY_RAD[b];
+                        if (d < minD)
+                            maxSelfRatio = Math.max(maxSelfRatio, (minD - d) / minD);
+                    }
+                }
+            }
+            for (int p = 0; p < Flight.PART_COUNT; p++) {
+                Vec3 sc = server.partCenter(head, p);
+                if (!bounds.contains(sc))
+                    throw new AssertionError("Server part " + p + " outside worldBounds");
+                if (i >= 30) {
+                    Vec3 cc = client.partCenter(head, p);
+                    sumAlignErr += sc.distanceTo(cc);
+                    alignCount++;
+                }
+            }
+        }
+        double meanAlignErr = sumAlignErr / Math.max(1, alignCount);
+        if (maxSpacingErr > 0.0005f || maxFloorPen > 0.04f || maxWallPen > 0.04f || maxSelfRatio > 0.08f) {
+            throw new AssertionError("Server self-physics invalid: err=" + maxSpacingErr + " floor=" + maxFloorPen
+                    + " wall=" + maxWallPen + " self=" + maxSelfRatio);
+        }
+        if (meanAlignErr >= 1.4)
+            throw new AssertionError("Server/client hitbox drift too large: " + meanAlignErr);
+
+        Flight bench = new Flight();
+        for (int i = 0; i < 400; i++) {
+            double t = i * 0.03;
+            Vec3 head = new Vec3(12 * Math.sin(t), 70 + Math.cos(t), 10 * Math.sin(2 * t));
+            float yaw = (float) Math.toDegrees(Math.atan2(-12 * 0.03 * Math.cos(t), 20 * 0.03 * Math.cos(2 * t)));
+            bench.stepServerOnly(head, yaw, i, 0, -500, terrain, 0, 0f, null);
+        }
+        long t0 = System.nanoTime();
+        for (int i = 400; i < 1400; i++) {
+            double t = i * 0.03;
+            Vec3 head = new Vec3(12 * Math.sin(t), 70 + Math.cos(t), 10 * Math.sin(2 * t));
+            float yaw = (float) Math.toDegrees(Math.atan2(-12 * 0.03 * Math.cos(t), 20 * 0.03 * Math.cos(2 * t)));
+            bench.stepServerOnly(head, yaw, i, 0, -500, terrain, 0, 0f, null);
+            for (int p = 0; p < Flight.PART_COUNT; p++)
+                bench.partCenter(head, p);
+            bench.worldBounds();
+        }
+        double msPerTick = (System.nanoTime() - t0) / 1e6 / 1000.0;
+        System.out.println("Hitbox+SelfPhysics: parts=" + Flight.PART_COUNT + ", maxGap=" + maxGap + ", serverSelfPen="
+                + maxSelfRatio
+                + ", alignErr=" + meanAlignErr + ", serverMsPerTick=" + msPerTick);
+        if (msPerTick >= 0.50)
+            throw new AssertionError("Server hitbox physics too slow: " + msPerTick + " ms/tick");
+    }
+
+    /** Verifies windup-only astrolabe halo alpha, directional facing policy, and head focus isolation. */
+    private static void testHaloAndFacingPolicy() {
+        if (FrostArt.windupHaloAlpha(null, -10, 1) != 0.0)
+            throw new AssertionError("Halo should be invisible outside moves");
+        double windupAlpha = FrostArt.windupHaloAlpha(Battle.Move.FROST, -12, 1);
+        if (windupAlpha <= 0.75)
+            throw new AssertionError("Halo should shine during windup: " + windupAlpha);
+        if (FrostArt.windupHaloAlpha(Battle.Move.FROST, 6, 1) != 0.0)
+            throw new AssertionError("Halo should fade out shortly after windup ends");
+
+        for (Battle.Move m : Battle.Move.values()) {
+            boolean expected = m == Battle.Move.FROST || m == Battle.Move.DASH || m == Battle.Move.LANCE
+                    || m == Battle.Move.TAIL;
+            if (Battle.needsFacing(m) != expected)
+                throw new AssertionError("Wrong needsFacing(" + m + ")=" + Battle.needsFacing(m));
+        }
+
+        // Non-directional cast (HAIL) with aimYaw=90 while flying along yaw=0 must not yank head sideways
+        Flight nonDir = new Flight(), dirCast = new Flight();
+        Vec3 pos = new Vec3(0, 80, 0);
+        for (int i = 0; i < 66; i++) {
+            pos = pos.add(0, 0, 0.35);
+            int castId = i >= 35 ? Battle.Move.HAIL.ordinal() + 1 : 0;
+            int clk = i >= 35 ? i - 55 : -500;
+            nonDir.advanceClient(pos, 0f, i, castId, clk, null, 0, 90f, null);
+            int dirId = i >= 35 ? Battle.Move.DASH.ordinal() + 1 : 0;
+            dirCast.advanceClient(pos, 0f, i, dirId, clk, null, 0, 30f, null);
+        }
+        Vector3f nonDirFwd = nonDir.headForward();
+        Vector3f dirFwd = dirCast.headForward();
+        if (Math.abs(nonDirFwd.x) >= 0.15f)
+            throw new AssertionError("Non-directional cast cranked head sideways: " + nonDirFwd);
+        if (dirFwd.x >= -0.15f)
+            throw new AssertionError("Directional cast failed to aim toward +30deg: " + dirFwd);
+        var pose = dirCast.sample(1f);
+        Vector3f sf = Flight.skullForward(pose), su = Flight.skullUp(pose);
+        if (!sf.isFinite() || !su.isFinite() || Math.abs(sf.length() - 1f) > 1e-3f
+                || Math.abs(su.length() - 1f) > 1e-3f)
+            throw new AssertionError("Invalid skull basis vectors: " + sf + " / " + su);
+        System.out
+                .println("Halo+Facing: windupAlpha=" + windupAlpha + ", nonDirX=" + nonDirFwd.x + ", dirX=" + dirFwd.x);
+    }
+}

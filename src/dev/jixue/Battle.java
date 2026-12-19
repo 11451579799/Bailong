@@ -1,0 +1,292 @@
+package dev.jixue;
+
+import java.util.Locale;
+
+final class Battle {
+    enum Move {
+        TAIL("扫冰摆尾", 45, 11),
+        FROST("亢龙扫息", 30, 9), DASH("凌霄龙车", 32, 12),
+        HAIL("落雷冰霰", 36, 10), RING("盘龙雷涡", 34, 11),
+        WAVE("裂冰爪震", 34, 8),
+        STAR("亢宿六雷", 38, 9),
+        LANCE("雷牙双噬", 30, 11),
+        THUNDER("亢首召雷", 34, 8),
+        PETAL("照鉴雷环", 40, 10),
+        ECLIPSE("亢龙天劫", 46, 11);
+
+        final String title;
+        final int wind, damage;
+
+        int duration() {
+            return switch (this) {
+            case FROST -> 18;
+            case TAIL -> 19;
+            case DASH -> 14;
+            case HAIL -> 16;
+            case RING -> 20;
+            case STAR, PETAL -> 28;
+            case LANCE -> 32;
+            case THUNDER -> 33;
+            case WAVE -> 45;
+            case ECLIPSE -> 68;
+            };
+        }
+
+        int tier() {
+            return switch (this) {
+            case THUNDER, STAR, LANCE -> 2;
+            case ECLIPSE, PETAL -> 3;
+            default -> 1;
+            };
+        }
+
+        boolean pulse(int age) {
+            return age == 0 || switch (this) {
+            case DASH, RING -> age == 10;
+            case HAIL -> age == 12;
+            case LANCE -> age == 12 || age == 19 || age == 28;
+            case THUNDER -> age == 15 || age == 30;
+            case STAR, PETAL -> age == 24;
+            case WAVE -> age == 22;
+            case ECLIPSE -> age == 24 || age == 48;
+            default -> false;
+            };
+        }
+
+        Move(String title, int wind, int damage) {
+            this.title = title;
+            this.wind = wind;
+            this.damage = damage;
+        }
+
+        static Move only(String token) {
+            if (token == null || token.length() > 24)
+                return null;
+            try {
+                return valueOf(token.strip().toUpperCase(Locale.ROOT));
+            } catch (IllegalArgumentException e) {
+                return null;
+            }
+        }
+    }
+
+    static boolean needsFacing(Move m) {
+        return m == Move.FROST || m == Move.DASH || m == Move.LANCE || m == Move.TAIL;
+    }
+
+    record State(int phase, int bossHealth, int playerHealth, int range, int party, boolean blocking,
+            int speed, int incoming, Move last, boolean lastHit) {
+        String instruction() {
+            return """
+                    Pick the next fair move for a Kang-Jin Loong inspired white frost-lightning dragon boss in Minecraft.
+                    Return exactly one uppercase word, no punctuation: TAIL, RING, FROST, DASH, HAIL, WAVE, STAR, LANCE, THUNDER, PETAL or ECLIPSE.
+                    TAIL swoops low for a 3-to-15 block tail whip across the surface (dodge by jumping or shield parry). FROST sweeps a 17-block dragon breath beam laterally (-26 to +26 deg, dodge by flanking or jumping).
+                    DASH banks into a high-speed aerial bite-charge followed by a trailing lightning wake. HAIL calls delayed sky-lightning and icicle strikes onto predicted target positions (twice in phase 2+).
+                    RING whips in a tight rapid whirlwind vortex blasting 3.25 to 12 blocks around the head. WAVE dives twice to slam its claws into the arena, sending two expanding shockwaves.
+                    Starting in phase 2, LANCE performs a double low-altitude bite swoop leaving erupting lightning wake marks, STAR rotates six constellation lightning rays twice, and THUNDER drops three tracking sky-lightning pillars.
+                    In phase 3, PETAL blooms inner then outer lightning rings, and ECLIPSE follows an inner/outer thunder sequence with a dramatic dive-slam shockwave.
+                    Avoid repeating the last move. Adapt to movement and the last outcome. Current numeric snapshot:
+                    """
+                    + "phase=" + phase + "/3 bossPct=" + bossHealth + " targetPct=" + playerHealth + " distance="
+                    + range +
+                    " nearbyPlayers=" + party + " shield=" + blocking + " movementTenthsPerSecond=" + speed +
+                    " recentDamageToBoss=" + incoming + " previous=" + last + " previousHit=" + lastHit;
+        }
+
+        Move local(int turn) {
+            if (range > 15)
+                return last == Move.DASH ? Move.HAIL : Move.DASH;
+            Move[] pattern = switch (phase) {
+            case 3 -> new Move[] { Move.ECLIPSE, Move.PETAL, Move.TAIL, Move.DASH, Move.STAR, Move.THUNDER, Move.LANCE,
+                    Move.WAVE };
+            case 2 -> new Move[] { Move.STAR, Move.LANCE, Move.THUNDER, Move.TAIL, Move.DASH, Move.WAVE, Move.RING };
+            default -> new Move[] { Move.TAIL, Move.RING, Move.FROST, Move.DASH, Move.WAVE, Move.HAIL };
+            };
+            Move learned = pattern[Math.floorMod(turn, pattern.length)];
+            if (suitable(learned) && !(party > 1 && turn % 3 == 1))
+                return learned;
+            if (turn % 4 == 2 && range >= 5 && last != Move.DASH)
+                return Move.DASH;
+            if ((party >= 2 || blocking || phase > 1 && speed < 12) && last != Move.HAIL && turn % 3 != 0)
+                return Move.HAIL;
+            if (range >= 4 && range <= 10 && last != Move.RING && (incoming > 8 || turn % 3 == 1))
+                return Move.RING;
+            if (speed > 42 && range > 6 && last != Move.DASH)
+                return Move.DASH;
+            if (last == Move.FROST)
+                return range < 4 || turn % 2 == 0 ? Move.HAIL : Move.DASH;
+            return Move.FROST;
+        }
+
+        boolean suitable(Move m) {
+            return m != null && m != last && m.tier() <= phase && switch (m) {
+            case TAIL -> range >= 3 && range <= 15;
+            case RING -> range >= 3 && range <= 13;
+            case FROST -> range <= 17;
+            case DASH -> range >= 4 && range <= 24;
+            case HAIL -> true;
+            case THUNDER, PETAL, ECLIPSE -> true;
+            case STAR, WAVE, LANCE -> range <= 16;
+            };
+        }
+    }
+
+    // The first swoop lays two marks; only the new third mark fires on the return pass.
+    static int lanceWakeTick(int mark) {
+        return switch (mark) {
+        case 0, 1 -> 12;
+        case 2 -> 28;
+        default -> Integer.MAX_VALUE;
+        };
+    }
+
+    static boolean lanceWakeHits(int mark, int age, double range, double height) {
+        return lanceWakeTick(mark) == age && range <= 2.55 && Math.abs(height) < 4.5;
+    }
+
+    static int phase(float ratio) {
+        return ratio > .66F ? 1 : ratio > .33F ? 2 : 3;
+    }
+
+    /** One chain per dragon. Recheck counters between casts without extending the chain. */
+    static final class Chain {
+        private int phase, openers, remaining;
+        private Move current;
+        private boolean assisted;
+
+        void reset() {
+            phase = openers = remaining = 0;
+            current = null;
+            assisted = false;
+        }
+
+        boolean pending() {
+            return remaining > 0;
+        }
+
+        boolean assisted() {
+            return assisted;
+        }
+
+        int rest() {
+            if (current == null || pending())
+                return 0;
+            return switch (current) {
+            case DASH, LANCE, TAIL, ECLIPSE -> 50 - 6 * (phase - 1);
+            default -> 0;
+            };
+        }
+
+        int gap() {
+            return current == null || rest() > 0 ? 0 : 20 - 4 * (phase - 1);
+        }
+
+        Move next(State s, int turn, Move suggestion, boolean transition,
+                boolean obstacle, boolean pillar, boolean shielding, boolean far) {
+            if (transition || s.phase != phase)
+                reset();
+            phase = s.phase;
+            assisted = false;
+            Move counter = null;
+            if (obstacle || pillar || far) {
+                if (s.range < 4)
+                    counter = phase == 3 && remaining == 1 ? Move.ECLIPSE : Move.WAVE;
+                else
+                    counter = phase >= 2 && s.last == Move.DASH ? Move.LANCE : Move.DASH;
+            } else if (shielding) {
+                if (s.suitable(Move.TAIL) && (pending() || s.last == Move.RING))
+                    counter = Move.TAIL;
+                else
+                    counter = s.suitable(Move.RING) ? Move.RING : Move.WAVE;
+            }
+            if (pending()) {
+                remaining--;
+                current = counter != null ? counter : follow(s);
+                return current;
+            }
+            openers++;
+            if (transition && phase >= 2)
+                current = phase == 2 ? Move.THUNDER : Move.STAR;
+            else if (counter != null)
+                current = counter;
+            else if (s.suitable(suggestion) && suggestion != Move.ECLIPSE) {
+                assisted = true;
+                current = suggestion;
+            } else if (phase == 1 && openers % 4 == 0 && s.suitable(Move.HAIL)) {
+                current = Move.HAIL;
+            } else {
+                current = s.local(turn);
+                if (current == Move.ECLIPSE)
+                    current = s.suitable(Move.STAR) ? Move.STAR : Move.THUNDER;
+            }
+            remaining = switch (phase) {
+            case 1 -> openers % 4 == 0 ? 1 : 0;
+            case 2 -> 1;
+            default -> current == Move.STAR ? 2 : 1;
+            };
+            return current;
+        }
+
+        private Move follow(State s) {
+            if (phase == 3 && remaining == 0 && current != Move.ECLIPSE)
+                return Move.ECLIPSE;
+            if (current == Move.DASH && s.suitable(Move.TAIL))
+                return Move.TAIL;
+            if (phase >= 2 && s.suitable(Move.LANCE))
+                return Move.LANCE;
+            if (s.suitable(Move.DASH))
+                return Move.DASH;
+            if (s.suitable(Move.TAIL))
+                return Move.TAIL;
+            return current == Move.HAIL ? Move.WAVE : Move.HAIL;
+        }
+    }
+
+    static boolean ring(double radius) {
+        return radius >= 3.25 && radius <= 12;
+    }
+
+    static final double SWEEP = Math.toRadians(74);
+
+    static boolean tail(double r, double forward, double dy) {
+        return r >= 3 && r <= 15 && forward >= r * Math.cos(SWEEP) && Math.abs(dy) < .65;
+    }
+
+    static double waveTick(double age) {
+        return age >= 22 ? age - 22 : age;
+    }
+
+    static double wave(double step) {
+        return .8 + step * .77;
+    }
+
+    static double ray(int i, boolean second) {
+        return Math.PI * (i + (second ? .5 : 0)) / 3;
+    }
+
+    static double lanes(int i) {
+        return i * 4.6;
+    }
+
+    static boolean crossing(double x, double z, boolean second) {
+        for (int i = 0; i < 6; i++) {
+            double a = ray(i, second), c = Math.cos(a), s = Math.sin(a);
+            if (Math.abs(x * c - z * s) <= .91 && z * c + x * s >= 0 && z * c + x * s <= 17)
+                return true;
+        }
+        return false;
+    }
+
+    static boolean cone(double radius, double cos) {
+        return radius <= 17 && (radius < 1.0 || cos >= Math.cos(Math.toRadians(25)));
+    }
+
+    static double breathAngle(double age) {
+        double u = Math.clamp(age / 17.0, 0.0, 1.0);
+        double s = u * u * u * (10.0 - 15.0 * u + 6.0 * u * u);
+        return Math.toRadians(-26.0 + 52.0 * s);
+    }
+
+    private Battle() {
+    }
+}

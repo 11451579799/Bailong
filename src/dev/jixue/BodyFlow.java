@@ -1,0 +1,206 @@
+package dev.jixue;
+
+import net.minecraft.world.phys.Vec3;
+import org.joml.Vector3f;
+
+/** Motion input for the spine constraints. All times are in game ticks. */
+final class BodyFlow {
+    private final Flight.Spring1D attention = new Flight.Spring1D(), swivel = new Flight.Spring1D();
+    private final Flight.Spring1D gather = new Flight.Spring1D(), surge = new Flight.Spring1D(),
+            bow = new Flight.Spring1D();
+    private final Vector3f sight = new Vector3f();
+    private float lost, side, search, energy, gazeWeight;
+    private Vec3 lastEye;
+
+    private record Sample(float yaw, float pitch, float bank, float turn, float arch, float push, float strike,
+            float climb, float tail) {
+    }
+
+    // 24 ticks of continuous unwrapped headings, sampled at the solver cadence.
+    private final Sample[] memory = new Sample[74];
+    private int cursor;
+    private final float[] roll = new float[Flight.LINKS], localBank = new float[Flight.LINKS];
+    private final float[] liftCue = new float[Flight.LINKS], bendCue = new float[Flight.LINKS];
+    private final float[] stroke = new float[Flight.LINKS];
+
+    float bank(int i) {
+        return localBank[i];
+    }
+
+    float tailLift(int i) {
+        return liftCue[i];
+    }
+
+    float tailBend(int i) {
+        return bendCue[i];
+    }
+
+    float stroke(int i) {
+        return stroke[i];
+    }
+
+    private static float smooth(float t) {
+        t = Math.clamp(t, 0f, 1f);
+        return t * t * (3 - 2 * t);
+    }
+
+    private static float mix(float a, float b, float t) {
+        return a + (b - a) * t;
+    }
+
+    private static float envelope(float u, float center, float radius) {
+        return smooth(1 - Math.abs(u - center) / radius);
+    }
+
+    void reset() {
+        attention.reset(0);
+        swivel.reset(0);
+        gather.reset(0);
+        surge.reset(0);
+        bow.reset(0);
+        side = search = energy = 0;
+        gazeWeight = 1;
+        lastEye = null;
+        lost = 100;
+        java.util.Arrays.fill(memory, null);
+    }
+
+    void advance(Vec3 origin, Vector3f socket, Vec3 eye, float yaw, float pitch, float bank,
+            float thrust, float strike, float cast, float stagger, float climb, float tail, float flying, float dt) {
+        if (eye != null) {
+            lastEye = eye;
+            lost = 0;
+        } else
+            lost += dt;
+        // Keep the last *seen* point briefly. Don't keep following an occluded player.
+        if (lastEye != null && lost < 36) {
+            sight.set((float) (lastEye.x - origin.x) - socket.x,
+                    (float) (lastEye.y - origin.y) - Flight.RENDER_Y_OFFSET - socket.y,
+                    (float) (lastEye.z - origin.z) - socket.z);
+            if (sight.lengthSquared() > .01f) {
+                sight.normalize();
+                float x = (float) Math.cos(yaw) * sight.x + (float) Math.sin(yaw) * sight.z;
+                float z = (float) Math.cos(yaw) * sight.z - (float) Math.sin(yaw) * sight.x;
+                // Keep the same turning shoulder when the player crosses directly behind.
+                if (x * x + z * z > .015f && (z >= 0 || Math.abs(x) > .16f || side == 0))
+                    side = Math.clamp((float) Math.atan2(x, z), -1.5f, 1.5f);
+            }
+        }
+        float blend = (1 - cast) * (1 - stagger);
+        gazeWeight = 1f - .78f * flying;
+        float watch = attention.step(lost <= 4 ? 1 : 0, lost <= 4 ? .62f : .30f, dt) * blend * gazeWeight;
+        search = .12f * blend * (1f - flying) * envelope(lost, 18, 14) * Math.signum(side);
+        float turn = swivel.step(.38f * side * watch + .5f * search, .40f, dt);
+        bow.step(watch * Math.clamp(-.52f * sight.y - .10f - .62f * pitch, 0f, .53f), .43f, dt);
+        float arch = gather.step(watch, .31f, dt);
+        energy = surge.step(thrust, .38f, dt);
+        Sample frame = new Sample(yaw, pitch, bank, turn, arch, energy, strike, climb, tail);
+        cursor = (cursor + 1) % memory.length;
+        if (memory[cursor] == null)
+            java.util.Arrays.fill(memory, frame);
+        memory[cursor] = frame;
+    }
+
+    float neck() {
+        return memory[cursor].turn;
+    }
+
+    float bow() {
+        return bow.val;
+    }
+
+    float focus() {
+        return attention.val * gazeWeight;
+    }
+
+    float search() {
+        return search;
+    }
+
+    float sightYaw(Vector3f fwd, Vector3f right) {
+        float x = sight.dot(right), z = sight.dot(fwd);
+        if (z < 0 && Math.abs(x) < .22f)
+            x = Math.copySign(Math.abs(x), side);
+        return Math.clamp((float) Math.atan2(x, z), -.78f, .78f);
+    }
+
+    float sightDip(Vector3f up) {
+        return Math.clamp(-(float) Math.asin(Math.clamp(sight.dot(up), -1f, 1f)), -.53f, .78f);
+    }
+
+    float twist(int i) {
+        return roll[i];
+    }
+
+    // Modify the tangent BEFORE integration. The existing joint, terrain and
+    // self-contact constraints still have the final say over every position.
+    void shape(int i, Vector3f dir, float phase, float dt, float flying, float action, float stagger,
+            float ground, float amplitude, float stream, float clearFlight) {
+        float u = Flight.arc[i] / Flight.arc[Flight.LINKS - 1];
+        float delay = (16 + 6 * (1 - flying)) * u / dt;
+        int slot = Math.floorMod(cursor - (int) delay, memory.length);
+        Sample a = memory[slot], b = memory[(slot + memory.length - 1) % memory.length], now = memory[cursor];
+        float t = delay - (int) delay;
+        float turn = mix(a.turn, b.turn, t), arch = mix(a.arch, b.arch, t);
+        float bank = mix(a.bank, b.bank, t), push = mix(a.push, b.push, t);
+        float pulse = mix(a.strike, b.strike, t);
+        localBank[i] = bank;
+        liftCue[i] = mix(a.climb, b.climb, t);
+        bendCue[i] = mix(a.tail, b.tail, t);
+        float mobility = (1 - action) * (1 - .72f * stagger);
+        float vertical = 1 - .84f * ground;
+        float lag = Math.clamp(now.yaw - mix(a.yaw, b.yaw, t), -1.55f, 1.55f);
+        float lagScale = mobility * (1f - stream);
+        dir.rotateY(lag * lagScale);
+        dir.y += lagScale * vertical * (mix(a.pitch, b.pitch, t) - now.pitch);
+        dir.normalize();
+
+        float lead = 1 - smooth((u - .025f) / .15f), chest = envelope(u, .225f, .155f);
+        float waist = envelope(u, .48f, .21f), tip = smooth((u - .70f) / .26f);
+        // Eyes and neck lead. Keep the correction small through the waist.
+        // Propagate the neck cue into the shoulders. The stored path already
+        // carries the full heading behind them, so only add the transient here.
+        float carry = mobility * clearFlight * stream * envelope(u, .19f, .18f);
+        dir.rotateY(.36f * carry * lag);
+        dir.y += .48f * carry * vertical * Math.clamp(now.pitch - mix(a.pitch, b.pitch, t), -.55f, .55f);
+        float hoverScale = 1f - 0.80f * flying;
+        float yaw = turn * (lead + hoverScale * (-.67f * chest + .38f * waist - .74f * tip));
+        yaw += .36f * bank * tip - .16f * bank * waist;
+        dir.rotateY(yaw * (1 - action));
+        float ribcage = Flight.chestWeight(i), loin = Flight.waistWeight(i);
+        float active = clearFlight * (1f - .52f * ground);
+        // Wavelength stays constant when crossing a clearance or speed
+        // threshold, so the traveling crest cannot jump along the spine.
+        float kWave = .260f * (1.05f - 0.12f * u);
+        float stride = phase - Flight.arc[i] / Flight.SIZE * kWave;
+        float beat = stride + (0.14f + 0.04f * u) * (float) Math.sin(stride * .5f) + .18f * push;
+        float bend = (float) Math.sin(beat);
+        float lift = (float) Math.cos(.75f * beat - .43f);
+        stroke[i] = bend;
+        float wave = mobility * amplitude * (.075f + .15f * flying + .05f * push) * (1 - .14f * arch * hoverScale)
+                * (.45f + .48f * u + .18f * tip) * smooth(u / .095f);
+        // The ribs move together while the loin and tail carry the power
+        // stroke. Acceleration adds effort without changing the travel speed.
+        wave *= 1f + active * (.30f + .45f * loin + .20f * tip - .34f * ribcage) * smooth((u - .11f) / .23f);
+        wave += active * mobility * .045f * Math.max(0f, push) * (loin + .48f * tip);
+        float sideways = wave * bend * (1 + .10f * ground);
+        float x = dir.x, z = dir.z;
+        dir.x -= z * sideways;
+        dir.z += x * sideways;
+        float breath = (float) Math.sin(.62f * phase - 4.5f * u + .25f * lift);
+        float rear = envelope(u, .84f, .14f);
+        float arc = arch * hoverScale
+                * (.27f * envelope(u, .081f, .08f) - .40f * chest - .11f * waist + .40f * rear - .12f * tip);
+        float recoil = .19f * pulse * (.4f + u) * (float) Math.cos(6 * u);
+        float vertWave = (0.24f + 0.24f * (1f - flying)) * wave * lift;
+        float liftLoad = Math.clamp((now.climb - liftCue[i]) * 1.3f, -.65f, .65f);
+        float gather = active * mobility
+                * (.09f * push * (ribcage - .74f * loin) - .07f * liftLoad * (ribcage - .65f * loin));
+        float rise = vertWave + gather + mobility * (arc + recoil + .045f * breath * (chest - .82f * waist))
+                + bow.val * (1 - action) * (lead - .36f * chest * hoverScale);
+        dir.y += rise * vertical;
+        dir.normalize();
+        roll[i] = vertical * mobility * (.06f * chest * breath + (.05f + .17f * active * loin) * wave * bend
+                + .08f * waist * turn * hoverScale - (.34f + .12f * tip + .15f * active * ribcage) * bank);
+    }
+}
