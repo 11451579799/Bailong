@@ -1181,16 +1181,19 @@ final class FlightTest {
             if (i >= 120 && i < 150 && (m < prior - .001f || m - prior > .025f))
                 throw new AssertionError("Abrupt swim transition");
             prior = m;
-            double t = PursuitPath.nextPatrolPhase(phase);
-            double dx = 17 * (Math.sin(t) - Math.sin(phase)), dz = 9 * (Math.sin(2 * t) - Math.sin(2 * phase));
-            double dy = 4 * (Math.sin(1.5 * t) - Math.sin(1.5 * phase));
-            double step = Math.sqrt(dx * dx + dy * dy + dz * dz);
-            if (!(Math.abs(step - PursuitPath.PATROL_SPEED) < .001))
-                throw new AssertionError("Patrol speed drift " + step);
-            phase = t;
         }
         if (!(fast > slow + .08f))
             throw new AssertionError("Swim cycle ignores speed");
+        // Cover both elevations of each lobe, including the tightest turn.
+        Vec3 previous = PursuitPath.patrolOffset(0, PursuitPath.ENTRY_ANGLE);
+        while (phase < 4 * Math.PI) {
+            phase = PursuitPath.nextPatrolPhase(phase);
+            Vec3 point = PursuitPath.patrolOffset(phase, PursuitPath.ENTRY_ANGLE);
+            if (Math.abs(point.distanceTo(previous) - PursuitPath.PATROL_SPEED) >= .001
+                    || point.y < 17 || point.y > 25 || point.horizontalDistance() > 24)
+                throw new AssertionError("Patrol envelope " + point);
+            previous = point;
+        }
         System.out.println("SwimCadence: steady=" + slow + " faster=" + fast);
     }
 

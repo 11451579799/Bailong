@@ -12,7 +12,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** Temporary ice geometry. Nothing is placed in the level or spawned as an entity. */
 final class EclipseIce {
-    static final int IMPACT = 48;
+    static final int IMPACT = Battle.SLAM;
     private static final Identifier PACKED_ICE = Identifier.withDefaultNamespace("textures/block/packed_ice.png");
     private static final double TAU = PI * 2;
     private static final int SIDES = 9;

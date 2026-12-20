@@ -28,6 +28,20 @@ def pixel(z,key,rows):
     stamp(z,'assets/jixue/items/'+key+'.json',dict(model={'type':'minecraft:model','model':'jixue:item/'+key}))
     stamp(z,'assets/jixue/models/item/'+key+'.json',{'parent':'minecraft:item/generated','textures':{'layer0':'jixue:item/'+key}})
 
+VOICE_CAPTIONS = {
+    'aloft': ('霁雪长吟', 'Jixue sings overhead'),
+    'challenge': ('霁雪怒啸', 'Jixue roars'),
+    'inhale': ('霁雪吸气', 'Jixue inhales'),
+    'fang': ('霁雪扑咬', 'Jixue lunges'),
+    'return': ('霁雪回扑', 'Jixue doubles back'),
+    'exposed': ('霁雪显露逆鳞', 'Jixue exposes her weak spot'),
+    'hurt': ('霁雪受伤', 'Jixue hurts'),
+    'shatter': ('霁雪失衡', 'Jixue staggers'),
+    'tempest': ('霁雪唤起天劫', 'Jixue calls the storm'),
+    'slam': ('霁雪撼地', 'Jixue slams the ground'),
+    'death': ('霁雪哀鸣', 'Jixue falls'),
+}
+
 def pack(src):
     dragon_colors.export()
     flight = (root / 'art/work/flight.bin').read_bytes()
@@ -56,7 +70,11 @@ def pack(src):
         stamp(z,'data/jixue/recipe/seal.json',{'type':'minecraft:crafting_shaped','pattern':['ASA','GEG','ASA'],
         'key':{'A':'minecraft:amethyst_shard','S':'minecraft:snow_block','G':'minecraft:gold_ingot','E':'minecraft:ender_eye'},'result':{'id':'jixue:seal'}})
         for lang,values in [('zh_cn',['霁雪 · 白龙','霁雪 · 旧存档占位','唤龙玉','霁雪龙珠','霁雪 · 龙身分节']),('en_us',['Jixue, the White Dragon','Jixue · Legacy placeholder','Jade of Awakening','Pearl of Jixue','Jixue Dragon Part'])]:
-            stamp(z,'assets/jixue/lang/'+lang+'.json',dict(zip(['entity.jixue.white_dragon','entity.jixue.maiden','item.jixue.seal','item.jixue.heart','entity.jixue.dragon_part'],values,strict=True)))
+            text = dict(zip(['entity.jixue.white_dragon','entity.jixue.maiden','item.jixue.seal',
+                             'item.jixue.heart','entity.jixue.dragon_part'],values,strict=True))
+            text.update({'subtitles.jixue.dragon.' + key: names[0 if lang == 'zh_cn' else 1]
+                         for key, names in VOICE_CAPTIONS.items()})
+            stamp(z,'assets/jixue/lang/'+lang+'.json',text)
     with zipfile.ZipFile(jar) as z:
         assert not z.testzip() and len(z.namelist())==len(set(z.namelist()))
     print(jar.name,jar.stat().st_size,'bytes')

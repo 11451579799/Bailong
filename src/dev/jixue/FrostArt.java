@@ -329,7 +329,16 @@ final class FrostArt {
         Vec3 center = anchor(h, Flight.SEAL).add(normal.scale(.055));
         double pulse = smooth(q.roar / 10) * smooth((45 - q.roar) / 12);
         double strength = sealPower(q.tier, q.broken, wind, pulse);
-        int tint = q.jade ? 0x72f5e7 : 0xc5a7ff;
+        boolean exposed = Battle.exposed(q.move, clock);
+        int tint = exposed ? GOLD : q.jade ? 0x72f5e7 : 0xc5a7ff;
+        if (exposed) {
+            strength = 1;
+            for (int sign = -1; sign <= 1; sign += 2) {
+                Vec3 edge = center.add(x.scale(sign * .88)).add(normal.scale(.24));
+                stepBolt(center, edge, .087, GOLD, .94, 4, sign * 5);
+                stepBolt(edge, edge.subtract(z.scale(.91)), .055, WHITE, .82, 4, sign * 9);
+            }
+        }
         Vec3 u = x.scale(.127), v = z.scale(.127);
         quad(center.add(u).add(v), center.add(u).subtract(v), center.subtract(u).subtract(v), center.subtract(u).add(v),
                 tint, strength, strength);
@@ -532,7 +541,11 @@ final class FrostArt {
         if (!hit) {
             diamondFloor(c, r * (1 - .82 * easeIn(t)), .075, age * .035, accent, 0.92);
         } else if (inside) {
-            beaconBeam(c, c.add(0, 11.5, 0), r * .22 * easeOut(t), light, easeOut(t));
+            // Keep the centre readable for players standing inside the strike.
+            for (int j = 0; j < 3 && t > 0; j++) {
+                Vec3 root = c.add(dir(j * TAU / 3 + .4).scale(r * .8));
+                stepBolt(root, root.add(0, 2.6 * t, 0), .095, light, .84 * t, 5, j + 12);
+            }
             for (int j = 0; j < 4; j++) {
                 double a = j * PI / 2 + PI / 4;
                 crystal(c.add(dir(a).scale(r * 0.72)), .28, 1.4 * easeOut(t), a, light, easeOut(t));
@@ -607,12 +620,12 @@ final class FrostArt {
             }
         }
         case FROST -> {
-            double h = toRadians(26);
-            annulus(ground, 0, 17, -h, h * 2, ice, .14 + .10 * accelProg);
-            arc(ground, 17, .095, -h, h * 2, 16, light, 0.90);
+            double h = toRadians(Battle.FROST_EDGE);
+            annulus(ground, 1.5, Battle.FROST_REACH, -h, h * 2, ice, .14 + .10 * accelProg);
+            arc(ground, Battle.FROST_REACH, .095, -h, h * 2, 16, light, 0.90);
             for (int sign : new int[] { -1, 1 }) {
                 Vec3 edge = dir(sign * h);
-                flat(ground, ground.add(edge.scale(17)), .10, light, 0.88);
+                flat(ground.add(edge.scale(1.5)), ground.add(edge.scale(Battle.FROST_REACH)), .10, light, .88);
             }
             if (!hit) {
                 arc(ground, 16.5 * accelProg, .10, -h, h * 2, 16, accent, .88);
@@ -679,20 +692,19 @@ final class FrostArt {
         case HAIL, THUNDER -> {
             double showPulse;
             if (m == Move.HAIL)
-                showPulse = clock < 0 ? clock : (clock < 12 ? clock : clock - 12);
+                showPulse = clock < 1 ? clock : clock - 12;
             else if (clock < 0)
                 showPulse = clock;
             else if (clock < 15)
-                showPulse = clock < 3 ? clock : clock - 15;
+                showPulse = clock < 1 ? clock : clock - 15;
             else if (clock < 30)
-                showPulse = clock - 15 < 3 ? clock - 15 : clock - 30;
+                showPulse = clock < 16 ? clock - 15 : clock - 30;
             else
                 showPulse = clock - 30;
             for (int idx = 0; idx < q.marks.size(); idx++) {
                 Vec3 pos = ground.add(q.marks.get(idx).yRot((float) q.aimYaw));
                 burst(pos, m == Move.HAIL ? 2.85 : 2.62, true, showPulse);
                 if (m == Move.THUNDER) {
-                    // Thin warning guide before real vanilla LightningBolt hits
                     if (showPulse < 0)
                         stepBolt(pos, pos.add(0, 16, 0), .06, LILAC, 0.65, 7, idx * 3.7);
                     else
@@ -710,17 +722,24 @@ final class FrostArt {
             double len = max(4.0, off.horizontalDistance());
             Vec3 dir1 = off.horizontalDistanceSqr() > 1e-4 ? new Vec3(off.x, 0, off.z).normalize() : Z;
             if (!hit)
-                lane(ground, dir1, 1.65, len, 1, false);
+                lane(ground, dir1, Battle.BITE_RADIUS, len, 1, false);
             else {
                 double streakFade = smooth(1 - max(0, clock - m.duration() + 1) / 10.);
-                if (clock < 14 || clock >= 19) {
+                if (clock < 14 || clock >= Battle.RETURN_BITE) {
                     for (int i = 0; i < 2; i++) {
                         windRing(body.add(0, 1.3, -1.2 - i * 2.2), 1.4 + i * 0.3, .07, CYAN,
                                 (0.80 - i * 0.2) * streakFade);
                     }
                 }
+                boolean route = q.marks.size() == 4;
+                if (route) {
+                    Vec3 start = q.marks.get(2).horizontal().yRot((float) q.aimYaw);
+                    Vec3 path = q.marks.get(3).horizontal().yRot((float) q.aimYaw).subtract(start);
+                    lane(ground.add(start), path.normalize(), Battle.BITE_RADIUS, path.length(), 1, false);
+                }
                 if (clock >= 5) {
-                    for (int idx = 0; idx < q.marks.size(); idx++) {
+                    int count = route ? 2 : q.marks.size();
+                    for (int idx = 0; idx < count; idx++) {
                         Vec3 pos = ground.add(q.marks.get(idx).yRot((float) q.aimYaw));
                         double wakeAge = clock - Battle.lanceWakeTick(idx);
                         if (wakeAge >= 12.)
@@ -798,7 +817,7 @@ final class FrostArt {
                 stepBolt(elbow, end, .11, LILAC, .82 * burst, 5, i + 11);
             }
         }
-        if (t >= 0) {
+        if (t >= 0 && t < 20) {
             double r = Battle.wave(t);
             double strength = smooth((20 - t) / 1.5);
             iceFloor.band(max(0, r - .94), r + .94, frost, .45 * strength);
@@ -814,6 +833,31 @@ final class FrostArt {
                     stepBolt(start, top, .146, frost, heave, 5, i + 20);
                     stepBolt(top, end, .086, LILAC, heave, 5, i + 28);
                 }
+            }
+        }
+        if (clock >= Battle.FAULT_WARNING && clock < Battle.AFTERSHOCK + 7)
+            returnLightning(ground, iceFloor, frost);
+    }
+
+    private void returnLightning(Vec3 ground, FrostFloor floor, int frost) {
+        double dt = clock - Battle.AFTERSHOCK;
+        double charge = sat((clock - Battle.FAULT_WARNING) / (Battle.AFTERSHOCK - Battle.FAULT_WARNING));
+        double fade = smooth(1 - dt / 7);
+        floor.faults(dt < 0 ? frost : WHITE, (.19 + .27 * charge) * fade);
+        double runner = Battle.FAULT_END - (Battle.FAULT_END - Battle.FAULT_START) * charge;
+        for (int i = 0; i < 6; i++) {
+            Vec3 ray = dir(Battle.ray(i, false));
+            Vec3 root = ground.add(ray.scale(Battle.FAULT_START));
+            Vec3 tip = ground.add(ray.scale(Battle.FAULT_END));
+            Vec3 front = ground.add(ray.scale(runner));
+            floor.vein(tip, front, WHITE, .94 * fade, false);
+            if (dt < 0) {
+                Vec3 side = ray.cross(Y).scale(Battle.FAULT_WIDTH);
+                flat(front.add(side), front.subtract(side), .2, WHITE, .87);
+            } else {
+                Vec3 crest = ground.add(ray.scale(7.8)).add(0, 1.65 * fade, 0);
+                stepBolt(tip, crest, .18, LILAC, fade, 7, i + 44);
+                stepBolt(crest, root, .14, WHITE, fade, 6, i + 51);
             }
         }
     }

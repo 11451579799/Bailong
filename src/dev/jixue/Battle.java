@@ -28,7 +28,7 @@ final class Battle {
             case LANCE -> 32;
             case THUNDER -> 33;
             case WAVE -> 45;
-            case ECLIPSE -> 68;
+            case ECLIPSE -> AFTERSHOCK + 6;
             };
         }
 
@@ -44,11 +44,11 @@ final class Battle {
             return age == 0 || switch (this) {
             case DASH, RING -> age == 10;
             case HAIL -> age == 12;
-            case LANCE -> age == 12 || age == 19 || age == 28;
+            case LANCE -> age == 12 || age == RETURN_BITE || age == 28;
             case THUNDER -> age == 15 || age == 30;
             case STAR, PETAL -> age == 24;
             case WAVE -> age == 22;
-            case ECLIPSE -> age == 24 || age == 48;
+            case ECLIPSE -> age == 24 || age == SLAM || age == AFTERSHOCK;
             default -> false;
             };
         }
@@ -90,7 +90,7 @@ final class Battle {
                     DASH banks into a high-speed aerial bite-charge followed by a trailing lightning wake. HAIL calls delayed sky-lightning and icicle strikes onto predicted target positions (twice in phase 2+).
                     RING whips in a tight rapid whirlwind vortex blasting 3.25 to 12 blocks around the head. WAVE dives twice to slam its claws into the arena, sending two expanding shockwaves.
                     Starting in phase 2, LANCE performs a double low-altitude bite swoop leaving erupting lightning wake marks, STAR rotates six constellation lightning rays twice, and THUNDER drops three tracking sky-lightning pillars.
-                    In phase 3, PETAL blooms inner then outer lightning rings, and ECLIPSE follows an inner/outer thunder sequence with a dramatic dive-slam shockwave.
+                    In phase 3, PETAL blooms inner then outer lightning rings, and ECLIPSE follows an inner/outer thunder sequence with a dive-slam shockwave and delayed lightning on six ground fractures.
                     Avoid repeating the last move. Adapt to movement and the last outcome. Current numeric snapshot:
                     """
                     + "phase=" + phase + "/3 bossPct=" + bossHealth + " targetPct=" + playerHealth + " distance="
@@ -135,6 +135,41 @@ final class Battle {
             case STAR, WAVE, LANCE -> range <= 16;
             };
         }
+    }
+
+    static final int RETURN_LOCK = 10, RETURN_BITE = 19;
+    static final int SLAM = 48, FAULT_WARNING = SLAM + 6, AFTERSHOCK = SLAM + 28;
+    static final double FAULT_START = 2.5, FAULT_END = 14, FAULT_WIDTH = 1.15;
+    static final double BITE_RADIUS = 2.75;
+    static final double FROST_EDGE = 37, FROST_REACH = 17.5;
+    private static final double SIN_60 = Math.sqrt(3) * .5;
+
+    static boolean exposed(Move move, double age) {
+        return move == Move.LANCE && age >= RETURN_LOCK && age < RETURN_BITE;
+    }
+
+    static boolean inBiteLane(double dx, double dz, double x, double z) {
+        double lengthSq = dx * dx + dz * dz;
+        double along = x * dx + z * dz;
+        double cross = x * dz - z * dx;
+        return lengthSq > 0 && along >= 0 && along <= lengthSq && cross * cross <= BITE_RADIUS * BITE_RADIUS * lengthSq;
+    }
+
+    static boolean breaksReturn(Move move, int age, boolean weakpoint, float dealt) {
+        return weakpoint && dealt >= 3 && exposed(move, age);
+    }
+
+    // Three diameters in world space. The lit strips end at the same flat caps as the hit area.
+    static boolean faultHit(double x, double z, double dy) {
+        if (dy >= .65 || dy <= -2.5)
+            return false;
+        x = Math.abs(x);
+        z = Math.abs(z);
+        return onFault(x, z) || onFault(Math.abs(x * .5 - z * SIN_60), x * SIN_60 + z * .5);
+    }
+
+    private static boolean onFault(double across, double along) {
+        return across <= FAULT_WIDTH && along >= FAULT_START && along <= FAULT_END;
     }
 
     // The first swoop lays two marks; only the new third mark fires on the return pass.
@@ -183,8 +218,11 @@ final class Battle {
             };
         }
 
-        int gap() {
-            return current == null || rest() > 0 ? 0 : 20 - 4 * (phase - 1);
+        int gap(boolean landed) {
+            if (current == null || rest() > 0)
+                return 0;
+            int delay = 20 - 4 * (phase - 1);
+            return pending() && landed ? Math.max(8, delay - 6) : delay;
         }
 
         Move next(State s, int turn, Move suggestion, boolean transition,
@@ -234,8 +272,19 @@ final class Battle {
         }
 
         private Move follow(State s) {
-            if (phase == 3 && remaining == 0 && current != Move.ECLIPSE)
+            // Alternate the arena finisher with a response to the previous exchange.
+            if (phase == 3 && remaining == 0 && (openers & 1) != 0 && current != Move.ECLIPSE)
                 return Move.ECLIPSE;
+            if (phase == 3 && current == Move.STAR && s.suitable(Move.LANCE))
+                return Move.LANCE;
+            if (phase >= 2 && s.lastHit) {
+                if (s.range <= 8 && s.suitable(Move.WAVE))
+                    return Move.WAVE;
+                if (s.suitable(Move.DASH))
+                    return Move.DASH;
+            }
+            if (phase >= 2 && current == Move.LANCE && s.suitable(Move.TAIL))
+                return Move.TAIL;
             if (current == Move.DASH && s.suitable(Move.TAIL))
                 return Move.TAIL;
             if (phase >= 2 && s.suitable(Move.LANCE))

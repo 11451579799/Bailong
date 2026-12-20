@@ -54,6 +54,31 @@ final class FrostFloor {
         }
     }
 
+    // Rasterize the actual hit test once. Store horizontal runs instead of emitting one quad per pixel.
+    private record Run(int left, int right, int row) {}
+    private static final Run[] FAULTS = faultRuns();
+
+    private static Run[] faultRuns() {
+        var runs = new java.util.ArrayList<Run>();
+        int bound = (int) ceil((Battle.FAULT_END + Battle.FAULT_WIDTH) * 4);
+        for (int row = -bound; row < bound; row++) {
+            int start = -bound;
+            for (int col = -bound; col <= bound; col++) {
+                if (!Battle.faultHit((col + .5) * .25, (row + .5) * .25, 0)) {
+                    if (start < col)
+                        runs.add(new Run(start, col, row));
+                    start = col + 1;
+                }
+            }
+        }
+        return runs.toArray(Run[]::new);
+    }
+
+    void faults(int tint, double power) {
+        for (Run run : FAULTS)
+            span(run.left, run.right, run.row, tint, power);
+    }
+
     /** Short angular veins and detached ice grains. Pattern follows the ground, never the camera. */
     void vein(Vec3 a, Vec3 b, int tint, double power, boolean branch) {
         if (power <= .005)

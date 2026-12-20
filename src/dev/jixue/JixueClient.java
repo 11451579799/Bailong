@@ -119,7 +119,8 @@ public final class JixueClient implements ClientModInitializer {
         static Bounds of(ItemStackRenderState part) {
             AABB b = part.getModelBoundingBox();
             var c = b.getCenter().scale(Flight.ITEM_SCALE);
-            double r = Math.sqrt(b.getXsize() * b.getXsize() + b.getYsize() * b.getYsize() + b.getZsize() * b.getZsize()) * (.5 * Flight.ITEM_SCALE) + .35;
+            double dx = b.getXsize(), dy = b.getYsize(), dz = b.getZsize();
+            double r = Math.sqrt(dx * dx + dy * dy + dz * dz) * (.5 * Flight.ITEM_SCALE) + .35;
             return new Bounds((float) c.x, (float) c.y, (float) c.z, r);
         }
 

@@ -7,12 +7,19 @@ final class PursuitPath {
     private PursuitPath() {
     }
 
-    static final double PATROL_SPEED = .30;
+    static final double PATROL_SPEED = .375;
+    private static final double WIDTH = 20, DEPTH = 11, RISE = 3.8;
+    static final double ENTRY_ANGLE = Math.atan2(WIDTH, 2 * DEPTH);
 
-    // Arc length of the patrol's (17 sin t, 4 sin 1.5t, 9 sin 2t) path.
-    // A fixed phase increment would almost stall the dragon in the bends.
+    static Vec3 patrolOffset(double t, double bearing) {
+        double x = WIDTH * Math.sin(t), z = DEPTH * Math.sin(2 * t);
+        double c = Math.cos(bearing), s = Math.sin(bearing);
+        return new Vec3(c * x - s * z, 21 + RISE * Math.sin(1.5 * t), s * x + c * z);
+    }
+
+    // Use arc length so the dragon carries its speed through both lobes of the figure eight.
     private static double patrolRate(double t) {
-        double x = 17 * Math.cos(t), y = 6 * Math.cos(1.5 * t), z = 18 * Math.cos(2 * t);
+        double x = WIDTH * Math.cos(t), y = 1.5 * RISE * Math.cos(1.5 * t), z = 2 * DEPTH * Math.cos(2 * t);
         return PATROL_SPEED / Math.sqrt(x * x + y * y + z * z);
     }
 

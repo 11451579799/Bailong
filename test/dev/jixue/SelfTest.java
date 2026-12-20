@@ -160,6 +160,7 @@ public final class SelfTest {
         check(!Battle.ring(2) && Battle.ring(6) && !Battle.ring(13));
         check(!s.suitable(Battle.Move.DASH) && s.local(1) != null);
         chains();
+        countersAndFaults();
         TerrainTest.run();
         System.out.println("PASS " + passed
                 + " checks: loopback PKCE, registration, OIDC, scope, SSE, tactics, chains, arena geometry.");
@@ -167,6 +168,37 @@ public final class SelfTest {
 
     private static Battle.State duel(int phase, int range, Move last) {
         return new Battle.State(phase, 100, 100, range, 1, false, 0, 0, last, false);
+    }
+
+    private static void countersAndFaults() {
+        check(Battle.inBiteLane(10, 0, 5, 2.75) && !Battle.inBiteLane(10, 0, 5, -2.76));
+        check(Battle.inBiteLane(-6, 8, -3, 4) && !Battle.inBiteLane(-6, 8, 3, -4));
+        check(!Battle.inBiteLane(0, 10, 0, 10.1) && !Battle.inBiteLane(0, 0, 0, 0));
+        check(!Battle.exposed(Move.LANCE, 9.99) && Battle.exposed(Move.LANCE, 10));
+        check(Battle.exposed(Move.LANCE, 18) && !Battle.exposed(Move.LANCE, 19));
+        check(!Battle.breaksReturn(Move.DASH, 12, true, 7) && !Battle.breaksReturn(Move.LANCE, 11, false, 7));
+        check(!Battle.breaksReturn(Move.LANCE, 12, true, 2.99F) && Battle.breaksReturn(Move.LANCE, 12, true, 3));
+        check(Move.ECLIPSE.pulse(Battle.AFTERSHOCK) && Battle.AFTERSHOCK < Move.ECLIPSE.duration()
+                && !Move.ECLIPSE.pulse(Battle.AFTERSHOCK - 1) && Battle.AFTERSHOCK - Battle.FAULT_WARNING >= 20);
+        check(!Battle.faultHit(0, 2.49, 0) && Battle.faultHit(0, 2.5, 0) && Battle.faultHit(0, 14, 0));
+        check(!Battle.faultHit(0, 14.01, 0) && !Battle.faultHit(1.16, 8, 0) && Battle.faultHit(1.15, 8, 0));
+        check(!Battle.faultHit(0, 8, .65) && Battle.faultHit(0, 8, -1.17) && !Battle.faultHit(0, 8, -2.5));
+        for (int i = 0; i < 6; i++) {
+            double gap = Battle.ray(i, true);
+            check(!Battle.faultHit(Math.sin(gap) * 5, Math.cos(gap) * 5, 0));
+            for (int r = 3; r <= 9; r++)
+                check(Battle.faultHit(DragonTerrain.fractureX(i, r), DragonTerrain.fractureZ(i, r), -.17));
+        }
+        for (boolean landed : new boolean[] { true, false }) {
+            var c = new Battle.Chain();
+            c.next(duel(3, 7, null), 0, Move.PETAL, false, false, false, false, false);
+            c.next(duel(3, 7, Move.PETAL), 1, null, false, false, false, false, false);
+            check(c.next(duel(3, 7, Move.ECLIPSE), 2, Move.LANCE, false, false, false, false, false) == Move.LANCE);
+            check(c.gap(landed) == (landed ? 8 : 12));
+            var state = new Battle.State(3, 25, 90, 7, 1, false, 0, 0, Move.LANCE, landed);
+            check(c.next(state, 3, null, false, false, false, false, false) == (landed ? Move.WAVE : Move.TAIL));
+            check(!c.pending() && c.gap(true) == c.gap(false));
+        }
     }
 
     private static void chains() {
@@ -178,31 +210,31 @@ public final class SelfTest {
             last = c.next(duel(1, 9, last), i, Move.STAR, false, false, false, false, false);
             check(!c.assisted() && last.tier() == 1 && c.pending() == (i == 3));
         }
-        check(last == Move.HAIL && c.rest() == 0 && c.gap() == 20);
+        check(last == Move.HAIL && c.rest() == 0 && c.gap(false) == 20);
         check(c.next(duel(1, 9, last), 4, Move.FROST, false, false, false, false, false) == Move.DASH);
-        check(!c.pending() && c.rest() == 50 && c.gap() == 0);
+        check(!c.pending() && c.rest() == 50 && c.gap(false) == 0);
         check(c.next(duel(2, 9, null), 5, null, true, false, false, false, false) == Move.THUNDER);
-        check(c.pending() && c.gap() == 16 && c.rest() == 0);
+        check(c.pending() && c.gap(false) == 16 && c.rest() == 0);
         check(c.next(duel(2, 9, Move.THUNDER), 6, null, false, false, false, false, false) == Move.LANCE);
-        check(!c.pending() && c.rest() == 44 && c.gap() == 0);
+        check(!c.pending() && c.rest() == 44 && c.gap(false) == 0);
         check(c.next(duel(2, 9, Move.LANCE), 7, Move.DASH, false, false, false, false, false) == Move.DASH);
         check(c.assisted() && c.pending() && c.rest() == 0);
         check(c.next(duel(2, 9, Move.DASH), 8, null, false, false, false, false, false) == Move.TAIL);
         check(!c.assisted() && !c.pending() && c.rest() == 44);
         check(c.next(duel(3, 9, null), 9, null, true, false, false, false, false) == Move.STAR);
         check(c.next(duel(3, 9, Move.STAR), 10, null, false, false, false, false, false) == Move.LANCE);
-        check(c.pending() && c.rest() == 0 && c.gap() == 12);
+        check(c.pending() && c.rest() == 0 && c.gap(false) == 12);
         check(c.next(duel(3, 9, Move.LANCE), 11, null, false, false, false, false, false) == Move.ECLIPSE);
-        check(!c.pending() && c.rest() == 38 && c.gap() == 0);
+        check(!c.pending() && c.rest() == 38 && c.gap(false) == 0);
         check(c.next(duel(3, 9, null), 12, Move.PETAL, false, true, false, false, false) == Move.DASH);
         check(!c.assisted() && c.pending());
         check(c.next(duel(3, 9, Move.DASH), 13, null, false, false, false, true, false) == Move.TAIL);
         check(!c.pending() && c.rest() == 38);
         check(c.next(duel(2, 9, null), 14, null, false, false, true, false, false) == Move.DASH);
         c.reset();
-        check(!c.pending() && c.rest() == 0 && c.gap() == 0 && !c.assisted());
+        check(!c.pending() && c.rest() == 0 && c.gap(false) == 0 && !c.assisted());
         check(c.next(duel(2, 32, null), 15, null, false, false, false, false, true) == Move.DASH);
         check(c.next(duel(2, 2, Move.DASH), 16, null, false, true, false, false, false) == Move.WAVE);
-        check(!c.pending() && c.rest() == 0 && c.gap() == 16);
+        check(!c.pending() && c.rest() == 0 && c.gap(false) == 16);
     }
 }

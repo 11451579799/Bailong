@@ -68,6 +68,7 @@ public final class Jixue implements ModInitializer {
 
     @Override
     public void onInitialize() {
+        DragonVoice.bootstrap();
         ModEntities.registerAttributes();
         ModItems.registerCreativeTab();
         ServerLifecycleEvents.SERVER_STOPPED.register(s -> Tactics.stop(s));

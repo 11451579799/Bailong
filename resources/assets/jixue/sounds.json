@@ -1,0 +1,109 @@
+{
+  "entity.white_dragon.aloft": {
+    "subtitle": "subtitles.jixue.dragon.aloft",
+    "sounds": [
+      {
+        "name": "jixue:dragon/aloft",
+        "attenuation_distance": 48
+      },
+      {
+        "name": "jixue:dragon/aloft_far",
+        "attenuation_distance": 48
+      }
+    ]
+  },
+  "entity.white_dragon.challenge": {
+    "subtitle": "subtitles.jixue.dragon.challenge",
+    "sounds": [
+      {
+        "name": "jixue:dragon/challenge",
+        "attenuation_distance": 48
+      }
+    ]
+  },
+  "entity.white_dragon.inhale": {
+    "subtitle": "subtitles.jixue.dragon.inhale",
+    "sounds": [
+      {
+        "name": "jixue:dragon/inhale",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "entity.white_dragon.fang": {
+    "subtitle": "subtitles.jixue.dragon.fang",
+    "sounds": [
+      {
+        "name": "jixue:dragon/fang",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "entity.white_dragon.return": {
+    "subtitle": "subtitles.jixue.dragon.return",
+    "sounds": [
+      {
+        "name": "jixue:dragon/return",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "entity.white_dragon.exposed": {
+    "subtitle": "subtitles.jixue.dragon.exposed",
+    "sounds": [
+      {
+        "name": "jixue:dragon/exposed",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "entity.white_dragon.hurt": {
+    "subtitle": "subtitles.jixue.dragon.hurt",
+    "sounds": [
+      {
+        "name": "jixue:dragon/hurt",
+        "attenuation_distance": 32
+      },
+      {
+        "name": "jixue:dragon/hurt_low",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "entity.white_dragon.shatter": {
+    "subtitle": "subtitles.jixue.dragon.shatter",
+    "sounds": [
+      {
+        "name": "jixue:dragon/shatter",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "entity.white_dragon.tempest": {
+    "subtitle": "subtitles.jixue.dragon.tempest",
+    "sounds": [
+      {
+        "name": "jixue:dragon/tempest",
+        "attenuation_distance": 48
+      }
+    ]
+  },
+  "entity.white_dragon.slam": {
+    "subtitle": "subtitles.jixue.dragon.slam",
+    "sounds": [
+      {
+        "name": "jixue:dragon/slam",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "entity.white_dragon.death": {
+    "subtitle": "subtitles.jixue.dragon.death",
+    "sounds": [
+      {
+        "name": "jixue:dragon/death",
+        "attenuation_distance": 48
+      }
+    ]
+  }
+}
