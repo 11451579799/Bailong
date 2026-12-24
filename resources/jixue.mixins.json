@@ -1,0 +1,13 @@
+{
+  "required": true,
+  "package": "dev.jixue.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": [
+    "CameraMixin",
+    "BossHealthOverlayMixin",
+    "FogRendererMixin"
+  ],
+  "injectors": {
+    "defaultRequire": 1
+  }
+}

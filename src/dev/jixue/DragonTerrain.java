@@ -47,7 +47,7 @@ final class DragonTerrain {
     private long start;
 
     boolean allowed(ServerLevel level) {
-        return level.getGameRules().get(GameRules.MOB_GRIEFING);
+        return BossConfig.get().terrainDestruction && level.getGameRules().get(GameRules.MOB_GRIEFING);
     }
 
     static boolean strong(boolean heavy, double speedSquared) {

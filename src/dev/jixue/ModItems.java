@@ -1,35 +1,79 @@
 package dev.jixue;
 
 import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
+import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab;
 import net.minecraft.core.Registry;
-import net.minecraft.core.registries.*;
-import net.minecraft.resources.*;
-import net.minecraft.server.level.*;
-import net.minecraft.world.*;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
+import net.minecraft.network.chat.Component;
+import net.minecraft.resources.Identifier;
+import net.minecraft.resources.ResourceKey;
+import net.minecraft.server.level.ServerLevel;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.*;
+import net.minecraft.world.item.CreativeModeTab;
+import net.minecraft.world.item.Item;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Rarity;
 import net.minecraft.world.level.Level;
 
+/**
+ * Central item registry and exclusive Creative Mode Tab for Jixue: White Dragon.
+ */
 public final class ModItems {
     private ModItems() {
     }
 
-    public static final Item SEAL = register("seal", Rarity.RARE, true);
-    public static final Item HEART = register("heart", Rarity.EPIC, false);
+    // Core ritual & exploration items
+    public static final Item SEAL = register("seal", p -> new RitualItem(p.stacksTo(1).rarity(Rarity.RARE), true));
+    public static final Item HEART = register("heart", p -> new RitualItem(p.stacksTo(1).rarity(Rarity.EPIC), false));
+    public static final Item ECLIPSE_EDICT = register("eclipse_edict",
+            p -> new Item(p.stacksTo(1).rarity(Rarity.EPIC)));
+    public static final Item ASTROLABE = register("astrolabe",
+            p -> new AstrolabeItem(p.stacksTo(1).rarity(Rarity.RARE)));
 
-    private static Item register(String path, Rarity rarity, boolean hostile) {
-        Identifier id = Identifier.fromNamespaceAndPath(Jixue.MOD_ID, path);
+    // Boss loot crafting materials
+    public static final Item FROST_SCALE = register("frost_scale", p -> new Item(p.rarity(Rarity.RARE)));
+    public static final Item THUNDER_HORN = register("thunder_horn", p -> new Item(p.rarity(Rarity.EPIC)));
+
+    // Three zero-filler signature relics
+    public static final Item CLOUD_CLEAVER = register("cloud_cleaver",
+            p -> new CloudCleaverItem(p.stacksTo(1).durability(2400).rarity(Rarity.EPIC).fireResistant()));
+    public static final Item SKY_PEARL = register("sky_pearl",
+            p -> new SkyPearlItem(p.stacksTo(1).rarity(Rarity.EPIC).fireResistant()));
+    public static final Item MIRROR_AEGIS = register("mirror_aegis",
+            p -> new MirrorAegisItem(p.stacksTo(1).durability(1200).rarity(Rarity.EPIC).fireResistant()));
+
+    public static final ResourceKey<CreativeModeTab> TAB_KEY = ResourceKey.create(Registries.CREATIVE_MODE_TAB,
+            Jixue.id("jixue"));
+
+    private static Item register(String path, java.util.function.Function<Item.Properties, Item> ctor) {
+        Identifier id = Jixue.id(path);
         ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, id);
-        Item.Properties props = new Item.Properties().setId(key).stacksTo(1).rarity(rarity);
-        return Registry.register(BuiltInRegistries.ITEM, key, new RitualItem(props, hostile));
+        return Registry.register(BuiltInRegistries.ITEM, key, ctor.apply(new Item.Properties().setId(key)));
     }
 
     static void registerCreativeTab() {
-        ResourceKey<CreativeModeTab> tools = ResourceKey.create(Registries.CREATIVE_MODE_TAB,
-                Identifier.withDefaultNamespace("tools_and_utilities"));
-        CreativeModeTabEvents.modifyOutputEvent(tools).register(output -> {
+        CreativeModeTab tab = FabricCreativeModeTab.builder()
+                .title(Component.translatable("itemGroup.jixue"))
+                .icon(() -> new ItemStack(SEAL))
+                .build();
+        Registry.register(BuiltInRegistries.CREATIVE_MODE_TAB, TAB_KEY, tab);
+        CreativeModeTabEvents.modifyOutputEvent(TAB_KEY).register(output -> {
+            output.accept(ASTROLABE);
             output.accept(SEAL);
+            output.accept(ECLIPSE_EDICT);
+            output.accept(ModBlocks.FROST_ALTAR);
+            output.accept(ModBlocks.STORM_PYLON);
+            output.accept(ModBlocks.DRAGON_TROPHY);
+            output.accept(FROST_SCALE);
+            output.accept(THUNDER_HORN);
             output.accept(HEART);
+            output.accept(CLOUD_CLEAVER);
+            output.accept(SKY_PEARL);
+            output.accept(MIRROR_AEGIS);
         });
     }
 
@@ -44,9 +88,11 @@ public final class ModItems {
         @Override
         public InteractionResult use(Level world, Player player, InteractionHand hand) {
             if (world instanceof ServerLevel && player instanceof ServerPlayer sp) {
+                ItemStack stack = sp.getItemInHand(hand);
                 if (!Jixue.call(sp, hostile))
                     return InteractionResult.FAIL;
-                sp.getItemInHand(hand).consume(1, sp);
+                sp.getCooldowns().addCooldown(stack, 20);
+                stack.consume(1, sp);
             }
             return InteractionResult.SUCCESS;
         }

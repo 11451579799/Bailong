@@ -61,9 +61,40 @@ public final class WhiteDragon extends Monster {
     // and player physics continue on the server's normal ticks.
     private static final EntityDataAccessor<Integer> CONTACT = SynchedEntityData.defineId(WhiteDragon.class,
             EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Integer> STANCE_SYNC = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Integer> STAGGER_SYNC = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.INT);
+    private static final EntityDataAccessor<Integer> CUE = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.INT);
+    private static final EntityDataAccessor<org.joml.Vector3fc> CUE_OFFSET = SynchedEntityData.defineId(
+            WhiteDragon.class, EntityDataSerializers.VECTOR3);
+    private static final EntityDataAccessor<Boolean> ASCENDED = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.BOOLEAN);
 
     int contact() {
         return entityData.get(CONTACT);
+    }
+
+    int stanceMeter() {
+        return entityData.get(STANCE_SYNC);
+    }
+
+    int staggerTicks() {
+        return entityData.get(STAGGER_SYNC);
+    }
+
+    int cuePacked() {
+        return entityData.get(CUE);
+    }
+
+    Vec3 cueOffset() {
+        var v = entityData.get(CUE_OFFSET);
+        return new Vec3(v.x(), v.y(), v.z());
+    }
+
+    boolean isAscended() {
+        return entityData.get(ASCENDED);
     }
 
     Vec3 castOrigin() {
@@ -103,8 +134,11 @@ public final class WhiteDragon extends Monster {
     }
 
     List<Vec3> sigils() {
-        List<Vec3> r = new ArrayList<>();
-        for (int i = 0; i < entityData.get(POINTS); i++) {
+        int count = entityData.get(POINTS);
+        if (count == 0)
+            return List.of();
+        List<Vec3> r = new ArrayList<>(count);
+        for (int i = 0; i < count; i++) {
             var v = entityData.get(STAMPS.get(i));
             r.add(new Vec3(v.x(), v.y(), v.z()));
         }
@@ -129,17 +163,28 @@ public final class WhiteDragon extends Monster {
                 (float) (point.y - ground), (float) (point.z - launch.z)));
     }
 
-    private int echo, stance, broken, openUntil;
+    private int echo, stance, broken, openUntil, cueSeq, scaledParty = 1;
+    private long lastCueTime = Long.MIN_VALUE;
+    private BossConfig scaledConfig;
+    private boolean scaledAscended;
+    private int battleTicks, parryCount, wispCooldown = 140;
+    private boolean anyPlayerDamaged, bonusHornDropped;
+    private BlockPos altarPos;
     private final Battle.Chain chain = new Battle.Chain();
+    private final CombatMechanics.ExchangeTracker exchanges = new CombatMechanics.ExchangeTracker();
     private final DragonTerrain terrain = new DragonTerrain();
-    private int rite, riteLength, shieldTicks, flybyCooldown;
-    private boolean introduced, breaching, heavyFrame, impactPending, crashPending;
+    private int rite, riteLength, shieldTicks, flybyCooldown, ambientStormTick;
+    private boolean introduced, breaching, heavyFrame, impactPending, crashPending, pearlDisrupted;
     private Vec3 flybyGoal, impact;
     private int flybyTicks;
     private boolean gustFired;
     private static final String[] TITLES = { "", "云海初醒", "寒潮覆野", "霜天无极" };
     private static final BossEvent.BossBarColor[] COLORS = { null, BossEvent.BossBarColor.WHITE,
             BossEvent.BossBarColor.BLUE, BossEvent.BossBarColor.PURPLE };
+    static final String STANDARD_PREFIX = "§f霁雪 §7· §b", ASCENDED_PREFIX = "§d天劫真龙 · 霁雪 §7· §d";
+    private int barPhase, barStance;
+    private String barCue;
+    private boolean barAscended;
     private final ServerBossEvent bar = new ServerBossEvent(UUID.randomUUID(), Component.literal("霁雪 · 白龙"), COLORS[1],
             BossEvent.BossBarOverlay.NOTCHED_10);
     private final Set<UUID> touched = new HashSet<>();
@@ -213,8 +258,57 @@ public final class WhiteDragon extends Monster {
         b.define(WATCH, -1);
         b.define(PARTS_ACTIVE, false);
         b.define(CONTACT, 0);
+        b.define(STANCE_SYNC, 0);
+        b.define(STAGGER_SYNC, 0);
+        b.define(CUE, 0);
+        b.define(CUE_OFFSET, new org.joml.Vector3f());
+        b.define(ASCENDED, false);
         for (var key : STAMPS)
             b.define(key, new org.joml.Vector3f());
+    }
+
+    /** Configures standard vs. Ascended Eclipse encounter scaling and optional Altar link. */
+    void configureEncounter(boolean ascended, BlockPos altar) {
+        entityData.set(ASCENDED, ascended);
+        this.altarPos = altar == null ? null : altar.immutable();
+        applyEncounterScaling(1);
+        setHealth(getMaxHealth());
+        bar.setProgress(1F);
+        if (ascended)
+            bar.setColor(BossEvent.BossBarColor.PURPLE);
+    }
+
+    private void applyEncounterScaling(int partyCount) {
+        BossConfig config = BossConfig.get();
+        boolean ascended = isAscended();
+        if (partyCount <= scaledParty && scaledConfig == config && scaledAscended == ascended)
+            return;
+        scaledConfig = config;
+        scaledAscended = ascended;
+        scaledParty = Math.max(scaledParty, partyCount);
+        float targetMax = config.scaledMaxHealth(360F, scaledParty, ascended);
+        var attr = getAttribute(Attributes.MAX_HEALTH);
+        if (attr != null && Math.abs(attr.getBaseValue() - targetMax) > 0.5) {
+            float ratio = Math.clamp(getHealth() / Math.max(1F, getMaxHealth()), 0F, 1F);
+            attr.setBaseValue(targetMax);
+            setHealth(getMaxHealth() * ratio);
+        }
+    }
+
+    private int stanceThreshold() {
+        return BossConfig.get().scaledStanceThreshold(scaledParty, isAscended());
+    }
+
+    private void emitCue(int kind, Vec3 worldPos) {
+        // Entity data sends only the last value per tick. Keep the most important impact and its position together.
+        long now = level().getGameTime();
+        if (lastCueTime == now
+                && Presentation.cuePriority(kind) < Presentation.cuePriority(Presentation.cueKind(cuePacked())))
+            return;
+        lastCueTime = now;
+        Vec3 rel = worldPos == null ? Vec3.ZERO : worldPos.subtract(position());
+        entityData.set(CUE_OFFSET, new org.joml.Vector3f((float) rel.x, (float) rel.y, (float) rel.z));
+        entityData.set(CUE, Presentation.packCue(++cueSeq, kind));
     }
 
     void face(float yaw) {
@@ -534,6 +628,13 @@ public final class WhiteDragon extends Monster {
         v.putInt("CloudPhase", phase);
         v.putBoolean("Awakened", introduced);
         v.putBoolean("ShapedArena", terrain.shapedArena);
+        v.putBoolean("Ascended", isAscended());
+        v.putInt("ScaledParty", scaledParty);
+        if (altarPos != null) {
+            v.putInt("AltarX", altarPos.getX());
+            v.putInt("AltarY", altarPos.getY());
+            v.putInt("AltarZ", altarPos.getZ());
+        }
     }
 
     @Override
@@ -551,6 +652,12 @@ public final class WhiteDragon extends Monster {
         phase = Math.clamp(v.getIntOr("CloudPhase", 1), 1, 3);
         introduced = v.getBooleanOr("Awakened", turn > 0);
         terrain.shapedArena = v.getBooleanOr("ShapedArena", false);
+        entityData.set(ASCENDED, v.getBooleanOr("Ascended", false));
+        scaledParty = Math.max(1, v.getIntOr("ScaledParty", 1));
+        scaledConfig = null;
+        int ax = v.getIntOr("AltarX", Integer.MIN_VALUE);
+        if (ax != Integer.MIN_VALUE)
+            altarPos = new BlockPos(ax, v.getIntOr("AltarY", 0), v.getIntOr("AltarZ", 0));
         bar.setColor(COLORS[phase]);
     }
 
@@ -568,8 +675,13 @@ public final class WhiteDragon extends Monster {
     protected void dropCustomDeathLoot(ServerLevel level, DamageSource src, boolean playerKill) {
         super.dropCustomDeathLoot(level, src, playerKill);
         if (playerKill) {
+            boolean asc = isAscended();
             spawnAtLocation(level, new ItemStack(Jixue.HEART));
+            spawnAtLocation(level, new ItemStack(ModItems.FROST_SCALE, (asc ? 7 : 5) + random.nextInt(3)));
+            spawnAtLocation(level, new ItemStack(ModItems.THUNDER_HORN, (asc ? 2 : 1) + (broken > 0 ? 1 : 0)));
             spawnAtLocation(level, new ItemStack(Items.PRISMARINE_CRYSTALS, 6 + random.nextInt(5)));
+            if (asc)
+                spawnAtLocation(level, new ItemStack(ModBlocks.DRAGON_TROPHY));
         }
     }
 
@@ -582,11 +694,11 @@ public final class WhiteDragon extends Monster {
         boolean took = super.hurtServer(world, source, amount * (broken > 0 ? 1.8F : rest > 0 ? 1.35F : 1F));
         if (took) {
             incoming += Math.max(0, before - getHealth());
-            bar.setProgress(Math.clamp(getHealth() / getMaxHealth(), 0F, 1F));
+            updateBarProgress();
         }
         if (took && attacker instanceof ServerPlayer && isAlive() && broken == 0) {
             stance += Math.min(25, Math.round((before - getHealth()) * (wind > 0 ? 1.65F : 1F)));
-            if (stance >= 100 && rite == 0)
+            if (stance >= stanceThreshold() && rite == 0)
                 shatter(world);
         }
         return took;
@@ -597,16 +709,22 @@ public final class WhiteDragon extends Monster {
         if (attacker == this || (attacker instanceof DragonPart dp && dp.isPartOf(this)))
             return false;
         Flight.PartSpec spec = part.spec();
+        boolean plungeCrit = attacker instanceof ServerPlayer sp
+                && CombatMechanics.isAerialPlungeCrit(part.isWeakpoint(), sp.onGround(), sp.getDeltaMovement().y,
+                        (float) sp.fallDistance);
         float postureMult = part.isWeakpoint()
                 ? (broken > 0 ? 1.8F : rest > 0 ? 1.35F : 1.0F)
                 : (broken > 0 ? 1.35F : rest > 0 ? 1.15F : 1.0F);
+        if (plungeCrit)
+            postureMult *= CombatMechanics.PLUNGE_DAMAGE_MULTIPLIER;
         float before = getHealth();
         boolean took = super.hurtServer(world, source, amount * spec.damageScale() * postureMult);
         if (!took)
             return false;
         float dealt = Math.max(0F, before - getHealth());
         incoming += dealt;
-        bar.setProgress(Math.clamp(getHealth() / getMaxHealth(), 0F, 1F));
+        updateBarProgress();
+        Vec3 hitPos = part.center();
         if (attacker instanceof ServerPlayer sp && isAlive() && broken == 0) {
             float rawStance = Math.round(dealt * (wind > 0 ? 1.65F : 1.0F)) * spec.stanceScale();
             float gain = Math.clamp(rawStance, 1F, 25F);
@@ -619,17 +737,42 @@ public final class WhiteDragon extends Monster {
                 stance += Math.round(gain - lastStanceGain);
                 lastStanceGain = gain;
             }
+            if (plungeCrit)
+                stance += CombatMechanics.PLUNGE_BONUS_STANCE;
+            int age = active > 0 ? cast.duration() - active : -1;
             if (active > 0 && Battle.breaksReturn(cast, clock(), part.isWeakpoint(), dealt))
-                stance = 100;
-            if (stance >= 100 && rite == 0)
+                stance = stanceThreshold();
+            if (CombatMechanics.triggersPearlDisruption(cast, wind, active, age, pearlDisrupted, part.isWeakpoint(),
+                    dealt)) {
+                pearlDisrupted = true;
+                stance += CombatMechanics.PEARL_DISRUPT_STANCE;
+                entityData.set(FLASH, 20);
+                emitCue(Presentation.ORB_BREAK, hitPos);
+                Advancements.grant(sp, "pearl_disrupt");
+                soundAt(world, hitPos, DragonVoice.EXPOSED, 1.05F, 1.18F);
+                soundAt(world, hitPos, ICE_CRACK, 1.4F, 1.45F);
+                world.sendParticles(ParticleTypes.ELECTRIC_SPARK, hitPos.x, hitPos.y, hitPos.z, 36, .7, .7, .7, .22);
+                world.sendParticles(ParticleTypes.END_ROD, hitPos.x, hitPos.y, hitPos.z, 24, .55, .55, .55, .14);
+                world.sendParticles(FROST_SPARK, hitPos.x, hitPos.y, hitPos.z, 28, .65, .65, .65, .12);
+            }
+            if (stance >= stanceThreshold() && rite == 0)
                 shatter(world);
         }
-        Vec3 hitPos = part.center();
         if (part.isWeakpoint()) {
-            world.sendParticles(ParticleTypes.CRIT, hitPos.x, hitPos.y, hitPos.z, 8, 0.35, 0.35, 0.35, 0.12);
-            world.sendParticles(ParticleTypes.END_ROD, hitPos.x, hitPos.y, hitPos.z, 4, 0.25, 0.25, 0.25, 0.04);
-            if (rest > 0 && broken < 64)
-                playSound(SoundEvents.AMETHYST_BLOCK_CHIME, .58F, 1.24F);
+            world.sendParticles(ParticleTypes.CRIT, hitPos.x, hitPos.y, hitPos.z, plungeCrit ? 18 : 10, 0.38, 0.38,
+                    0.38, 0.16);
+            world.sendParticles(ParticleTypes.END_ROD, hitPos.x, hitPos.y, hitPos.z, plungeCrit ? 12 : 5, 0.30, 0.30,
+                    0.30, 0.07);
+            if (plungeCrit || broken > 0 || rest > 0) {
+                world.sendParticles(FROST_SPARK, hitPos.x, hitPos.y, hitPos.z, plungeCrit ? 22 : 12, 0.45, 0.38, 0.45,
+                        0.12);
+                if (broken < 64) {
+                    soundAt(world, hitPos, SoundEvents.AMETHYST_BLOCK_CHIME, .66F, plungeCrit ? 1.48F : 1.28F);
+                    soundAt(world, hitPos, SoundEvents.PLAYER_ATTACK_CRIT, .85F, plungeCrit ? 1.08F : .88F);
+                }
+                if (plungeCrit || dealt >= 4F)
+                    emitCue(Presentation.CRIT_HEAD, hitPos);
+            }
         } else {
             world.sendParticles(BLUE_ICE_SHARD, hitPos.x, hitPos.y, hitPos.z, 6, 0.35, 0.35, 0.35, 0.09);
             world.sendParticles(ParticleTypes.SNOWFLAKE, hitPos.x, hitPos.y, hitPos.z, 5, 0.30, 0.30, 0.30, 0.04);
@@ -695,6 +838,11 @@ public final class WhiteDragon extends Monster {
             if (crashPending && goal != null && getY() <= goal.y + .45) {
                 impact = new Vec3(getX(), goal.y - .35, getZ());
                 crashPending = false;
+                emitCue(Presentation.CRASH, impact);
+                soundAt(s, impact, DragonVoice.SLAM, .72F, .86F);
+                s.sendParticles(ICE_PILLAR, impact.x, impact.y + .2, impact.z, 24, 1.6, .2, 1.6, .16);
+                s.sendParticles(BLUE_ICE_SHARD, impact.x, impact.y + .4, impact.z, 28, 1.8, .5, 1.8, .18);
+                s.sendParticles(ParticleTypes.GUST, impact.x, impact.y + .8, impact.z, 3, 1.0, .2, 1.0, .04);
             }
         }
         int eclipseTick = fighting && cast == Move.ECLIPSE && active > 0 ? clock() - Battle.SLAM : -1;
@@ -775,11 +923,71 @@ public final class WhiteDragon extends Monster {
     public void die(DamageSource source) {
         discardParts();
         if (level() instanceof ServerLevel s && isAliveOrDying()) {
-            s.sendParticles(ParticleTypes.END_ROD, getX(), getEyeY(), getZ(), 130, 2, 1, 2, .15);
-            s.sendParticles(ParticleTypes.SNOWFLAKE, getX(), getEyeY(), getZ(), 130, 2, 2, 2, .24);
+            emitCue(Presentation.DEATH, getEyePosition());
+            soundAt(s, position(), SoundEvents.LIGHTNING_BOLT_THUNDER, 1.25F, .62F);
+            s.sendParticles(ParticleTypes.END_ROD, getX(), getEyeY(), getZ(), 160, 2.4, 1.5, 2.4, .18);
+            s.sendParticles(ParticleTypes.SNOWFLAKE, getX(), getEyeY(), getZ(), 150, 2.6, 2.2, 2.6, .24);
+            s.sendParticles(FROST_SPARK, getX(), getEyeY(), getZ(), 64, 2.0, 1.6, 2.0, .14);
             bar.setProgress(0);
+            boolean noHit = !anyPlayerDamaged && battleTicks > 60;
+            if (altarPos != null && s.isLoaded(altarPos)
+                    && s.getBlockEntity(altarPos) instanceof ModBlocks.AltarEntity altar) {
+                altar.recordVictory(battleTicks, parryCount, noHit);
+            }
+            for (ServerPlayer sp : bar.getPlayers()) {
+                Advancements.grant(sp, "slay_dragon");
+                if (isAscended())
+                    Advancements.grant(sp, "slay_ascended");
+                if (noHit)
+                    Advancements.grant(sp, "no_hit");
+            }
         }
         super.die(source);
+    }
+
+    /** Called by SkyPearlEntity / MirrorAegis retribution beam hits. */
+    void onOrbRicochetHit(ServerLevel level, ServerPlayer player, float damage, Vec3 hitPos) {
+        if (!isAlive())
+            return;
+        super.hurtServer(level, damageSources().playerAttack(player), damage);
+        updateBarProgress();
+        stance += 18;
+        int age = active > 0 ? cast.duration() - active : -1;
+        if (CombatMechanics.triggersPearlDisruption(cast, wind, active, age, pearlDisrupted, true, damage)) {
+            pearlDisrupted = true;
+            stance += CombatMechanics.PEARL_DISRUPT_STANCE;
+            emitCue(Presentation.ORB_BREAK, hitPos);
+            Advancements.grant(player, "pearl_disrupt");
+        }
+        if (stance >= stanceThreshold() && rite == 0 && broken == 0)
+            shatter(level);
+    }
+
+    /** Called when a player shatters or deflects a Storm Wisp in Ascended Eclipse mode. */
+    void onWispBacklash(ServerLevel level, ServerPlayer player, float damage, int stanceGain) {
+        if (!isAlive())
+            return;
+        var src = player != null ? damageSources().playerAttack(player) : damageSources().lightningBolt();
+        super.hurtServer(level, src, damage);
+        updateBarProgress();
+        stance += stanceGain;
+        entityData.set(FLASH, 16);
+        emitCue(Presentation.ORB_BREAK, getEyePosition());
+        if (stance >= stanceThreshold() && rite == 0 && broken == 0)
+            shatter(level);
+    }
+
+    /** Attempts to mount the dragon's moving 16-part spine for a Horn Sever Execution (乘风登龙). */
+    boolean tryMountSpine(ServerPlayer player, int slot) {
+        if (!isAlive() || home == null || !valid(player))
+            return false;
+        if (broken == 0 && rest == 0 && player.onGround())
+            return false;
+        if (!exchanges.startSpineRide(player.getUUID(), slot))
+            return false;
+        player.sendOverlayMessage(Component.literal("§6踏鳞登背！  §7·  §f直冲龙首逆鳞，挥击触发「天坠断角」！"));
+        playSound(SoundEvents.BREEZE_SLIDE, 1.0F, 1.35F);
+        return true;
     }
 
     private boolean isAliveOrDying() {
@@ -791,14 +999,21 @@ public final class WhiteDragon extends Monster {
             p.sendOverlayMessage(Component.literal(line));
     }
 
+    static String phaseTitle(int phase) {
+        return TITLES[phase];
+    }
+
     String description() {
-        return "霁雪 · " + TITLES[phase] + "  " + Math.round(getHealth()) + "/360  第" + turn + "式  " +
-                (cast == null ? (rest > 0 ? "破绽" : "游弋") : cast.title) + "  " + (assisted ? "GPT 战术" : "本地战术");
+        String move = cast == null ? (rest > 0 ? "破绽" : "游弋") : cast.title;
+        return "霁雪 · " + TITLES[phase] + "  " + Math.round(getHealth()) + "/" + Math.round(getMaxHealth())
+                + "  第" + turn + "式  " + move + "  " + (assisted ? "GPT 战术" : "本地战术");
     }
 
     private void shatter(ServerLevel s) {
+        if (!isAlive())
+            return;
         cancelSequence();
-        broken = rest = 68;
+        broken = rest = Presentation.STAGGER_DURATION;
         stance = 0;
         wait = 0;
         crashPending = true;
@@ -806,23 +1021,58 @@ public final class WhiteDragon extends Monster {
         entityData.set(FLASH, 32);
         double floorY = terrainTop(s, getX(), getZ(), getY());
         goal = new Vec3(getX(), floorY + .52, getZ());
-        s.sendParticles(ParticleTypes.ELECTRIC_SPARK, getX(), getEyeY(), getZ(), 95, 1, 1, 1, .24);
+        s.sendParticles(ParticleTypes.ELECTRIC_SPARK, getX(), getEyeY(), getZ(), 110, 1.2, 1.1, 1.2, .28);
+        s.sendParticles(ParticleTypes.END_ROD, getX(), getEyeY(), getZ(), 42, 1.0, .8, 1.0, .16);
+        s.sendParticles(FROST_SPARK, getX(), getEyeY(), getZ(), 36, 1.1, .9, 1.1, .14);
         playSound(DragonVoice.SHATTER, 1F, 1F);
+        soundAt(s, getEyePosition(), SoundEvents.WARDEN_SONIC_BOOM, .52F, .64F);
+        soundAt(s, getEyePosition(), ICE_CRACK, 1.35F, .58F);
+        emitCue(Presentation.SHATTER, getEyePosition());
         say("§6霁雪  §f……好。");
     }
 
     private boolean deflect(ServerLevel s, ServerPlayer p) {
-        if (!p.isUsingItem() || !p.getUseItem().is(Items.SHIELD) || p.getTicksUsingItem() > 8)
+        ItemStack use = p.getUseItem();
+        boolean isMirror = use.is(ModItems.MIRROR_AEGIS);
+        int window = isMirror ? 10 : 8;
+        if (!p.isUsingItem() || (!use.is(Items.SHIELD) && !isMirror) || p.getTicksUsingItem() > window)
             return false;
         if (p.getLookAngle().normalize().dot(getEyePosition().subtract(p.getEyePosition()).normalize()) < .22)
             return false;
-        soundAt(s, p.position(), SoundEvents.ANVIL_LAND, .68F, 1.34F);
+        CombatMechanics.ParryOutcome outcome = exchanges.recordParry(p.getUUID(), tickCount);
+        parryCount++;
+        if (isMirror)
+            MirrorAegisItem.addCharge(use, 45);
+        soundAt(s, p.position(), SoundEvents.ANVIL_LAND, .75F, outcome.chained() ? 1.48F : 1.34F);
+        soundAt(s, p.position(), SoundEvents.AMETHYST_BLOCK_CHIME, 1.1F, outcome.chained() ? 1.85F : 1.68F);
+        soundAt(s, p.position(), SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), .72F, .66F);
         Vec3 pos = p.getEyePosition().add(p.getLookAngle().scale(1.4));
-        s.sendParticles(ParticleTypes.CRIT, pos.x, pos.y, pos.z, 52, .19, .16, .19, .38);
-        s.sendParticles(ParticleTypes.END_ROD, pos.x, pos.y, pos.z, 32, .32, .24, .32, .17);
-        stance += 42;
-        entityData.set(FLASH, 17);
+        s.sendParticles(ParticleTypes.CRIT, pos.x, pos.y, pos.z, outcome.chained() ? 72 : 56, .24, .20, .24, .44);
+        s.sendParticles(ParticleTypes.END_ROD, pos.x, pos.y, pos.z, 40, .36, .28, .36, .20);
+        s.sendParticles(FROST_SPARK, pos.x, pos.y, pos.z, 30, .32, .26, .32, .18);
+        // Lightning Reversal (雷返共鸣): Storm Resonance buff + golden-frost counter-arc back to dragon's skull.
+        ModEffects.applyStormResonance(p, 80, outcome.chained() ? 1 : 0);
+        Vec3 head = getEyePosition();
+        for (int i = 1; i <= 8; i++) {
+            Vec3 arcPt = pos.lerp(head, i / 8.0);
+            s.sendParticles(ParticleTypes.ELECTRIC_SPARK, arcPt.x, arcPt.y, arcPt.z, 3, .14, .14, .14, .04);
+            if (i % 2 == 0)
+                s.sendParticles(FROST_SPARK, arcPt.x, arcPt.y, arcPt.z, 2, .12, .12, .12, .02);
+        }
+        if (isAlive()) {
+            super.hurtServer(s, damageSources().playerAttack(p), outcome.riposteDamage());
+            updateBarProgress();
+        }
+        if (outcome.chained())
+            Advancements.grant(p, "double_parry");
+        stance += 42 + outcome.bonusStance();
+        entityData.set(FLASH, outcome.chained() ? 22 : 17);
+        emitCue(Presentation.PARRY, pos);
         return true;
+    }
+
+    private void updateBarProgress() {
+        bar.setProgress(Math.clamp(getHealth() / getMaxHealth(), 0F, 1F));
     }
 
     private void hud(ServerLevel s) {
@@ -845,14 +1095,27 @@ public final class WhiteDragon extends Monster {
                     bar.removePlayer(p);
             }
         }
-        bar.setProgress(Math.clamp(getHealth() / getMaxHealth(), 0F, 1F));
+        updateBarProgress();
         int pState = rite > 0 ? Flight.ROARING : broken > 0 ? 2 : rest > 0 ? 1 : 0;
         if (entityData.get(POSTURE) != pState)
             entityData.set(POSTURE, pState);
+        int clampedStance = Math.clamp(Math.round(stance * 100F / Math.max(1, stanceThreshold())), 0, 100);
+        if (entityData.get(STANCE_SYNC) != clampedStance)
+            entityData.set(STANCE_SYNC, clampedStance);
+        if (entityData.get(STAGGER_SYNC) != broken)
+            entityData.set(STAGGER_SYNC, broken);
         int age = active > 0 ? cast.duration() - active : -1;
         String cue = Battle.exposed(cast, age) ? "  §6逆鳞显露"
                 : cast == Move.ECLIPSE && age >= Battle.FAULT_WARNING && age < Battle.AFTERSHOCK ? "  §b裂地回雷" : "";
-        bar.setName(Component.literal("§f霁雪 §7· §b" + TITLES[phase] + "  §6◇ " + Math.min(100, stance) + "%" + cue));
+        boolean ascended = isAscended();
+        if (barPhase != phase || barStance != clampedStance || barAscended != ascended || !cue.equals(barCue)) {
+            barPhase = phase;
+            barStance = clampedStance;
+            barAscended = ascended;
+            barCue = cue;
+            String prefix = ascended ? ASCENDED_PREFIX : STANDARD_PREFIX;
+            bar.setName(Component.literal(prefix + TITLES[phase] + "  §6◇ " + clampedStance + "%" + cue));
+        }
     }
 
     private boolean valid(ServerPlayer p) {
@@ -988,6 +1251,10 @@ public final class WhiteDragon extends Monster {
             } else if (age <= 35) {
                 drive(center.add(0, 19, 0).subtract(position()).normalize().scale(.24), .34, .6, .14);
             } else if (age <= 49) {
+                if (age == 36) {
+                    playSound(DragonVoice.FANG, .95F, .78F);
+                    soundAt(s, position(), SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), 1.0F, .54F);
+                }
                 plunge(center, Battle.SLAM - age);
             } else {
                 steer(safePoint(s, center.add(0, 1.1, 0), .52), .32, .085, 1.6);
@@ -1019,7 +1286,7 @@ public final class WhiteDragon extends Monster {
         wind = active = rest = wait = broken = echo = openUntil = flybyTicks = rite = 0;
         cast = null;
         goal = flybyGoal = impact = null;
-        heavyFrame = impactPending = crashPending = breaching = false;
+        heavyFrame = impactPending = crashPending = breaching = pearlDisrupted = false;
         assisted = false;
         entityData.set(CAST, 0);
         entityData.set(POSTURE, 0);
@@ -1038,7 +1305,8 @@ public final class WhiteDragon extends Monster {
         entityData.set(WATCH, -1);
         entityData.set(POSTURE, Flight.ROARING);
         playSound(DragonVoice.INHALE, .82F, .93F);
-        say(opening ? "§b霁雪  §f风雪，听令。" : phase == 2 ? "§b霁雪  §f云海已冻。" : "§d霁雪  §f此身即天关。");
+        emitCue(opening ? Presentation.OPENING : phase == 2 ? Presentation.PHASE2 : Presentation.PHASE3,
+                getEyePosition());
     }
 
     private void riteMotion(ServerLevel s, List<ServerPlayer> party, Vec3 foe) {
@@ -1052,6 +1320,10 @@ public final class WhiteDragon extends Monster {
             if (rite == 24) {
                 entityData.set(FLASH, 17);
                 playSound(DragonVoice.CHALLENGE, 1F, 1.07F - .055F * phase);
+                soundAt(s, getEyePosition(), SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), 1.15F, .52F);
+                emitCue(Presentation.ROAR_BLAST, getEyePosition());
+                s.sendParticles(ParticleTypes.GUST, getX(), getEyeY(), getZ(), 6, 2.0, 1.0, 2.0, .10);
+                s.sendParticles(ParticleTypes.END_ROD, getX(), getEyeY(), getZ(), 32, 1.8, 1.2, 1.8, .18);
                 if (phase > 1) {
                     for (ServerPlayer p : party) {
                         Vec3 away = p.position().subtract(position()).horizontal();
@@ -1080,8 +1352,179 @@ public final class WhiteDragon extends Monster {
         }
         if (age % 3 == 0)
             s.sendParticles(ParticleTypes.SNOWFLAKE, getX(), getEyeY(), getZ(), 14, 2.7, 1.7, 2.7, .13);
-        if (--rite == 0 && stance >= 100)
+        if (--rite == 0 && stance >= stanceThreshold())
             shatter(s);
+    }
+
+    private void spawnStormWisps(ServerLevel level, int count) {
+        int existing = level.getEntities(ModEntities.STORM_WISP, getBoundingBox().inflate(56),
+                w -> w.isAlive() && w.distanceToSqr(this) < 56 * 56)
+                .size();
+        for (int i = 0; i < count && existing + i < 2; i++) {
+            StormWispEntity wisp = ModEntities.STORM_WISP.create(level, EntitySpawnReason.TRIGGERED);
+            if (wisp == null)
+                continue;
+            double ang = i * Math.PI + random.nextDouble();
+            wisp.setPos(getX() + Math.cos(ang) * 5.0, getEyeY(), getZ() + Math.sin(ang) * 5.0);
+            wisp.bindOwner(this, ang);
+            level.addFreshEntity(wisp);
+        }
+    }
+
+    /** Ticks Mid-Air Lightning Reversal windows, Spine Ride executions, Updraft columns, and Storm Pylon tethers. */
+    private void tickArenaMechanics(ServerLevel s, List<ServerPlayer> party) {
+        // 1. Arena Updraft Columns (寒风上升气流柱)
+        for (var col : exchanges.tickUpdrafts()) {
+            if ((tickCount & 1) == 0) {
+                double a = tickCount * 0.45;
+                s.sendParticles(ParticleTypes.SNOWFLAKE, col.x + Math.cos(a) * 1.4, col.y + 0.8 + (tickCount % 8),
+                        col.z + Math.sin(a) * 1.4, 3, 0.35, 0.4, 0.35, 0.08);
+                if ((tickCount & 7) == 0)
+                    s.sendParticles(ParticleTypes.SMALL_GUST, col.x, col.y + 1.5, col.z, 1, 0.6, 0.6, 0.6, 0.03);
+            }
+            for (ServerPlayer p : party) {
+                if (col.contains(p.getX(), p.getY(), p.getZ())) {
+                    Vec3 mv = p.getDeltaMovement();
+                    p.setDeltaMovement(mv.x, Math.max(mv.y, 0.56), mv.z);
+                    p.resetFallDistance();
+                    p.syncVelocity = true;
+                }
+            }
+        }
+
+        // 2. Per-player Mid-Air Lightning Reversal & Spine Ride Execution
+        exchanges.removeAbsentPlayers(id -> {
+            for (ServerPlayer p : party)
+                if (id.equals(p.getUUID()))
+                    return false;
+            return true;
+        });
+        for (ServerPlayer p : party) {
+            var rev = exchanges.reversal(p.getUUID());
+            if (rev != null) {
+                s.sendParticles(ParticleTypes.ELECTRIC_SPARK, p.getX(), p.getEyeY() - 0.3, p.getZ(), 5, 0.35, 0.4,
+                        0.35, 0.08);
+                if (rev.canRelease(p.onGround(), p.getCurrentSwing())) {
+                    exchanges.consumeReversal(p.getUUID());
+                    parryCount++;
+                    Vec3 from = p.getEyePosition();
+                    Vec3 to = getEyePosition();
+                    LightningBeam.send(s, from, to);
+                    soundAt(s, from, SoundEvents.LIGHTNING_BOLT_THUNDER, 1.25F, 1.28F);
+                    soundAt(s, to, SoundEvents.WARDEN_SONIC_BOOM, 0.65F, 1.15F);
+                    super.hurtServer(s, damageSources().playerAttack(p), rev.releaseDamage());
+                    updateBarProgress();
+                    ModEffects.triggerFrostShatter(s, this, p, 9.0F);
+                    stance += CombatMechanics.REVERSAL_RELEASE_STANCE;
+                    entityData.set(FLASH, 26);
+                    emitCue(Presentation.REVERSAL_RELEASE, from);
+                    Advancements.grant(p, "lightning_reversal");
+                    p.sendOverlayMessage(Component.literal("§6⚡ 凌空雷返命中！"));
+                    if (stance >= stanceThreshold() && rite == 0 && broken == 0)
+                        shatter(s);
+                } else if (p.onGround() || --rev.remainingTicks <= 0) {
+                    exchanges.consumeReversal(p.getUUID());
+                    if (p.hurtServer(s, damageSources().lightningBolt(), CombatMechanics.REVERSAL_BACKFIRE_DAMAGE))
+                        anyPlayerDamaged = true;
+                    s.sendParticles(ParticleTypes.ELECTRIC_SPARK, p.getX(), p.getEyeY(), p.getZ(), 24, 0.4, 0.5, 0.4,
+                            0.18);
+                    p.sendOverlayMessage(Component.literal("§c雷返未发，天雷反噬！"));
+                }
+            }
+
+            if (!isAlive())
+                return;
+            var ride = exchanges.spineRide(p.getUUID());
+            if (ride != null) {
+                ride.ticks++;
+                if (p.isShiftKeyDown() || ride.ticks > CombatMechanics.SPINE_RIDE_MAX_TICKS) {
+                    exchanges.endSpineRide(p.getUUID());
+                    p.setDeltaMovement(p.getLookAngle().horizontal().scale(-0.35).add(0, 0.48, 0));
+                    p.resetFallDistance();
+                    p.syncVelocity = true;
+                    continue;
+                }
+                if (ride.ticks % 6 == 0 && ride.partSlot > 0)
+                    ride.partSlot--;
+                DragonPart mount = parts[ride.partSlot];
+                if (mount != null && !mount.isRemoved()) {
+                    Vec3 anchor = mount.center().add(0, 1.45, 0);
+                    p.teleportTo(anchor.x, anchor.y, anchor.z);
+                    p.resetFallDistance();
+                    if (ride.atSkull() && p.isSwinging()) {
+                        exchanges.endSpineRide(p.getUUID());
+                        Vec3 skull = mount.center();
+                        super.hurtServer(s, damageSources().playerAttack(p), CombatMechanics.EXECUTION_DAMAGE);
+                        updateBarProgress();
+                        stance += CombatMechanics.EXECUTION_STANCE;
+                        entityData.set(FLASH, 30);
+                        emitCue(Presentation.EXECUTION, skull);
+                        soundAt(s, skull, DragonVoice.SHATTER, 1.1F, 1.12F);
+                        soundAt(s, skull, SoundEvents.ANVIL_LAND, 1.0F, 0.92F);
+                        soundAt(s, skull, SoundEvents.WARDEN_SONIC_BOOM, 0.72F, 0.85F);
+                        s.sendParticles(ParticleTypes.CRIT, skull.x, skull.y, skull.z, 48, 0.9, 0.8, 0.9, 0.35);
+                        s.sendParticles(ParticleTypes.END_ROD, skull.x, skull.y, skull.z, 36, 0.8, 0.8, 0.8, 0.22);
+                        if (!bonusHornDropped) {
+                            bonusHornDropped = true;
+                            spawnAtLocation(s, new ItemStack(ModItems.THUNDER_HORN));
+                        }
+                        Advancements.grant(p, "horn_sever");
+                        p.setDeltaMovement(p.getLookAngle().horizontal().scale(-0.55).add(0, 0.72, 0));
+                        p.resetFallDistance();
+                        p.syncVelocity = true;
+                        if (!isAlive())
+                            return;
+                        if (stance >= stanceThreshold() && rite == 0 && broken == 0)
+                            shatter(s);
+                    }
+                }
+            }
+        }
+
+        // 3. Storm Pylon Locking Tethers (引雷镇龙碑 · 锁龙雷链)
+        if (tickCount % 3 == 0 && broken == 0 && rite == 0) {
+            var pylons = ModBlocks.nearbyPylons(s, position(), 40.0);
+            for (int i = 0; i < pylons.size(); i++) {
+                if (!pylons.get(i).isCharged())
+                    continue;
+                Vec3 a = Vec3.atCenterOf(pylons.get(i).getBlockPos()).add(0, 0.8, 0);
+                for (int j = i + 1; j < pylons.size(); j++) {
+                    if (!pylons.get(j).isCharged())
+                        continue;
+                    Vec3 b = Vec3.atCenterOf(pylons.get(j).getBlockPos()).add(0, 0.8, 0);
+                    if (!CombatMechanics.validTetherSpan(a.x - b.x, a.z - b.z)
+                            || a.distanceToSqr(b) > CombatMechanics.PYLON_TETHER_MAX_SPAN * CombatMechanics.PYLON_TETHER_MAX_SPAN)
+                        continue;
+                    if (tickCount % 6 == 0)
+                        LightningBeam.send(s, a, b);
+                    double midY = (a.y + b.y) * 0.5;
+                    if (Math.abs(getY() - (midY + 3.0)) < 8.5
+                            && CombatMechanics.tetherIntercepts(a.x, a.z, b.x, b.z, getX(), getZ(),
+                                    CombatMechanics.PYLON_SNARE_RADIUS)) {
+                        pylons.get(i).discharge(s);
+                        pylons.get(j).discharge(s);
+                        skyBolt(s, a);
+                        skyBolt(s, b);
+                        LightningBeam.send(s, a, getEyePosition());
+                        LightningBeam.send(s, b, getEyePosition());
+                        velocity = velocity.scale(0.12);
+                        emitCue(Presentation.PYLON_SNARE, getEyePosition());
+                        soundAt(s, position(), SoundEvents.LIGHTNING_BOLT_THUNDER, 1.5F, 0.72F);
+                        soundAt(s, position(), SoundEvents.ANVIL_LAND, 1.2F, 0.65F);
+                        for (ServerPlayer sp : party)
+                            Advancements.grant(sp, "pylon_snare");
+                        shatter(s);
+                        return;
+                    }
+                }
+            }
+        }
+    }
+
+    /** Charges any Storm Pylon near an active dragon lightning strike. */
+    private void chargeNearbyPylons(ServerLevel s, Vec3 strikePos, double radius) {
+        for (var py : ModBlocks.nearbyPylons(s, strikePos, radius))
+            py.charge(s, CombatMechanics.PYLON_CHARGE_DURATION);
     }
 
     private boolean onPillar(ServerLevel s, ServerPlayer target) {
@@ -1121,6 +1564,9 @@ public final class WhiteDragon extends Monster {
                 && Math.abs(getY() - foe.y - 5) < 2.8) {
             gustFired = true;
             playSound(DragonVoice.FANG, .78F, .88F);
+            emitCue(Presentation.FLYBY_GUST, position());
+            if (phase >= 2)
+                exchanges.spawnUpdraft(getX(), ground, getZ());
             s.sendParticles(ParticleTypes.GUST, getX(), getY() - .6, getZ(), 4, 1.8, .5, 1.8, .08);
             for (ServerPlayer p : party)
                 if (distanceToSqr(p) < 8 * 8 && hasLineOfSight(p)) {
@@ -1141,6 +1587,8 @@ public final class WhiteDragon extends Monster {
         impact = null;
         if (flybyCooldown > 0)
             flybyCooldown--;
+        if ((tickCount & 63) == 0)
+            exchanges.prune(tickCount);
         if (home == null)
             home = position();
         if (tickCount == 1) {
@@ -1168,6 +1616,7 @@ public final class WhiteDragon extends Monster {
                 cancelSequence();
                 wait = 20;
                 quarry = null;
+                exchanges.clear();
                 bar.setDarkenScreen(false);
                 shieldTicks = 0;
             }
@@ -1193,9 +1642,8 @@ public final class WhiteDragon extends Monster {
             cruise(targetPos, PursuitPath.PATROL_SPEED + .05, .052, 3.6, 9.5f, 2f);
             return;
         }
-        ServerPlayer target = nearby.stream()
-                .min(Comparator.comparingDouble(p -> distanceToSqr(p) - (p.getUUID().equals(quarry) ? 30 : 0)))
-                .orElseThrow();
+        ServerPlayer target = Collections.min(nearby,
+                Comparator.comparingDouble(p -> distanceToSqr(p) - (p.getUUID().equals(quarry) ? 30 : 0)));
         Vec3 foe = target.position();
         Vec3 toFoeH = foe.subtract(position()).horizontal();
         Vec3 velH = velocity.horizontal();
@@ -1219,13 +1667,40 @@ public final class WhiteDragon extends Monster {
         idle = 0;
         idlePhase = 0;
         quarry = target.getUUID();
+        battleTicks++;
+        applyEncounterScaling(nearby.size());
+        if (battleTicks == 1) {
+            for (ServerPlayer sp : nearby)
+                Advancements.grant(sp, "awaken");
+        }
+        tickArenaMechanics(s, nearby);
+        if (!isAlive())
+            return;
         shieldTicks = target.isBlocking() ? Math.min(80, shieldTicks + 1) : 0;
         int next = Battle.phase(getHealth() / getMaxHealth());
-        if (rite == 0 && rest == 0 && broken == 0 && (!introduced || next > phase))
+        if (rite == 0 && rest == 0 && broken == 0 && (!introduced || next > phase)) {
             beginRite(next);
+            if (isAscended() && next >= 2)
+                spawnStormWisps(s, 2);
+        }
         if (rite > 0) {
             riteMotion(s, nearby, foe);
             return;
+        }
+        if (isAscended() && phase == 3 && cast == null && broken == 0 && --wispCooldown <= 0) {
+            wispCooldown = 260;
+            spawnStormWisps(s, 1);
+        }
+        // Ambient Phase 3 storm theatrics: distant visual sky-lightning on the arena perimeter (zero damage).
+        if (phase == 3 && cast == null && broken == 0 && ++ambientStormTick >= 92) {
+            ambientStormTick = 0;
+            double a = random.nextDouble() * Math.PI * 2.;
+            double dist = 20. + random.nextDouble() * 8.;
+            double bx = foe.x + Math.sin(a) * dist, bz = foe.z + Math.cos(a) * dist;
+            double by = terrainTop(s, bx, bz, foe.y);
+            Vec3 boltPos = new Vec3(bx, by, bz);
+            skyBolt(s, boltPos);
+            soundAt(s, boltPos, SoundEvents.LIGHTNING_BOLT_THUNDER, .42F, .56F + .08F * random.nextFloat());
         }
         Battle.State state = snapshot(target, nearby);
         Tactics.request(s.getServer(), getUUID(), state);
@@ -1266,7 +1741,9 @@ public final class WhiteDragon extends Monster {
                     syncSigils();
                 }
                 strike(s, nearby);
-                if (stance >= 100) {
+                if (!isAlive())
+                    return;
+                if (stance >= stanceThreshold()) {
                     shatter(s);
                     return;
                 }
@@ -1332,6 +1809,7 @@ public final class WhiteDragon extends Monster {
         windTotal = wind;
         active = 0;
         landed = false;
+        pearlDisrupted = false;
         incoming = 0;
         if (isSwoopMove(cast)) {
             Vec3 glideDir = velocity.horizontalDistanceSqr() > .0025 ? velH.normalize()
@@ -1505,18 +1983,25 @@ public final class WhiteDragon extends Monster {
         }
         case TAIL -> playSound(SoundEvents.PLAYER_ATTACK_SWEEP, 1.62F, .56F);
         case FROST -> playSound(SoundEvents.BREEZE_SHOOT, 1.55F, .55F);
-        case WAVE -> soundAt(s, launch, SoundEvents.DRAGON_FIREBALL_EXPLODE, 1.35F, age == 0 ? .88F : .66F);
+        case WAVE -> {
+            soundAt(s, launch, SoundEvents.DRAGON_FIREBALL_EXPLODE, 1.35F, age == 0 ? .88F : .66F);
+            soundAt(s, launch, SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), .95F, .56F);
+            emitCue(Presentation.SLAM_WAVE, launch);
+        }
         case RING -> playSound(SoundEvents.BREEZE_SLIDE, 1.42F, age == 0 ? .67F : 1.04F);
         case STAR -> playSound(SoundEvents.CONDUIT_ATTACK_TARGET, 1.6F, age == 0 ? .76F : 1.11F);
         case HAIL -> soundAt(s, marks.getFirst(), ICE_CRACK, 1.2F, age == 0 ? .71F : .95F);
         case THUNDER -> soundAt(s, marks.getFirst(), age == 30 ? SoundEvents.LIGHTNING_BOLT_THUNDER
                 : SoundEvents.LIGHTNING_BOLT_IMPACT, 1.22F, age == 15 ? 1.14F : .84F);
         case PETAL, ECLIPSE -> {
-            if (age == Battle.SLAM)
+            if (age == Battle.SLAM) {
                 soundAt(s, launch, DragonVoice.SLAM, 1F, 1F);
-            else if (age == Battle.AFTERSHOCK)
+                soundAt(s, launch, SoundEvents.WARDEN_SONIC_BOOM, .62F, .58F);
+                emitCue(Presentation.SLAM_ECLIPSE, launch);
+            } else if (age == Battle.AFTERSHOCK) {
                 soundAt(s, launch, SoundEvents.LIGHTNING_BOLT_THUNDER, 1.46F, .79F);
-            else
+                emitCue(Presentation.AFTERSHOCK, launch);
+            } else
                 soundAt(s, marks.getFirst(), SoundEvents.LIGHTNING_BOLT_IMPACT, 1.24F, age == 0 ? 1.08F : .72F);
         }
         }
@@ -1655,12 +2140,15 @@ public final class WhiteDragon extends Monster {
         }
         case THUNDER -> {
             for (Vec3 v : marks) {
+                chargeNearbyPylons(s, v, 6.5);
                 s.sendParticles(ParticleTypes.ELECTRIC_SPARK, v.x, v.y + .8, v.z, 8, .54, .9, .54, .13);
                 s.sendParticles(BLUE_ICE_SHARD, v.x, v.y + .3, v.z, 18, .9, .4, .9, .15);
                 s.sendParticles(ParticleTypes.GUST, v.x, v.y + .7, v.z, 1, .2, .1, .2, .02);
             }
         }
         case TAIL -> {
+            if (phase >= 2 && age == 0)
+                exchanges.spawnUpdraft(start.x + axis.x * 7.0, ground, start.z + axis.z * 7.0);
             for (int j = -16; j <= 16; j += 2) {
                 Vec3 ray = axis.yRot((float) (Battle.SWEEP * j / 16));
                 Vec3 m = start.add(ray.scale(9.5));
@@ -1704,6 +2192,7 @@ public final class WhiteDragon extends Monster {
             }
         }
         case STAR -> {
+            chargeNearbyPylons(s, start, 17.5);
             for (int i = 0; i < 6; i++) {
                 double a = Battle.ray(i, age >= 24);
                 Vec3 ray = axis.yRot((float) a);
@@ -1718,16 +2207,21 @@ public final class WhiteDragon extends Monster {
             Vec3 center = marks.isEmpty() ? start : marks.getFirst();
             if (age == 0) {
                 skyBolt(s, center);
+                chargeNearbyPylons(s, center, 7.0);
                 s.sendParticles(BLUE_ICE_SHARD, center.x, center.y + 0.4, center.z, 28, 1.5, .5, 1.5, .16);
                 s.sendParticles(ParticleTypes.GUST, center.x, center.y + 0.8, center.z, 2, .5, .2, .5, .04);
             } else if (age == 24) {
                 for (int i = 0; i < 4; i++) {
                     double a = i * Math.PI / 2;
-                    skyBolt(s, center.add(7.5 * Math.cos(a), 0, 7.5 * Math.sin(a)));
+                    Vec3 bp = center.add(7.5 * Math.cos(a), 0, 7.5 * Math.sin(a));
+                    skyBolt(s, bp);
+                    chargeNearbyPylons(s, bp, 6.0);
                 }
                 circle(s, center.add(0, 0.4, 0), 7.5, 24, BLUE_ICE_SHARD);
             } else if (cast == Move.ECLIPSE && age == Battle.SLAM) {
                 skyBolt(s, start);
+                chargeNearbyPylons(s, start, 12.0);
+                exchanges.spawnUpdraft(start.x + 5.5, ground, start.z);
                 s.sendParticles(ParticleTypes.SONIC_BOOM, start.x, start.y + 1.2, start.z, 1, 0, 0, 0, 0);
                 s.sendParticles(ICE_PILLAR, start.x, start.y + 0.2, start.z, 40, 2.2, .2, 2.2, .22);
                 s.sendParticles(BLUE_ICE_SHARD, start.x, start.y + 0.5, start.z, 48, 2.2, .6, 2.2, .20);
@@ -1749,6 +2243,8 @@ public final class WhiteDragon extends Monster {
         }
         }
         for (ServerPlayer p : party) {
+            if (!isAlive())
+                return;
             if (touched.contains(p.getUUID()) || !hasLineOfSight(p))
                 continue;
             Vec3 gap = p.position().subtract(launch).horizontal();
@@ -1782,27 +2278,73 @@ public final class WhiteDragon extends Monster {
             case HAIL -> marks.stream().anyMatch(
                     m -> Math.abs(p.getY() - m.y) < 4 && m.subtract(p.position()).horizontalDistance() <= 2.85);
             };
-            if (!hit)
+            if (!hit) {
+                // Perfect Jump-Evade (凌波闪避): cleanly leaping over ground tail-sweep or shockwaves
+                double dy = p.getY() - ground;
+                boolean horizWave = switch (cast) {
+                case TAIL -> Battle.tail(r, z, 0.);
+                case WAVE -> Math.abs(r - Battle.wave(Battle.waveTick(age))) < 1.10;
+                case ECLIPSE -> (age == Battle.AFTERSHOCK && Battle.faultHit(gap.x, gap.z, 0.))
+                        || (wave && Math.abs(r - Battle.wave(age - Battle.SLAM)) < 1.15);
+                default -> false;
+                };
+                if (CombatMechanics.isPerfectWaveJump(horizWave, p.onGround(), dy)
+                        && exchanges.tryJumpEvade(p.getUUID(), tickCount)) {
+                    p.addEffect(new MobEffectInstance(MobEffects.SPEED, 32, 0, false, false, true));
+                    soundAt(s, p.position(), SoundEvents.BREEZE_SLIDE, .78F, 1.55F);
+                    s.sendParticles(ParticleTypes.SMALL_GUST, p.getX(), p.getY() + .15, p.getZ(), 2, .25, .08, .25, .02);
+                    s.sendParticles(ParticleTypes.END_ROD, p.getX(), p.getY() + .25, p.getZ(), 10, .35, .15, .35, .07);
+                    emitCue(Presentation.EVADE, p.position());
+                }
                 continue;
+            }
             touched.add(p.getUUID());
+            // Mid-Air Lightning Reversal (凌空雷返 - Sekiro style): catch incoming lightning while airborne!
+            boolean holdingMirror = p.getMainHandItem().is(ModItems.MIRROR_AEGIS)
+                    || p.getOffhandItem().is(ModItems.MIRROR_AEGIS);
+            boolean catching = p.isSwinging() || p.getUseItem().is(ModItems.MIRROR_AEGIS);
+            if (CombatMechanics.canCatchLightningReversal(cast, p.onGround(), catching)
+                    && exchanges.startReversal(p.getUUID(), holdingMirror, p.getCurrentSwing())) {
+                p.addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING, holdingMirror ? 38 : 26, 0, false, false,
+                        true));
+                ModEffects.applyStormResonance(p, 80, 0);
+                p.setDeltaMovement(p.getDeltaMovement().x, Math.max(p.getDeltaMovement().y, 0.20),
+                        p.getDeltaMovement().z);
+                p.syncVelocity = true;
+                soundAt(s, p.position(), SoundEvents.LIGHTNING_BOLT_IMPACT, 1.1F, 1.52F);
+                soundAt(s, p.position(), SoundEvents.AMETHYST_BLOCK_RESONATE, 1.25F, 1.68F);
+                s.sendParticles(ParticleTypes.ELECTRIC_SPARK, p.getX(), p.getEyeY(), p.getZ(), 32, 0.45, 0.55, 0.45,
+                        0.18);
+                emitCue(Presentation.REVERSAL_CATCH, p.getEyePosition());
+                p.sendOverlayMessage(Component.literal("§e⚡ 凌空接雷！落地前左键挥击反劈！"));
+                continue;
+            }
             if (deflect(s, p)) {
                 lastContact.put(p.getUUID(), tickCount);
                 if (bite && age < 14)
-                    stance = 100;
+                    stance = stanceThreshold();
                 continue;
             }
-            if (p.hurtServer(s, damageSources().mobAttack(this), cast.damage + (phase - 1) * 1.5F)) {
+            float baseDmg = BossConfig.get().scaledDamage(cast.damage + (phase - 1) * 1.5F, isAscended());
+            float damage = baseDmg * (pearlDisrupted ? CombatMechanics.PEARL_DISRUPTED_DAMAGE_SCALE : 1.0F);
+            if (p.hurtServer(s, damageSources().mobAttack(this), damage)) {
+                anyPlayerDamaged = true;
                 if (heavyFrame && contact() == 0)
                     entityData.set(CONTACT, 3);
                 landed = true;
-                if (cast == Move.HAIL || cast == Move.FROST)
-                    p.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 44, 0));
-                else {
-                    if (cast == Move.DASH || cast == Move.RING || cast == Move.LANCE || cast == Move.THUNDER
-                            || cast == Move.STAR || cast == Move.PETAL || cast == Move.ECLIPSE) {
+                if (CombatMechanics.isFrostAspect(cast)) {
+                    ModEffects.applyFrostMark(p, 110, 1);
+                    p.setTicksFrozen(Math.min(115, p.getTicksFrozen() + 55));
+                } else {
+                    if (CombatMechanics.isLightningAspect(cast) || cast == Move.DASH) {
+                        ModEffects.triggerFrostShatter(s, p, this, 4.0F);
+                        if (p.getTicksFrozen() > 20) {
+                            p.setTicksFrozen(0);
+                            s.sendParticles(ParticleTypes.SNOWFLAKE, p.getX(), p.getEyeY(), p.getZ(), 14, .45, .45,
+                                    .45, .10);
+                        }
                         s.sendParticles(ParticleTypes.ELECTRIC_SPARK, p.getX(), p.getEyeY(), p.getZ(), 16, .4, .5, .4,
                                 .08);
-                        p.addEffect(new MobEffectInstance(MobEffects.SLOWNESS, 30, 0));
                     }
                     lastContact.put(p.getUUID(), tickCount);
                     // Vanilla already applies knockback. Keep the target in reach of the next exchange.

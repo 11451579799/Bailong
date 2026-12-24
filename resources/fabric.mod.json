@@ -15,6 +15,9 @@
       "dev.jixue.JixueClient"
     ]
   },
+  "mixins": [
+    "jixue.mixins.json"
+  ],
   "depends": {
     "fabricloader": ">=0.20.0",
     "minecraft": "~26.4",

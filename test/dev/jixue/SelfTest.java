@@ -161,13 +161,193 @@ public final class SelfTest {
         check(!s.suitable(Battle.Move.DASH) && s.local(1) != null);
         chains();
         countersAndFaults();
+        presentationEffects();
         TerrainTest.run();
         System.out.println("PASS " + passed
-                + " checks: loopback PKCE, registration, OIDC, scope, SSE, tactics, chains, arena geometry.");
+                + " checks: loopback PKCE, registration, OIDC, scope, SSE, tactics, chains, arena geometry, presentation.");
     }
 
     private static Battle.State duel(int phase, int range, Move last) {
         return new Battle.State(phase, 100, 100, range, 1, false, 0, 0, last, false);
+    }
+
+    private static void presentationEffects() {
+        check(Presentation.hudWidth(427, 0) == 427 && Presentation.hudWidth(740, 160) == 740);
+        check(Presentation.hudWidth(427, 160) == 267 && Presentation.hudWidth(320, 160) == 160);
+        check(Presentation.hudWidth(560, 160) / 2 + 156 <= 560 - 160);
+        int packed = Presentation.packCue(42, Presentation.SHATTER);
+        check(Presentation.cueSeq(packed) == 42 && Presentation.cueKind(packed) == Presentation.SHATTER);
+        check(Presentation.cuePriority(Presentation.DEATH) > Presentation.cuePriority(Presentation.EXECUTION));
+        check(Presentation.cuePriority(Presentation.PYLON_SNARE) > Presentation.cuePriority(Presentation.SHATTER));
+        check(Presentation.cuePriority(Presentation.SHATTER) > Presentation.cuePriority(Presentation.CRIT_HEAD));
+        check(Presentation.distanceFalloff(0, 48) == 1.0 && Presentation.distanceFalloff(48, 48) == 0.0);
+        check(Presentation.distanceFalloff(24, 48) > 0.4 && Presentation.distanceFalloff(24, 48) < 0.6);
+
+        var shake = new Presentation.ShakeModel();
+        check(!shake.active() && shake.sample(1, 1) == Presentation.ShakeModel.Sample.ZERO);
+        shake.triggerCue(Presentation.SLAM_ECLIPSE, 6.0);
+        check(shake.active());
+        shake.advance(0.05);
+        var active = shake.sample(1.0, 1.0);
+        check(Math.abs(active.yawDeg()) + Math.abs(active.pitchDeg()) + Math.abs(active.rollDeg()) > 0.25f);
+        check(active.fovDeltaDeg() > 0.3f);
+        var muted = shake.sample(0.0, 0.0);
+        check(muted.yawDeg() == 0f && muted.pitchDeg() == 0f && muted.rollDeg() == 0f && muted.fovDeltaDeg() == 0f);
+        for (int i = 0; i < 40; i++)
+            shake.advance(0.1);
+        var settled = shake.sample(1.0, 1.0);
+        check(!shake.active() && settled == Presentation.ShakeModel.Sample.ZERO);
+        check(settled.yawDeg() == 0f && settled.pitchDeg() == 0f && settled.rollDeg() == 0f
+                && settled.fovDeltaDeg() == 0f);
+
+        shake.triggerCue(Presentation.PARRY, 4.0);
+        shake.advance(0.04);
+        check(shake.sample(1.0, 1.0).fovDeltaDeg() < -0.2f);
+
+        var hud = new Presentation.HudModel();
+        hud.syncHealth(360, 360, 0.05);
+        hud.syncHealth(300, 360, 0.05);
+        check(hud.hpRatio < 0.85 && hud.trailRatio > 0.99 && Math.round(hud.comboDamage) == 60);
+        // Trail holds briefly before smoothly catching up to live HP
+        hud.syncHealth(300, 360, 0.20);
+        check(hud.trailRatio > 0.99);
+        for (int i = 0; i < 40; i++)
+            hud.syncHealth(300, 360, 0.05);
+        check(Math.abs(hud.trailRatio - hud.hpRatio) < 1e-4 && hud.comboDamage == 0.0);
+
+        hud.syncStance(80, 0, 0.4);
+        check(hud.smoothStance > 0.7 && hud.smoothStance <= 0.81);
+        hud.triggerCue(Presentation.DEATH, true);
+        hud.advanceEffects(0.5, 3, false, false);
+        check(hud.bannerVictory && hud.bannerAlpha() > 0.8 && hud.bannerLineExpand() > 0.95);
+        check(hud.currentFlashAlpha() > 0.0 && hud.currentFlashAlpha() < 0.36);
+        for (int i = 0; i < 50; i++)
+            hud.advanceEffects(0.1, 3, false, false);
+        check(hud.bannerAlpha() == 0.0 && hud.currentFlashAlpha() == 0.0);
+        check(!hud.hasEffects());
+        hud.triggerCue(Presentation.PYLON_SNARE, true);
+        check(hud.hasEffects() && hud.bannerTitle.contains("雷"));
+        hud.reset();
+        hud.syncHealth(120, 360, 0.05);
+        check(!hud.hasEffects() && hud.comboDamage == 0 && hud.trailRatio == hud.hpRatio);
+        hud.syncHealth(80, 240, 0.05);
+        check(hud.comboDamage == 0 && hud.hitConfirmAlpha() == 0);
+
+        // Off-screen threat arrow: hidden in front, visible to the right/behind
+        var front = Presentation.offscreenThreat(0, 0, 1, 1, 0, 0, 0, 1, 0, 0.2, 0.1, 10, true);
+        check(!front.visible());
+        var right = Presentation.offscreenThreat(0, 0, 1, 1, 0, 0, 0, 1, 0, 10, 0, 0, true);
+        check(right.visible() && right.sx() > 0.95 && right.urgent());
+        var behind = Presentation.offscreenThreat(0, 0, 1, 1, 0, 0, 0, 1, 0, 0, 0, -10, false);
+        check(behind.visible() && !behind.urgent());
+
+        // Crosshair hit-confirm flash lifecycle
+        hud.triggerCue(Presentation.ORB_BREAK, true);
+        check(hud.hitConfirmAlpha() > 0.9 && hud.hitConfirmMajor);
+        hud.advanceEffects(0.4, 2, false, true);
+        check(hud.hitConfirmAlpha() == 0.0);
+
+        // Creative combat mechanics: chained parry, pearl disruption, aerial plunge, jump-evade
+        var tracker = new CombatMechanics.ExchangeTracker();
+        UUID player = UUID.randomUUID();
+        var p1 = tracker.recordParry(player, 100);
+        check(!p1.chained() && p1.chainCount() == 1 && p1.riposteDamage() == CombatMechanics.PARRY_RIPOSTE_BASE_DAMAGE
+                && p1.bonusStance() == 0);
+        var p2 = tracker.recordParry(player, 160);
+        check(p2.chained() && p2.chainCount() == 2 && p2.riposteDamage() == CombatMechanics.PARRY_RIPOSTE_CHAIN_DAMAGE
+                && p2.bonusStance() == CombatMechanics.PARRY_CHAIN_BONUS_STANCE
+                && 42 + 42 + p2.bonusStance() == 100);
+        var pExpired = tracker.recordParry(player, 160 + CombatMechanics.PARRY_CHAIN_WINDOW_TICKS + 1);
+        check(!pExpired.chained() && pExpired.chainCount() == 1);
+
+        check(CombatMechanics.isPearlChanneling(Move.THUNDER, 10, 0, -10));
+        check(CombatMechanics.isPearlChanneling(Move.ECLIPSE, 0, 40, 20));
+        check(!CombatMechanics.isPearlChanneling(Move.ECLIPSE, 0, 10, 48));
+        check(!CombatMechanics.isPearlChanneling(Move.DASH, 10, 0, -10));
+        check(CombatMechanics.triggersPearlDisruption(Move.STAR, 8, 0, -8, false, true, 6.0F));
+        check(!CombatMechanics.triggersPearlDisruption(Move.STAR, 8, 0, -8, true, true, 12.0F));
+        check(!CombatMechanics.triggersPearlDisruption(Move.STAR, 8, 0, -8, false, false, 12.0F));
+        check(!CombatMechanics.triggersPearlDisruption(Move.STAR, 8, 0, -8, false, true, 5.9F));
+
+        check(CombatMechanics.isAerialPlungeCrit(true, false, -0.25, 1.2F));
+        check(!CombatMechanics.isAerialPlungeCrit(true, true, 0.0, 0.0F));
+        check(!CombatMechanics.isAerialPlungeCrit(false, false, -0.25, 1.2F));
+
+        check(CombatMechanics.isPerfectWaveJump(true, false, 1.1));
+        check(!CombatMechanics.isPerfectWaveJump(true, true, 1.1));
+        check(!CombatMechanics.isPerfectWaveJump(true, false, 0.2));
+        check(tracker.tryJumpEvade(player, 200) && !tracker.tryJumpEvade(player, 220)
+                && tracker.tryJumpEvade(player, 200 + CombatMechanics.EVADE_COOLDOWN_TICKS));
+
+        check(CombatMechanics.isFrostAspect(Move.FROST) && CombatMechanics.isLightningAspect(Move.THUNDER));
+
+        // Arena fog tint sanity
+        float[] fogP3 = BossAtmosphere.computeFogTint(0.5f, 0.5f, 0.5f, 1.0, 3.0, 0.0);
+        float[] fogFlash = BossAtmosphere.computeFogTint(0.5f, 0.5f, 0.5f, 1.0, 3.0, 0.5);
+        check(fogP3[2] > fogP3[1] && fogFlash[2] > fogP3[2] && fogFlash[1] > fogP3[1]);
+
+        // M1-M3: Config parsing, multiplayer & ascended scaling
+        BossConfig cfg = BossConfig.parse("healthScale=1.5\ndamageScale=99\nterrainDestruction=false\nshakeIntensity=-2");
+        check(Math.abs(cfg.healthScale - 1.5) < 1e-6 && Math.abs(cfg.damageScale - 4.0) < 1e-6
+                && !cfg.terrainDestruction && cfg.shakeIntensity == 0.0);
+        BossConfig def = new BossConfig();
+        check(BossConfig.parse(cfg.serialize()).healthScale == cfg.healthScale);
+        check(def.scaledMaxHealth(360F, 1, false) == 360F);
+        check(def.scaledMaxHealth(360F, 3, false) > 360F && def.scaledMaxHealth(360F, 1, true) > 500F);
+        check(def.scaledStanceThreshold(1, false) == 100 && def.scaledStanceThreshold(3, true) > 150);
+
+        // M1: Mid-Air Lightning Reversal, Storm Pylon Tether, Spine Ride, Updraft & Frost-Thunder Shatter
+        check(CombatMechanics.canCatchLightningReversal(Move.THUNDER, false, true));
+        check(!CombatMechanics.canCatchLightningReversal(Move.THUNDER, true, true));
+        check(!CombatMechanics.canCatchLightningReversal(Move.TAIL, false, true));
+        check(!CombatMechanics.canCatchLightningReversal(Move.STAR, false, false));
+        var first = new net.minecraft.world.entity.LivingEntity.SwingDescription(null, null, 6);
+        var second = new net.minecraft.world.entity.LivingEntity.SwingDescription(null, null, 6);
+        check(tracker.startReversal(player, true, first) && !tracker.startReversal(player, false, first));
+        var revState = tracker.consumeReversal(player);
+        check(!revState.canRelease(false, first) && !revState.canRelease(false, null));
+        check(revState.canRelease(false, second) && !revState.canRelease(true, second));
+        check(revState != null && revState.releaseDamage() == CombatMechanics.REVERSAL_MIRROR_DAMAGE
+                && revState.remainingTicks == CombatMechanics.REVERSAL_MIRROR_WINDOW_TICKS);
+
+        check(CombatMechanics.tetherIntercepts(0, 0, 20, 0, 10, 2.5, 3.2));
+        check(!CombatMechanics.tetherIntercepts(0, 0, 20, 0, 10, 5.0, 3.2));
+        check(!CombatMechanics.tetherIntercepts(0, 0, 2, 0, 1, 0, 3.2)); // span too short
+        check(!CombatMechanics.tetherIntercepts(0, 0, 50, 0, 25, 0, 3.2)); // span too long
+        var beam = new LightningBeam(new net.minecraft.world.phys.Vec3(-123456.5, 112.8, 0.5),
+                new net.minecraft.world.phys.Vec3(-123434.5, 112.8, 0.5));
+        var buffer = io.netty.buffer.Unpooled.buffer();
+        try {
+            LightningBeam.CODEC.encode(buffer, beam);
+            check(LightningBeam.CODEC.decode(buffer).equals(beam) && !buffer.isReadable());
+        } finally {
+            buffer.release();
+        }
+
+        check(!tracker.startSpineRide(player, -1) && !tracker.startSpineRide(player, 10));
+        check(tracker.startSpineRide(player, 4) && !tracker.spineRide(player).atSkull());
+        tracker.spineRide(player).partSlot = 1;
+        check(tracker.spineRide(player).atSkull() && tracker.endSpineRide(player) != null);
+        check(tracker.startSpineRide(player, 9) && tracker.startReversal(player, false, null));
+        check(tracker.reversal(player).canRelease(false, first));
+        tracker.removeAbsentPlayers(player::equals);
+        check(tracker.spineRide(player) == null && tracker.reversal(player) == null);
+
+        tracker.spawnUpdraft(10, 64, 10);
+        var cols = tracker.tickUpdrafts();
+        check(cols.size() == 1 && cols.getFirst().contains(11.5, 68.0, 10.5)
+                && !cols.getFirst().contains(20.0, 68.0, 10.5));
+
+        check(CombatMechanics.frostShatterDamage(6.0F, 1) == 6.0F
+                && CombatMechanics.frostShatterDamage(6.0F, 3) == 11.0F);
+
+        // M2: Deterministic Cloudsea Sanctum region chunk placement
+        long c1 = CloudseaSanctum.sanctumChunk(123456789L, 0, 0);
+        long c2 = CloudseaSanctum.sanctumChunk(123456789L, 0, 0);
+        check(c1 == c2 && CloudseaSanctum.chunkX(c1) >= 6
+                && CloudseaSanctum.chunkX(c1) < CloudseaSanctum.REGION_CHUNKS - 6);
+        int cueHi = Presentation.packCue(99, Presentation.EXECUTION);
+        check(Presentation.cueSeq(cueHi) == 99 && Presentation.cueKind(cueHi) == Presentation.EXECUTION);
     }
 
     private static void countersAndFaults() {

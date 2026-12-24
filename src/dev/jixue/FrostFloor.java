@@ -25,6 +25,8 @@ final class FrostFloor {
         if (left >= right || power <= .002)
             return;
         int rgb = color | (int) (255 * FrostArt.sat(power * alpha)) << 24;
+        if ((rgb >>> 24) == 0)
+            return;
         float a = (float) (x + left * .25), b = (float) (x + right * .25);
         float h = (float) y, c = (float) (z + row * .25), d = c + .25f;
         out.addVertex(pose, a, h, c).setColor(rgb);

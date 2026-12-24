@@ -43,7 +43,8 @@ with ZipFile(jar) as z:
             if style=='jade':assert mesh['parent']==f'jixue:item/motion/dragon/p{i}'
             else:assert mesh['elements']
 files = [jar, Path("README.md"), Path("build.py"), Path("BossEnv.py"), Path("release.py"),
-         Path("art/src/dragon_colors.py"), Path("art/src/flight_storage.py"), Path("art/src/dragon_voice.py")]
+         Path("art/src/content_pack.py"), Path("art/src/dragon_colors.py"),
+         Path("art/src/flight_storage.py"), Path("art/src/dragon_voice.py")]
 for pattern in ("src/**/*.java", "resources/**/*", "test/**/*.java", "art/src/materials/*.py"):
     files.extend(f for f in sorted(Path(".").glob(pattern)) if f.is_file())
 for name in ("dragon.json", "uv.json", "flight.bin"):

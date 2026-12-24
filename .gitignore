@@ -29,6 +29,7 @@ Thumbs.db
 !/art/src/
 !/art/work/
 /art/src/*
+!/art/src/content_pack.py
 !/art/src/dragon_colors.py
 !/art/src/flight_storage.py
 !/art/src/dragon_voice.py

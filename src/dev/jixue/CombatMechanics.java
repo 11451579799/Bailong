@@ -1,0 +1,287 @@
+package dev.jixue;
+
+import dev.jixue.Battle.Move;
+import net.minecraft.world.entity.LivingEntity.SwingDescription;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.Iterator;
+import java.util.List;
+import java.util.Map;
+import java.util.UUID;
+import java.util.function.Predicate;
+
+/**
+ * Pure, deterministic creative combat rules for the White Dragon encounter and signature relics.
+ * Zero Minecraft bootstrap dependencies so every mechanic is thoroughly unit-tested in {@code SelfTest}.
+ */
+final class CombatMechanics {
+    // 1. Consecutive Perfect Shield Deflect (照返反噬)
+    static final int PARRY_CHAIN_WINDOW_TICKS = 160;
+    static final float PARRY_RIPOSTE_BASE_DAMAGE = 6.0F;
+    static final float PARRY_RIPOSTE_CHAIN_DAMAGE = 10.0F;
+    static final int PARRY_CHAIN_BONUS_STANCE = 16;
+
+    // 2. Pearl Disruption (破珠断法)
+    static final float PEARL_DISRUPT_MIN_DAMAGE = 6.0F;
+    static final int PEARL_DISRUPT_STANCE = 28;
+    static final float PEARL_DISRUPTED_DAMAGE_SCALE = 0.75F;
+
+    // 3. Aerial Plunge Crit & Perfect Jump-Evade (踏冰斩首 / 凌波闪避)
+    static final float PLUNGE_DAMAGE_MULTIPLIER = 1.25F;
+    static final int PLUNGE_BONUS_STANCE = 12;
+    static final double EVADE_MIN_DY = 0.65;
+    static final double EVADE_MAX_DY = 2.60;
+    static final int EVADE_COOLDOWN_TICKS = 80;
+
+    // 4. Mid-Air Lightning Reversal (凌空雷返 - Sekiro style)
+    static final int REVERSAL_WINDOW_TICKS = 24;
+    static final int REVERSAL_MIRROR_WINDOW_TICKS = 36;
+    static final float REVERSAL_RELEASE_DAMAGE = 18.0F;
+    static final float REVERSAL_MIRROR_DAMAGE = 28.0F;
+    static final int REVERSAL_RELEASE_STANCE = 55;
+    static final float REVERSAL_BACKFIRE_DAMAGE = 6.0F;
+
+    // 5. Storm Pylon Tether Snare (引雷镇龙碑 · 锁龙雷链)
+    static final double PYLON_TETHER_MAX_SPAN = 36.0;
+    static final double PYLON_TETHER_MIN_SPAN = 4.0;
+    static final double PYLON_SNARE_RADIUS = 3.2;
+    static final int PYLON_CHARGE_DURATION = 320;
+
+    // 6. Spine Ride & Horn Sever Execution (乘风登龙 · 脊背处决)
+    static final int SPINE_RIDE_MAX_TICKS = 75;
+    static final float EXECUTION_DAMAGE = 28.0F;
+    static final int EXECUTION_STANCE = 60;
+
+    // 7. Arena Updraft Columns (寒风上升气流柱)
+    static final int UPDRAFT_LIFETIME_TICKS = 120;
+    static final double UPDRAFT_RADIUS = 2.9;
+    static final double UPDRAFT_HEIGHT = 10.5;
+
+    /** Result of a single Perfect Shield Deflect exchange. */
+    record ParryOutcome(int chainCount, float riposteDamage, int bonusStance, boolean chained) {
+    }
+
+    /** Active mid-air lightning reversal charge held by a player. */
+    static final class ReversalState {
+        int remainingTicks;
+        final boolean mirrorBoosted;
+        private final SwingDescription catchSwing;
+
+        ReversalState(boolean mirrorBoosted, SwingDescription catchSwing) {
+            remainingTicks = mirrorBoosted ? REVERSAL_MIRROR_WINDOW_TICKS : REVERSAL_WINDOW_TICKS;
+            this.mirrorBoosted = mirrorBoosted;
+            this.catchSwing = catchSwing;
+        }
+
+        boolean canRelease(boolean onGround, SwingDescription swing) {
+            // Vanilla creates a fresh description for each swing, even with the same hand and weapon.
+            return !onGround && remainingTicks > 0 && swing != null && swing != catchSwing;
+        }
+
+        float releaseDamage() {
+            return mirrorBoosted ? REVERSAL_MIRROR_DAMAGE : REVERSAL_RELEASE_DAMAGE;
+        }
+    }
+
+    /** Active spine-ride grapple state tracking a player running up the dragon's 16-part back. */
+    static final class SpineRideState {
+        int partSlot;
+        int ticks;
+
+        SpineRideState(int partSlot) {
+            this.partSlot = partSlot;
+        }
+
+        boolean atSkull() {
+            return partSlot <= 1;
+        }
+    }
+
+    /** Transient swirling frost updraft column enabling vertical aerial maneuvers. */
+    static final class UpdraftColumn {
+        final double x, y, z;
+        int remainingTicks;
+
+        UpdraftColumn(double x, double y, double z, int ticks) {
+            this.x = x;
+            this.y = y;
+            this.z = z;
+            this.remainingTicks = ticks;
+        }
+
+        boolean contains(double px, double py, double pz) {
+            double dx = px - x, dz = pz - z;
+            return dx * dx + dz * dz <= UPDRAFT_RADIUS * UPDRAFT_RADIUS && py >= y - 0.5 && py <= y + UPDRAFT_HEIGHT;
+        }
+    }
+
+    /** Tracks per-player parry chains, jump-evades, mid-air lightning reversals, spine rides, and updrafts. */
+    static final class ExchangeTracker {
+        private final Map<UUID, Integer> lastParryTick = new HashMap<>();
+        private final Map<UUID, Integer> parryStreak = new HashMap<>();
+        private final Map<UUID, Integer> lastEvadeTick = new HashMap<>();
+        private final Map<UUID, ReversalState> reversals = new HashMap<>();
+        private final Map<UUID, SpineRideState> spineRides = new HashMap<>();
+        private final List<UpdraftColumn> updrafts = new ArrayList<>();
+
+        void clear() {
+            lastParryTick.clear();
+            parryStreak.clear();
+            lastEvadeTick.clear();
+            reversals.clear();
+            spineRides.clear();
+            updrafts.clear();
+        }
+
+        void prune(int nowTick) {
+            lastParryTick.entrySet().removeIf(e -> nowTick - e.getValue() > PARRY_CHAIN_WINDOW_TICKS * 2);
+            parryStreak.keySet().retainAll(lastParryTick.keySet());
+            lastEvadeTick.entrySet().removeIf(e -> nowTick - e.getValue() > EVADE_COOLDOWN_TICKS * 2);
+        }
+
+        ParryOutcome recordParry(UUID playerId, int nowTick) {
+            int prev = lastParryTick.getOrDefault(playerId, Integer.MIN_VALUE / 2);
+            int streak = (nowTick - prev <= PARRY_CHAIN_WINDOW_TICKS)
+                    ? Math.min(4, parryStreak.getOrDefault(playerId, 0) + 1)
+                    : 1;
+            lastParryTick.put(playerId, nowTick);
+            parryStreak.put(playerId, streak);
+            boolean chained = streak >= 2;
+            float dmg = chained ? PARRY_RIPOSTE_CHAIN_DAMAGE : PARRY_RIPOSTE_BASE_DAMAGE;
+            int bonusStance = chained ? PARRY_CHAIN_BONUS_STANCE : 0;
+            return new ParryOutcome(streak, dmg, bonusStance, chained);
+        }
+
+        boolean tryJumpEvade(UUID playerId, int nowTick) {
+            int prev = lastEvadeTick.getOrDefault(playerId, Integer.MIN_VALUE / 2);
+            if (nowTick - prev < EVADE_COOLDOWN_TICKS)
+                return false;
+            lastEvadeTick.put(playerId, nowTick);
+            return true;
+        }
+
+        void removeAbsentPlayers(Predicate<UUID> absent) {
+            if (!reversals.isEmpty())
+                reversals.keySet().removeIf(absent);
+            if (!spineRides.isEmpty())
+                spineRides.keySet().removeIf(absent);
+        }
+
+        boolean startReversal(UUID playerId, boolean mirrorBoosted, SwingDescription swing) {
+            if (reversals.containsKey(playerId))
+                return false;
+            reversals.put(playerId, new ReversalState(mirrorBoosted, swing));
+            return true;
+        }
+
+        ReversalState reversal(UUID playerId) {
+            return reversals.get(playerId);
+        }
+
+        ReversalState consumeReversal(UUID playerId) {
+            return reversals.remove(playerId);
+        }
+
+        boolean startSpineRide(UUID playerId, int slot) {
+            if (spineRides.containsKey(playerId) || slot < 0 || slot > 9)
+                return false;
+            spineRides.put(playerId, new SpineRideState(slot));
+            return true;
+        }
+
+        SpineRideState spineRide(UUID playerId) {
+            return spineRides.get(playerId);
+        }
+
+        SpineRideState endSpineRide(UUID playerId) {
+            return spineRides.remove(playerId);
+        }
+
+        void spawnUpdraft(double x, double y, double z) {
+            if (updrafts.size() >= 4)
+                updrafts.removeFirst();
+            updrafts.add(new UpdraftColumn(x, y, z, UPDRAFT_LIFETIME_TICKS));
+        }
+
+        List<UpdraftColumn> tickUpdrafts() {
+            if (updrafts.isEmpty())
+                return List.of();
+            Iterator<UpdraftColumn> it = updrafts.iterator();
+            while (it.hasNext()) {
+                if (--it.next().remainingTicks <= 0)
+                    it.remove();
+            }
+            return updrafts;
+        }
+    }
+
+    /** True when the dragon is channeling storm energy through its Pearl (破珠断法 window). */
+    static boolean isPearlChanneling(Move move, int wind, int active, int age) {
+        if (move == null)
+            return false;
+        if (wind > 0)
+            return isStormCast(move);
+        return active > 0 && move == Move.ECLIPSE && age >= 0 && age < 31;
+    }
+
+    static boolean triggersPearlDisruption(Move move, int wind, int active, int age, boolean disruptedAlready,
+            boolean weakpointOrPearl, float dealtDamage) {
+        return !disruptedAlready && weakpointOrPearl && dealtDamage >= PEARL_DISRUPT_MIN_DAMAGE
+                && isPearlChanneling(move, wind, active, age);
+    }
+
+    static boolean isAerialPlungeCrit(boolean weakpoint, boolean onGround, double verticalVel, float fallDistance) {
+        return weakpoint && !onGround && verticalVel < -0.08 && fallDistance > 0.45F;
+    }
+
+    static boolean isPerfectWaveJump(boolean horizontalThreat, boolean onGround, double dyAboveGround) {
+        return horizontalThreat && !onGround && dyAboveGround >= EVADE_MIN_DY && dyAboveGround <= EVADE_MAX_DY;
+    }
+
+    /** True when an airborne player can catch an incoming lightning move for Mid-Air Lightning Reversal. */
+    static boolean canCatchLightningReversal(Move move, boolean onGround, boolean activelyCatching) {
+        return !onGround && activelyCatching && isStormCast(move);
+    }
+
+    static boolean isStormCast(Move move) {
+        return move == Move.THUNDER || move == Move.STAR || move == Move.PETAL || move == Move.ECLIPSE;
+    }
+
+    static boolean validTetherSpan(double dx, double dz) {
+        double lenSq = dx * dx + dz * dz;
+        return lenSq >= PYLON_TETHER_MIN_SPAN * PYLON_TETHER_MIN_SPAN
+                && lenSq <= PYLON_TETHER_MAX_SPAN * PYLON_TETHER_MAX_SPAN;
+    }
+
+    /**
+     * Checks whether a point (px, pz) intercepts the horizontal tether line between two charged
+     * Storm Pylons (ax, az) and (bx, bz) within {@code radius}.
+     */
+    static boolean tetherIntercepts(double ax, double az, double bx, double bz, double px, double pz, double radius) {
+        double dx = bx - ax, dz = bz - az;
+        if (!validTetherSpan(dx, dz))
+            return false;
+        double lenSq = dx * dx + dz * dz;
+        double t = Math.clamp(((px - ax) * dx + (pz - az) * dz) / lenSq, 0.0, 1.0);
+        double cx = ax + dx * t, cz = az + dz * t;
+        double ex = px - cx, ez = pz - cz;
+        return ex * ex + ez * ez <= radius * radius;
+    }
+
+    /** Elemental Frost-Thunder Shatter burst damage scaling with Frost Mark stacks (1..3). */
+    static float frostShatterDamage(float baseBonus, int stacks) {
+        int clamped = Math.clamp(stacks, 1, 3);
+        return Math.max(2.0F, baseBonus + 2.5F * (clamped - 1));
+    }
+
+    static boolean isFrostAspect(Move move) {
+        return move == Move.FROST || move == Move.HAIL || move == Move.TAIL;
+    }
+
+    static boolean isLightningAspect(Move move) {
+        return isStormCast(move) || move == Move.LANCE || move == Move.RING;
+    }
+
+    private CombatMechanics() {
+    }
+}

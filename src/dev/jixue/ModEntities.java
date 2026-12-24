@@ -28,10 +28,17 @@ public final class ModEntities {
     public static final EntityType<Mob> MAIDEN = entity("maiden",
             EntityType.Builder.<Mob>of(Regent::loadLegacy, MobCategory.MISC).sized(.74F, 2F).eyeHeight(1.73F)
                     .noSummon().fireImmune().noLootTable().clientTrackingRange(6).updateInterval(2));
+    public static final EntityType<SkyPearlEntity> SKY_PEARL = entity("sky_pearl",
+            EntityType.Builder.of(SkyPearlEntity::new, MobCategory.MISC).sized(0.85F, 0.85F)
+                    .fireImmune().noLootTable().clientTrackingRange(8).updateInterval(1));
+    public static final EntityType<StormWispEntity> STORM_WISP = entity("storm_wisp",
+            EntityType.Builder.of(StormWispEntity::new, MobCategory.MONSTER).sized(0.95F, 0.95F).eyeHeight(0.5F)
+                    .fireImmune().noLootTable().clientTrackingRange(8).updateInterval(1));
 
     static void registerAttributes() {
         FabricDefaultAttributeRegistry.register(DRAGON, WhiteDragon.attributes());
         FabricDefaultAttributeRegistry.register(MAIDEN, Mob.createMobAttributes()
                 .add(Attributes.MAX_HEALTH, 40).add(Attributes.KNOCKBACK_RESISTANCE, 1));
+        FabricDefaultAttributeRegistry.register(STORM_WISP, StormWispEntity.attributes());
     }
 }
