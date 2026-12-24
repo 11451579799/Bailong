@@ -1,5 +1,5 @@
 """Offline build helpers for a local 26.4 Fabric installation. No launcher profile secrets."""
-import os,sys,zipfile,shutil,subprocess,json,pathlib
+import os,sys,zipfile,shutil,subprocess,json,pathlib,zlib
 from pathlib import Path
 root=Path(__file__).resolve().parent
 out=root/'build'
@@ -32,7 +32,8 @@ def deps():
         for f in json.loads(z.read('fabric.mod.json'))['jars']:
             jar=out/'deps'/Path(f['file']).name
             jar.parent.mkdir(exist_ok=True)
-            if not jar.exists() or jar.stat().st_size!=z.getinfo(f['file']).file_size:
+            info=z.getinfo(f['file'])
+            if not jar.exists() or jar.stat().st_size!=info.file_size or zlib.crc32(jar.read_bytes())!=info.CRC:
                 jar.write_bytes(z.read(f['file']))
             jars.append(jar)
     return jars

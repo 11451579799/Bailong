@@ -69,6 +69,32 @@ public final class SelfTest {
     }
 
     public static void main(String[] args) throws Exception {
+        if (args.length > 0) {
+            for (String group : args) {
+                switch (group) {
+                    case "hud" -> presentationEffects();
+                    case "combat" -> {
+                        chains();
+                        countersAndFaults();
+                        presentationEffects();
+                        TerrainTest.run();
+                    }
+                    case "flight" -> {
+                        MotionStorageTest.run();
+                        FlightTest.run();
+                        TerrainTest.run();
+                    }
+                    case "fx" -> {
+                        testDragonPalette();
+                        presentationEffects();
+                        FlightTest.run();
+                    }
+                    default -> throw new IllegalArgumentException(group);
+                }
+            }
+            System.out.println("PASS " + String.join("+", args) + " suites");
+            return;
+        }
         testDragonPalette();
         MotionStorageTest.run();
         FlightTest.run();

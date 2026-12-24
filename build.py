@@ -8,7 +8,8 @@ def compile_java(src,dest,extra=()):
     dest.mkdir(exist_ok=True,parents=True)
     paths=classpath()+deps()+list(extra)
     opts=['-proc:none','--release','25','-encoding','UTF-8','-g:lines,source','-cp',cp(paths),'-d',str(dest)]
-    run=subprocess.run([binary('javac'),'-J-Duser.language=en',*opts,*map(str,sorted(src.rglob('*.java')))],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
+    files = src.rglob('*.java') if isinstance(src, Path) else src
+    run=subprocess.run([binary('javac'),'-J-Duser.language=en',*opts,*map(str,sorted(files))],stdout=subprocess.PIPE,stderr=subprocess.STDOUT)
     if run.stdout:print(run.stdout.decode('utf8','replace'))
     if run.returncode:raise SystemExit(run.returncode)
 def stamp(z,path,data):
@@ -28,25 +29,36 @@ VOICE_CAPTIONS = {
     'death': ('霁雪哀鸣', 'Jixue falls'),
 }
 
-def pack(src):
+def write_models(z):
     dragon_colors.export()
-    flight = (root / 'art/work/flight.bin').read_bytes()
-    packed = flight_storage.flight(flight)
-    part_count, = struct.unpack_from('>i', flight)
-    with zipfile.ZipFile(jar, 'w', zipfile.ZIP_DEFLATED, compresslevel=8) as z:
-        for sub in (src, root / 'resources'):
-            for f in sorted(sub.rglob('*')):
-                if f.is_file():
-                    z.write(f, f.relative_to(sub).as_posix())
-        for style in dragon_colors.TITLES:
-            z.write(dragon_colors.OUTPUT / (style + '.png'), f'assets/jixue/textures/item/dragon_{style}.png')
-        dragon_colors.write_models(z, part_count)
-        z.writestr('assets/jixue/crest.png', dragon_colors.encode(dragon_colors.icon('jade')))
-        z.writestr('dev/jixue/flight.bin', packed)
-        content_pack.write_all(z, VOICE_CAPTIONS)
-    with zipfile.ZipFile(jar) as z:
-        assert not z.testzip() and len(z.namelist())==len(set(z.namelist()))
-    print(jar.name,jar.stat().st_size,'bytes')
+    with (root / 'art/work/flight.bin').open('rb') as flight:
+        part_count, = struct.unpack('>i', flight.read(4))
+    for style in dragon_colors.TITLES:
+        z.write(dragon_colors.OUTPUT / (style + '.png'), f'assets/jixue/textures/item/dragon_{style}.png')
+    dragon_colors.write_models(z, part_count)
+    z.writestr('assets/jixue/crest.png', dragon_colors.encode(dragon_colors.icon('jade')))
+def write_motion(z):
+    z.writestr('dev/jixue/flight.bin', flight_storage.flight((root/'art/work/flight.bin').read_bytes()))
+
+def write_assets(z):
+    write_tree(z, root / 'resources')
+    content_pack.write_all(z, VOICE_CAPTIONS)
+
+def write_tree(z, folder):
+    for f in sorted(folder.rglob('*')):
+        if f.is_file():
+            z.write(f, f.relative_to(folder).as_posix())
+
+def pack(src, target=jar):
+    with zipfile.ZipFile(target, 'w', zipfile.ZIP_DEFLATED, compresslevel=8) as z:
+        write_tree(z, src)
+        write_models(z)
+        write_motion(z)
+        write_assets(z)
+    with zipfile.ZipFile(target) as z:
+        if z.testzip() or len(z.namelist()) != len(set(z.namelist())):
+            raise ValueError("Invalid or duplicate entry in mod JAR")
+    print(target.name,target.stat().st_size,'bytes')
 if __name__=='__main__':
     import tempfile
     with tempfile.TemporaryDirectory(dir=out, prefix='class-') as temp:

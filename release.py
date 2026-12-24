@@ -45,7 +45,8 @@ with ZipFile(jar) as z:
 files = [jar, Path("README.md"), Path("build.py"), Path("BossEnv.py"), Path("release.py"),
          Path("art/src/content_pack.py"), Path("art/src/dragon_colors.py"),
          Path("art/src/flight_storage.py"), Path("art/src/dragon_voice.py")]
-for pattern in ("src/**/*.java", "resources/**/*", "test/**/*.java", "art/src/materials/*.py"):
+for pattern in ("src/**/*.java", "resources/**/*", "test/**/*.java", "art/src/materials/*.py",
+                "tools/*.py", "tools/preview/*.java", "PROJECT_MAP.md", "AGENTS.md"):
     files.extend(f for f in sorted(Path(".").glob(pattern)) if f.is_file())
 for name in ("dragon.json", "uv.json", "flight.bin"):
     files.append(Path("art/work") / name)

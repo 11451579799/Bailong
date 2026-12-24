@@ -109,6 +109,8 @@ Minecraft Java 26.4 的独立 Fabric 首领模组。白龙拥有 88 节脊柱、
 
 准备 Python 3、Pillow、JDK 25 和已安装 Fabric API 的 Minecraft 26.4 Fabric 实例。按本机环境设置 `MC_HOME` 为 .minecraft 路径，`MC_VERSION_DIR` 为 versions 下的实例文件夹名，`JIXUE_JDK` 为 JDK 根目录。
 
-在仓库根目录运行 `python -B build.py test`。编译器从本地游戏实例读取依赖，龙身模型和动画直接由 `art/work` 中的三份原料生成。编译完成后，模组 JAR 位于根目录。无需龙娘工程、旧版资源包或 Blender 即可构建。
+日常在仓库根目录运行 `python -B tools/dev.py`，自动选择增量构建和测试范围。强制完整验证用 `python -B tools/dev.py full`，隔离实机预览用 `python -B tools/preview.py`。命令选项和模块入口见[开发索引](PROJECT_MAP.md)。
+
+原有完整构建命令 `python -B build.py test` 仍可使用。编译器从本地游戏实例读取依赖，龙身模型和动画直接由 `art/work` 中的三份原料生成。编译完成后，模组 JAR 位于根目录。无需龙娘工程、旧版资源包或 Blender 即可构建。
 
 如需分发源码和游戏文件，运行 `python -B release.py --compact`。仅将其中的模组 JAR 放到游戏实例的 mods 文件夹。
