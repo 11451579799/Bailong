@@ -23,3 +23,6 @@
 - L3 用 `python -B tools/preview.py` 自动确认构建后启动隔离客户端。默认在 build/preview 下复用 JixuePreview 世界，召唤白龙、截图并移除。加 `--fresh` 使用独立新世界，适用于生成、破坏与持久化测试。不要指向真实游戏目录。
 - `python -B tools/preview.py a.txt b.txt --crop 230 0 810 112` 在同一进程顺序运行两份可信本地计划。每行可写服务器命令（不加斜线）、WAIT 毫秒或 PIC 简单文件名（不加扩展名）。计划之间保留状态，结束自动退出。单次计划总时长建议不超过 90 秒。截图在 build/preview/screenshots 下，裁剪保留原图。检查命令执行结果和画面时按需查日志和截图。
 - 变更 Java 后需重启客户端加载新 JAR。预览工具独立于正式模组，默认使用离线测试账号。正式打包前用 full，实机通过后运行 `python -B release.py --compact --tested build/preview/mods/jixue.jar`。
+
+- 单龙录屏用 `python -B tools/preview.py --fresh tools/preview/duel.txt`，需要 PATH 中的 FFmpeg。只录制 1280×800 游戏画面，不采集桌面或声音。测试角色使用抗性、恢复和定时攻击，便于检查三个阶段，不能代表自然通关难度。RELIC_TRIAL 验证镐采集和失败退款，DUEL 记录游戏帧间隔及抽样帧率，输出保存在 build/preview。
+- 光影预览加 `--shader "光影包文件名.zip"`。从所选实例读取已安装的 Iris、Sodium 和光影包，独立输出至 build/preview-iris，不更新玩家实例的配置。

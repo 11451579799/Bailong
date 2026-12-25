@@ -35,6 +35,10 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Rarity;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.phys.shapes.CollisionContext;
+import net.minecraft.world.phys.shapes.Shapes;
+import net.minecraft.world.phys.shapes.VoxelShape;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.EntityBlock;
@@ -64,17 +68,17 @@ public final class ModBlocks {
 
     public static final Block FROST_ALTAR = registerBlock("frost_altar", Blocks.DEEPSLATE_BRICKS,
             props -> new FrostAltarBlock(props.strength(12.0F, 1200.0F)
-                    .lightLevel(s -> s.getValue(LIT) ? 15 : 8).noOcclusion()),
+                    .lightLevel(s -> s.getValue(LIT) ? 15 : 8)),
             Rarity.EPIC);
 
     public static final Block STORM_PYLON = registerBlock("storm_pylon", Blocks.AMETHYST_BLOCK,
             props -> new StormPylonBlock(props.strength(6.0F, 36.0F)
-                    .lightLevel(s -> s.getValue(LIT) ? 15 : 5).noOcclusion()),
+                    .lightLevel(s -> s.getValue(LIT) ? 15 : 5)),
             Rarity.RARE);
 
     public static final Block DRAGON_TROPHY = registerBlock("dragon_trophy", Blocks.AMETHYST_BLOCK,
             props -> new DragonTrophyBlock(props.strength(3.0F, 1200.0F)
-                    .lightLevel(s -> 12).noOcclusion()),
+                    .lightLevel(s -> 12)),
             Rarity.EPIC);
 
     public static final BlockEntityType<AltarEntity> ALTAR_ENTITY = registerBE("frost_altar",
@@ -150,9 +154,30 @@ public final class ModBlocks {
     // 1. Frost Altar (霜天祭坛) — Multi-stage ritual + Trial Records
     // -------------------------------------------------------------------------
 
-    public static final class FrostAltarBlock extends Block implements EntityBlock {
+    private abstract static class CarvedBlock extends Block implements EntityBlock {
+        private final VoxelShape shape;
+
+        CarvedBlock(Properties properties, VoxelShape shape) {
+            super(properties.noOcclusion());
+            this.shape = shape;
+        }
+
+        @Override
+        protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext context) {
+            return shape;
+        }
+    }
+
+    public static final class FrostAltarBlock extends CarvedBlock {
         FrostAltarBlock(Properties props) {
-            super(props);
+            super(props, Shapes.or(
+                    box(0, 0, 0, 16, 3, 16),
+                    box(2, 3, 2, 14, 10, 14),
+                    box(0, 10, 0, 16, 13, 16),
+                    box(0, 13, 0, 3, 16, 3),
+                    box(13, 13, 0, 16, 16, 3),
+                    box(0, 13, 13, 3, 16, 16),
+                    box(13, 13, 13, 16, 16, 16)));
             registerDefaultState(stateDefinition.any().setValue(LIT, false));
         }
 
@@ -183,17 +208,11 @@ public final class ModBlocks {
         @Override
         protected InteractionResult useItemOn(ItemStack stack, BlockState state, Level level, BlockPos pos,
                 Player player, InteractionHand hand, BlockHitResult hit) {
-            boolean isSeal = stack.is(ModItems.SEAL);
-            boolean isEdict = stack.is(ModItems.ECLIPSE_EDICT);
-            if (!isSeal && !isEdict)
+            if (!stack.is(ModItems.SEAL) && !stack.is(ModItems.ECLIPSE_EDICT))
                 return InteractionResult.TRY_WITH_EMPTY_HAND;
             if (level instanceof ServerLevel sl && player instanceof ServerPlayer sp
                     && level.getBlockEntity(pos) instanceof AltarEntity altar) {
-                if (altar.startRitual(sl, sp, isEdict)) {
-                    stack.consume(1, sp);
-                    return InteractionResult.SUCCESS;
-                }
-                return InteractionResult.FAIL;
+                return altar.startRitual(sl, sp, stack) ? InteractionResult.SUCCESS : InteractionResult.FAIL;
             }
             return InteractionResult.SUCCESS;
         }
@@ -212,6 +231,7 @@ public final class ModBlocks {
     public static final class AltarEntity extends BlockEntity {
         int ritualTicks;
         boolean ascendedRitual;
+        private ItemStack offering = ItemStack.EMPTY;
         int bestTicks;
         int bestParries;
         boolean clearedNoHit;
@@ -233,7 +253,8 @@ public final class ModBlocks {
             return ascendedRitual;
         }
 
-        boolean startRitual(ServerLevel level, ServerPlayer player, boolean ascended) {
+        boolean startRitual(ServerLevel level, ServerPlayer player, ItemStack stack) {
+            boolean ascended = stack.is(ModItems.ECLIPSE_EDICT);
             if (level.getDifficulty() == Difficulty.PEACEFUL) {
                 player.sendSystemMessage(Component.literal("§7和平难度下白龙不会应战。"));
                 return false;
@@ -247,6 +268,8 @@ public final class ModBlocks {
                 player.sendSystemMessage(Component.literal("§7附近已有一条白龙盘踞。"));
                 return false;
             }
+            if (!player.hasInfiniteMaterials())
+                offering = stack.split(1);
             ritualTicks = 100;
             ascendedRitual = ascended;
             level.setBlock(worldPosition, getBlockState().setValue(LIT, true), 3);
@@ -319,27 +342,55 @@ public final class ModBlocks {
                         0.72F);
             }
             if (--ritualTicks == 0) {
-                level.setBlock(pos, state.setValue(LIT, false), 3);
+                if (summon(level, pos, c))
+                    offering = ItemStack.EMPTY;
+                else
+                    refund(level, pos);
                 setChanged();
-                level.sendBlockUpdated(pos, state, state.setValue(LIT, false), 3);
-                spawnVisualBolt(level, c);
-                level.playSound(null, c.x, c.y, c.z, SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.HOSTILE, 1.4F,
-                        0.66F);
-                WhiteDragon dragon = ModEntities.DRAGON.create(level, EntitySpawnReason.TRIGGERED);
-                if (dragon != null) {
-                    Vec3 spawnPos = new Vec3(c.x, c.y + 11.0, c.z);
-                    dragon.snapTo(spawnPos, 180F, 0F);
-                    dragon.face(180F);
-                    dragon.configureEncounter(ascendedRitual, pos);
-                    if (level.addFreshEntity(dragon)) {
-                        dragon.playSound(DragonVoice.CHALLENGE, 1.3F, ascendedRitual ? 0.85F : 1.0F);
-                        level.sendParticles(ParticleTypes.SNOWFLAKE, spawnPos.x, spawnPos.y, spawnPos.z, 96, 3.8, 2.2,
-                                3.8, 0.18);
-                        level.sendParticles(ParticleTypes.ELECTRIC_SPARK, spawnPos.x, spawnPos.y, spawnPos.z, 64, 3.0,
-                                2.0, 3.0, 0.22);
-                    }
-                }
+                level.setBlock(pos, state.setValue(LIT, false), 3);
             }
+        }
+
+        private boolean summon(ServerLevel level, BlockPos pos, Vec3 center) {
+            // Another altar may have completed during the five-second ritual.
+            if (level.getDifficulty() == Difficulty.PEACEFUL || Jixue.find(level, center) != null)
+                return false;
+            WhiteDragon dragon = ModEntities.DRAGON.create(level, EntitySpawnReason.TRIGGERED);
+            if (dragon == null)
+                return false;
+            Vec3 at = center.add(0, 11, 0);
+            dragon.snapTo(at, 180F, 0F);
+            dragon.face(180F);
+            if (!level.isInWorldBounds(dragon.blockPosition())
+                    || !level.getWorldBorder().isWithinBounds(dragon.getBoundingBox())
+                    || !level.noCollision(dragon))
+                return false;
+            dragon.configureEncounter(ascendedRitual, pos);
+            if (!level.addFreshEntity(dragon))
+                return false;
+            spawnVisualBolt(level, center);
+            level.playSound(null, center.x, center.y, center.z, SoundEvents.LIGHTNING_BOLT_THUNDER,
+                    SoundSource.HOSTILE, 1.4F, .66F);
+            dragon.playSound(DragonVoice.CHALLENGE, 1.3F, ascendedRitual ? .85F : 1F);
+            level.sendParticles(ParticleTypes.SNOWFLAKE, at.x, at.y, at.z, 96, 3.8, 2.2, 3.8, .18);
+            level.sendParticles(ParticleTypes.ELECTRIC_SPARK, at.x, at.y, at.z, 64, 2.0, 1.4, 2.0, .22);
+            return true;
+        }
+
+        private void refund(ServerLevel level, BlockPos pos) {
+            if (offering.isEmpty())
+                return;
+            // A refund is not a block drop, even with doTileDrops disabled.
+            level.addFreshEntity(new net.minecraft.world.entity.item.ItemEntity(level,
+                    pos.getX() + .5, pos.getY() + 1.1, pos.getZ() + .5, offering));
+            offering = ItemStack.EMPTY;
+        }
+
+        @Override
+        public void preRemoveSideEffects(BlockPos pos, BlockState state) {
+            if (level instanceof ServerLevel server && ritualTicks > 0)
+                refund(server, worldPosition);
+            super.preRemoveSideEffects(pos, state);
         }
 
         private static void spawnVisualBolt(ServerLevel level, Vec3 at) {
@@ -354,6 +405,8 @@ public final class ModBlocks {
         protected void saveAdditional(ValueOutput out) {
             super.saveAdditional(out);
             out.putInt("RitualTicks", ritualTicks);
+            if (!offering.isEmpty())
+                out.store("Offering", ItemStack.CODEC, offering);
             out.putBoolean("AscendedRitual", ascendedRitual);
             out.putInt("BestTicks", bestTicks);
             out.putInt("BestParries", bestParries);
@@ -365,6 +418,7 @@ public final class ModBlocks {
         protected void loadAdditional(ValueInput in) {
             super.loadAdditional(in);
             ritualTicks = in.getIntOr("RitualTicks", 0);
+            offering = ritualTicks > 0 ? in.read("Offering", ItemStack.CODEC).orElse(ItemStack.EMPTY) : ItemStack.EMPTY;
             ascendedRitual = in.getBooleanOr("AscendedRitual", false);
             bestTicks = in.getIntOr("BestTicks", 0);
             bestParries = in.getIntOr("BestParries", 0);
@@ -387,9 +441,13 @@ public final class ModBlocks {
     // 2. Storm Pylon (引雷镇龙碑) — Chargeable obelisk forming Locking Tethers
     // -------------------------------------------------------------------------
 
-    public static final class StormPylonBlock extends Block implements EntityBlock {
+    public static final class StormPylonBlock extends CarvedBlock {
         StormPylonBlock(Properties props) {
-            super(props);
+            super(props, Shapes.or(
+                    box(1, 0, 1, 15, 3, 15),
+                    box(4, 3, 4, 12, 13, 12),
+                    box(3, 13, 3, 13, 15, 13),
+                    box(5, 15, 5, 11, 16, 11)));
             registerDefaultState(stateDefinition.any().setValue(LIT, false));
         }
 
@@ -487,6 +545,20 @@ public final class ModBlocks {
             level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
         }
 
+        public void fadeOut(ServerLevel level, int ticks) {
+            if (chargeTicks <= 0)
+                return;
+            if (ticks <= 0) {
+                discharge(level);
+                return;
+            }
+            if (chargeTicks > ticks) {
+                chargeTicks = ticks;
+                setChanged();
+                level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
+            }
+        }
+
         void serverTick(ServerLevel level, BlockPos pos, BlockState state) {
             if (chargeTicks <= 0)
                 return;
@@ -526,9 +598,13 @@ public final class ModBlocks {
     // 3. Dragon Trophy (霁雪星盘奖杯) — Animated celestial trophy display
     // -------------------------------------------------------------------------
 
-    public static final class DragonTrophyBlock extends Block implements EntityBlock {
+    public static final class DragonTrophyBlock extends CarvedBlock {
         DragonTrophyBlock(Properties props) {
-            super(props);
+            super(props, Shapes.or(
+                    box(1, 0, 1, 15, 2, 15),
+                    box(3, 2, 3, 13, 4, 13),
+                    box(5, 4, 5, 11, 9, 11),
+                    box(2, 9, 2, 14, 11, 14)));
         }
 
         @Override

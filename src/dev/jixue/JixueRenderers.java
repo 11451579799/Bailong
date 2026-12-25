@@ -14,6 +14,8 @@ import net.minecraft.client.renderer.entity.state.EntityRenderState;
 import net.minecraft.client.renderer.feature.ModelFeatureRenderer;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.client.renderer.state.level.CameraRenderState;
+import net.minecraft.resources.Identifier;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.phys.Vec3;
 
@@ -27,83 +29,92 @@ final class JixueRenderers {
     private JixueRenderers() {
     }
 
-    // -------------------------------------------------------------------------
-    // Shared crisp voxel-geometric mesh helpers (RenderTypes.lightning)
-    // -------------------------------------------------------------------------
+    private static final Identifier ICE = Identifier.withDefaultNamespace("textures/block/packed_ice.png");
 
-    private static void vertex(PoseStack.Pose pose, VertexConsumer out, Vec3 v, int argb) {
-        out.addVertex(pose, (float) v.x, (float) v.y, (float) v.z).setColor(argb);
+    // Solid facets preserve the two crystal colors against snow and bright skies.
+    private static void crystal(PoseStack pose, SubmitNodeCollector collector, float cy, float r, float h,
+            double rotation, int tint, int edge) {
+        collector.submitCustomGeometry(pose, RenderTypes.entityCutoutCull(ICE), (matrix, out) -> {
+            float x = (float) sin(rotation), z = (float) cos(rotation);
+            float inv = 1f / (float) sqrt(2 * h * h + r * r);
+            for (int i = 0; i < 4; i++) {
+                float ax = .5f + x * r, az = .5f + z * r;
+                float bx = .5f + z * r, bz = .5f - x * r;
+                float nx = (x + z) * h * inv, nz = (z - x) * h * inv;
+                int color = 0xff000000 | ((i & 1) == 0 ? tint : edge);
+                VoxelDraw.texFace(matrix, out, LightCoordsUtil.FULL_BRIGHT,
+                        ax, cy, az, bx, cy, bz, .5f, cy+h, .5f, .5f, cy+h, .5f,
+                        color, 0xfff0fcff, nx, r * inv, nz);
+                VoxelDraw.texFace(matrix, out, LightCoordsUtil.FULL_BRIGHT,
+                        bx, cy, bz, ax, cy, az, .5f, cy-h, .5f, .5f, cy-h, .5f,
+                        color, 0xff504481, nx, -r * inv, nz);
+                float oldX = x;
+                x = z;
+                z = -oldX;
+            }
+        });
     }
 
-    static void doubleSided(PoseStack.Pose pose, VertexConsumer out, Vec3 a, Vec3 b, Vec3 c, Vec3 d,
-            int start, int end) {
-        if (((start | end) >>> 24) == 0)
-            return;
-        vertex(pose, out, a, start);
-        vertex(pose, out, b, start);
-        vertex(pose, out, c, end);
-        vertex(pose, out, d, end);
-        vertex(pose, out, d, end);
-        vertex(pose, out, c, end);
-        vertex(pose, out, b, start);
-        vertex(pose, out, a, start);
-    }
-
-    private static void quad(PoseStack.Pose pose, VertexConsumer out, Vec3 a, Vec3 b, Vec3 c, Vec3 d, int rgb,
-            double sa, double ea) {
-        doubleSided(pose, out, a, b, c, d, rgb | (int) round(clamp(sa, 0., 1.) * 255.) << 24,
-                rgb | (int) round(clamp(ea, 0., 1.) * 255.) << 24);
-    }
-
-    private static void ribbon(PoseStack.Pose pose, VertexConsumer out, Vec3 a, Vec3 b, double w, int rgb, double alpha) {
-        Vec3 diff = b.subtract(a);
-        if (diff.lengthSqr() < 1e-6)
-            return;
-        Vec3 v = diff.normalize();
-        Vec3 ref = abs(v.y) > 0.9 ? new Vec3(1, 0, 0) : new Vec3(0, 1, 0);
-        Vec3 u = v.cross(ref).normalize().scale(w * 0.5);
-        Vec3 z = v.cross(u);
-        quad(pose, out, a.add(u), a.subtract(u), b.subtract(u), b.add(u), rgb, alpha, alpha);
-        quad(pose, out, a.add(z), a.subtract(z), b.subtract(z), b.add(z), rgb, alpha, alpha);
-    }
-
-    private static void octahedron(PoseStack.Pose pose, VertexConsumer out, Vec3 c, double r, double h, double rot,
-            int coreRgb, int edgeRgb, double alpha) {
-        Vec3 top = c.add(0, h, 0), bot = c.add(0, -h, 0);
+    private static void octahedron(PoseStack.Pose pose, VertexConsumer out, float cx, float cy, float cz,
+            float r, float h, double rot, int coreRgb, int edgeRgb, double alpha) {
+        float topY = cy + h, botY = cy - h;
+        int cStart = VoxelDraw.packArgb(coreRgb, alpha * 0.72);
+        int cEnd = VoxelDraw.packArgb(coreRgb, alpha * 0.95);
+        int eStart = VoxelDraw.packArgb(edgeRgb, alpha * 0.72);
+        int eEnd = VoxelDraw.packArgb(edgeRgb, alpha * 0.95);
+        int cBotS = VoxelDraw.packArgb(coreRgb, alpha * 0.65);
+        int cBotE = VoxelDraw.packArgb(coreRgb, alpha * 0.85);
+        int eBotS = VoxelDraw.packArgb(edgeRgb, alpha * 0.65);
+        int eBotE = VoxelDraw.packArgb(edgeRgb, alpha * 0.85);
         for (int i = 0; i < 4; i++) {
             double a0 = rot + i * PI * 0.5, a1 = rot + (i + 1) * PI * 0.5;
-            Vec3 p0 = c.add(sin(a0) * r, 0, cos(a0) * r);
-            Vec3 p1 = c.add(sin(a1) * r, 0, cos(a1) * r);
-            quad(pose, out, p0, p1, top, top, i % 2 == 0 ? coreRgb : edgeRgb, alpha * 0.72, alpha * 0.95);
-            quad(pose, out, p1, p0, bot, bot, i % 2 == 0 ? edgeRgb : coreRgb, alpha * 0.65, alpha * 0.85);
-            ribbon(pose, out, p0, top, 0.025, 0xFFFFFF, alpha * 0.9);
+            float p0x = cx + (float) sin(a0) * r, p0z = cz + (float) cos(a0) * r;
+            float p1x = cx + (float) sin(a1) * r, p1z = cz + (float) cos(a1) * r;
+            boolean even = (i & 1) == 0;
+            VoxelDraw.quad(pose, out, p0x, cy, p0z, p1x, cy, p1z, cx, topY, cz, cx, topY, cz,
+                    even ? cStart : eStart, even ? cEnd : eEnd);
+            VoxelDraw.quad(pose, out, p1x, cy, p1z, p0x, cy, p0z, cx, botY, cz, cx, botY, cz,
+                    even ? eBotS : cBotS, even ? eBotE : cBotE);
+            VoxelDraw.bar(pose, out, p0x, cy, p0z, cx, topY, cz, 0.015f, 0xFFFFFF, alpha * 0.9, alpha * 0.9);
         }
     }
 
-    private static void ring(PoseStack.Pose pose, VertexConsumer out, Vec3 c, double r, double w, int sides,
-            double tiltX, double spin, int rgb, double alpha) {
+    private static void ring(PoseStack.Pose pose, VertexConsumer out, float cx, float cy, float cz,
+            float r, float w, int sides, double tiltX, double spin, int rgb, double alpha) {
         double ct = cos(tiltX), st = sin(tiltX);
-        Vec3 prev = null;
-        for (int i = 0; i <= sides; i++) {
-            double angle = spin + i * TAU / sides, dy = sin(angle) * r;
-            Vec3 next = c.add(cos(angle) * r, dy * st, dy * ct);
-            if (prev != null)
-                ribbon(pose, out, prev, next, w, rgb, alpha);
-            prev = next;
+        double x = cos(spin) * r, y = sin(spin) * r;
+        double cosStep = cos(TAU / sides), sinStep = sin(TAU / sides);
+        for (int i = 0; i < sides; i++) {
+            double nx = x * cosStep - y * sinStep, ny = y * cosStep + x * sinStep;
+            VoxelDraw.bar(pose, out, cx + (float) x, cy + (float) (y * st), cz + (float) (y * ct),
+                    cx + (float) nx, cy + (float) (ny * st), cz + (float) (ny * ct),
+                    w * .5f, rgb, alpha, alpha);
+            x = nx;
+            y = ny;
         }
     }
 
-    private static void pillar(PoseStack.Pose pose, VertexConsumer out, Vec3 base, double height, double radius,
-            double spin, int rgb, double alpha) {
-        Vec3 lo = base.add(cos(spin) * radius, 0, sin(spin) * radius);
-        Vec3 hi = lo.add(0, height, 0);
+    private static void pillar(PoseStack.Pose pose, VertexConsumer out, float bx, float by, float bz,
+            float height, float radius, double spin, int rgb, double alpha) {
+        int sArgb = VoxelDraw.packArgb(rgb, alpha);
+        int eArgb = VoxelDraw.packArgb(rgb, 0.0);
+        int sShade = VoxelDraw.packArgb(VoxelDraw.shadeRgb(rgb, 0.84f), alpha);
+        int eShade = VoxelDraw.packArgb(VoxelDraw.shadeRgb(rgb, 0.84f), 0.0);
+        float topY = by + height;
+        float topR = radius * 0.62f;
+        float lx = bx + (float) (cos(spin) * radius), lz = bz + (float) (sin(spin) * radius);
+        float ltx = bx + (float) (cos(spin) * topR), ltz = bz + (float) (sin(spin) * topR);
         for (int i = 1; i <= 4; i++) {
             double a = spin + i * PI * 0.5;
-            Vec3 next = base.add(cos(a) * radius, 0, sin(a) * radius);
-            Vec3 top = next.add(0, height, 0);
-            quad(pose, out, lo, next, top, hi, rgb, alpha, alpha * 0.10);
-            lo = next;
-            hi = top;
+            float nx = bx + (float) (cos(a) * radius), nz = bz + (float) (sin(a) * radius);
+            float ntx = bx + (float) (cos(a) * topR), ntz = bz + (float) (sin(a) * topR);
+            boolean even = (i & 1) == 0;
+            VoxelDraw.quad(pose, out, lx, by, lz, nx, by, nz, ntx, topY, ntz, ltx, topY, ltz,
+                    even ? sShade : sArgb, even ? eShade : eArgb);
+            lx = nx;
+            lz = nz;
+            ltx = ntx;
+            ltz = ntz;
         }
     }
 
@@ -138,15 +149,16 @@ final class JixueRenderers {
 
         @Override
         public void submit(OrbState s, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
+            if (IrisCompat.isRenderingShadowPass())
+                return;
             collector.submitCustomGeometry(pose, RenderTypes.lightning(), (matrix, out) -> {
-                double bob = 0.45 + 0.08 * sin(s.age * 0.16);
-                Vec3 center = new Vec3(0, bob, 0);
+                float bob = (float) (0.45 + 0.08 * sin(s.age * 0.16));
                 int primary = s.wisp ? 0xC494FF : 0x76F7E8;
                 int accent = s.wisp ? 0x62E6FF : 0xF5D270;
-                octahedron(matrix, out, center, s.wisp ? 0.34 : 0.28, s.wisp ? 0.44 : 0.34, s.age * 0.09, primary,
-                        accent, 0.92);
-                ring(matrix, out, center, s.wisp ? 0.72 : 0.58, 0.045, 8, 0.45, s.age * 0.12, accent, 0.88);
-                ring(matrix, out, center, s.wisp ? 0.54 : 0.44, 0.032, 8, -0.85, -s.age * 0.15, primary, 0.80);
+                octahedron(matrix, out, 0f, bob, 0f, s.wisp ? 0.34f : 0.28f, s.wisp ? 0.44f : 0.34f, s.age * 0.09,
+                        primary, accent, 0.92);
+                ring(matrix, out, 0f, bob, 0f, s.wisp ? 0.72f : 0.58f, 0.045f, 8, 0.45, s.age * 0.12, accent, 0.88);
+                ring(matrix, out, 0f, bob, 0f, s.wisp ? 0.54f : 0.44f, 0.032f, 8, -0.85, -s.age * 0.15, primary, 0.80);
             });
             super.submit(s, pose, collector, camera);
         }
@@ -182,20 +194,19 @@ final class JixueRenderers {
 
         @Override
         public void submit(AltarState s, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
-            if (s.ritualTicks <= 0)
+            if (s.ritualTicks <= 0 || IrisCompat.isRenderingShadowPass())
                 return;
+            float prog = (float) clamp((100.0 - s.ritualTicks + s.time % 1.) / 100.0, 0., 1.);
+            float orbY = 1.35f + prog * 3.8f;
+            int mainCol = s.ascended ? 0xAD69FE : 0x24D9C7;
+            int gold = 0xF5D270;
+            crystal(pose, collector, orbY, .30f + .18f * prog, .45f + .25f * prog, s.time * .14, mainCol, gold);
             collector.submitCustomGeometry(pose, RenderTypes.lightning(), (matrix, out) -> {
-                double prog = clamp((100.0 - s.ritualTicks + s.time % 1.) / 100.0, 0., 1.);
-                Vec3 orb = new Vec3(0.5, 1.35 + prog * 3.8, 0.5);
-                int mainCol = s.ascended ? 0xC990FF : 0x6BF2E8;
-                int gold = 0xF5D270;
-                octahedron(matrix, out, orb, 0.30 + 0.18 * prog, 0.45 + 0.25 * prog, s.time * 0.14, mainCol, gold,
-                        0.95);
-                ring(matrix, out, orb, 0.9 + 0.7 * prog, 0.055, 8, 0.35, s.time * 0.16, gold, 0.90);
-                ring(matrix, out, new Vec3(0.5, 1.05, 0.5), 1.4 + 3.4 * prog, 0.075, 12, 0.0, -s.time * 0.06, mainCol,
-                        0.85);
-                pillar(matrix, out, new Vec3(0.5, 1.0, 0.5), 14.0 * prog, 0.24 + 0.22 * prog, s.time * 0.12, mainCol,
-                        0.68 * prog);
+                ring(matrix, out, 0.5f, orbY, 0.5f, 0.9f + 0.7f * prog, 0.055f, 8, 0.35, s.time * 0.16, gold, 0.42);
+                ring(matrix, out, 0.5f, 1.05f, 0.5f, 1.4f + 3.4f * prog, 0.075f, 12, 0.0, -s.time * 0.06, mainCol,
+                        0.46);
+                pillar(matrix, out, 0.5f, 1.0f, 0.5f, 14.0f * prog, 0.16f + 0.14f * prog, s.time * 0.12, mainCol,
+                        0.28 * prog);
             });
         }
     }
@@ -224,14 +235,17 @@ final class JixueRenderers {
 
         @Override
         public void submit(PylonState s, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
-            if (s.chargeTicks <= 0)
+            if (s.chargeTicks <= 0 || IrisCompat.isRenderingShadowPass())
                 return;
             collector.submitCustomGeometry(pose, RenderTypes.lightning(), (matrix, out) -> {
-                double fade = clamp(s.chargeTicks / 24.0, 0., 1.);
-                Vec3 crown = new Vec3(0.5, 1.35, 0.5);
-                pillar(matrix, out, new Vec3(0.5, 1.0, 0.5), 10.5, 0.28, s.time * 0.10, 0x62E6FF, 0.62 * fade);
-                pillar(matrix, out, new Vec3(0.5, 1.0, 0.5), 10.5, 0.11, -s.time * 0.14, 0xFFFFFF, 0.88 * fade);
-                ring(matrix, out, crown, 0.85, 0.05, 8, 0.2, s.time * 0.15, 0xF5D270, 0.90 * fade);
+                double fade = Presentation.smooth(s.chargeTicks / 20.0);
+                double pulse = 0.88 + 0.12 * sin(s.time * 0.24);
+                float h = (float) (10.5 * (0.35 + 0.65 * fade));
+                float outerR = (float) (0.25 * (0.85 + 0.15 * fade) * (0.94 + 0.06 * sin(s.time * 0.30)));
+                float coreR = (float) (0.10 * (0.85 + 0.15 * fade));
+                pillar(matrix, out, 0.5f, 1.0f, 0.5f, h, outerR, s.time * 0.10, 0x62E6FF, 0.30 * fade * pulse);
+                pillar(matrix, out, 0.5f, 1.0f, 0.5f, h, coreR, -s.time * 0.14, 0xFFFFFF, 0.47 * fade * pulse);
+                ring(matrix, out, 0.5f, 1.35f, 0.5f, 0.85f, 0.05f, 8, 0.2, s.time * 0.15, 0xF5D270, 0.48 * fade);
             });
         }
     }
@@ -258,11 +272,13 @@ final class JixueRenderers {
 
         @Override
         public void submit(TrophyState s, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
+            if (IrisCompat.isRenderingShadowPass())
+                return;
+            float cy = (float) (1.13 + .055 * sin(s.time * .08));
+            crystal(pose, collector, cy, .22f, .29f, s.time * .05, 0xBC82FF, 0x66EFE0);
             collector.submitCustomGeometry(pose, RenderTypes.lightning(), (matrix, out) -> {
-                Vec3 center = new Vec3(0.5, 1.25 + 0.08 * sin(s.time * 0.08), 0.5);
-                octahedron(matrix, out, center, 0.22, 0.28, s.time * 0.05, 0x7AFDEC, 0xF5D270, 0.94);
-                ring(matrix, out, center, 0.56, 0.032, 8, 0.55, s.time * 0.06, 0xF5D270, 0.86);
-                ring(matrix, out, center, 0.44, 0.025, 8, -0.75, -s.time * 0.08, 0x8AF4FF, 0.78);
+                ring(matrix, out, 0.5f, cy, 0.5f, 0.56f, 0.032f, 8, 0.55, s.time * 0.06, 0xF5C05D, 0.44);
+                ring(matrix, out, 0.5f, cy, 0.5f, 0.44f, 0.025f, 8, -0.75, -s.time * 0.08, 0x88DDFF, 0.37);
             });
         }
     }

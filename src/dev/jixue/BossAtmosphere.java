@@ -18,7 +18,7 @@ public final class BossAtmosphere {
     private static double phaseSmooth = 1.0;
     private static double flashLuminance;
     private static long lastNanos;
-    private static int windCooldown = 40;
+    private static int windCooldown = 40, thunderCooldown = 140;
     private static double windAngle;
 
     private BossAtmosphere() {
@@ -30,13 +30,15 @@ public final class BossAtmosphere {
         flashLuminance = 0.;
         lastNanos = 0L;
         windCooldown = 40;
+        thunderCooldown = 140;
     }
 
     public static void onCue(int kind) {
         double boost = switch (kind) {
-        case Presentation.SLAM_ECLIPSE, Presentation.SHATTER, Presentation.PYLON_SNARE -> 0.52;
-        case Presentation.PHASE3, Presentation.AFTERSHOCK, Presentation.ROAR_BLAST -> 0.40;
-        case Presentation.PHASE2, Presentation.ORB_BREAK -> 0.30;
+        case Presentation.SLAM_ECLIPSE, Presentation.SHATTER, Presentation.PYLON_SNARE -> 0.56;
+        case Presentation.PHASE3, Presentation.AFTERSHOCK, Presentation.ROAR_BLAST -> 0.44;
+        case Presentation.PHASE2, Presentation.ORB_BREAK -> 0.34;
+        case Presentation.DIVE_LOCK -> 0.24;
         case Presentation.PARRY -> 0.22;
         default -> 0.;
         };
@@ -53,40 +55,54 @@ public final class BossAtmosphere {
             return;
         }
         boolean active = boss != null && boss.isAlive() && distance < 58.0;
-        double targetIntensity = active ? Presentation.distanceFalloff(distance, 58.0) : 0.;
+        boolean engaged = active && boss.isEngaged();
+        boolean ascended = active && boss.isAscended();
+        double targetIntensity = active
+                ? Presentation.distanceFalloff(distance, 58.0) * (engaged ? (ascended ? 1.15 : 1.0) : 0.35)
+                : 0.;
         intensity += (targetIntensity - intensity) * 0.10;
         if (active)
-            phaseSmooth += (phase - phaseSmooth) * 0.08;
+            phaseSmooth += ((engaged ? (ascended ? Math.max(phase, 2.6) : phase) : 1.0) - phaseSmooth) * 0.08;
         if (!active || intensity < 0.04)
             return;
 
-        // Client-only wind-driven snow flurries & Phase 3 storm motes (zero server tick cost)
-        windAngle += 0.018;
+        // Client-only wind-driven snow flurries & engaged storm motes (zero server tick cost)
+        windAngle += engaged ? 0.024 : 0.014;
         double wx = Math.cos(windAngle), wz = Math.sin(windAngle);
-        int flakes = phase == 3 ? 6 : phase == 2 ? 4 : 2;
+        int flakes = !engaged ? 1 : (phase == 3 || ascended) ? 8 : phase == 2 ? 5 : 3;
         Vec3 center = mc.player.position();
         var rng = mc.level.getRandom();
         for (int i = 0; i < flakes; i++) {
             double rx = center.x + (rng.nextDouble() - 0.5) * 26.0;
             double ry = center.y + 1.5 + rng.nextDouble() * 11.0;
             double rz = center.z + (rng.nextDouble() - 0.5) * 26.0;
-            double spd = 0.08 + 0.07 * phase;
+            double spd = (engaged ? 0.12 : 0.06) + 0.07 * phase;
             mc.level.addParticle(ParticleTypes.SNOWFLAKE, rx, ry, rz, wx * spd, -0.04 - 0.02 * phase, wz * spd);
         }
-        if (phase == 3 && rng.nextInt(3) == 0) {
+        if (engaged && (phase == 3 || ascended || (phase == 2 && rng.nextInt(4) == 0)) && rng.nextInt(2) == 0) {
             double rx = center.x + (rng.nextDouble() - 0.5) * 24.0;
-            double ry = center.y + 6.0 + rng.nextDouble() * 12.0;
+            double ry = center.y + 5.0 + rng.nextDouble() * 13.0;
             double rz = center.z + (rng.nextDouble() - 0.5) * 24.0;
-            mc.level.addParticle(ParticleTypes.ELECTRIC_SPARK, rx, ry, rz, wx * 0.04, -0.02, wz * 0.04);
+            mc.level.addParticle(ParticleTypes.ELECTRIC_SPARK, rx, ry, rz, wx * 0.06, -0.02, wz * 0.06);
         }
 
-        // Subtle periodic glacial gale ambience in Phase 2 & Phase 3
-        if (phase >= 2 && --windCooldown <= 0) {
-            windCooldown = phase == 3 ? 68 + rng.nextInt(38) : 95 + rng.nextInt(45);
-            double ox = center.x + wx * 9.0, oy = center.y + 3.5, oz = center.z + wz * 9.0;
-            float vol = (float) ((phase == 3 ? 0.22 : 0.14) * intensity);
-            float pitch = phase == 3 ? 0.44F + rng.nextFloat() * 0.08F : 0.52F + rng.nextFloat() * 0.08F;
+        // Subtle periodic glacial gale ambience & distant sky-thunder rumbles once engaged in combat
+        if (engaged && --windCooldown <= 0) {
+            windCooldown = (phase == 3 || ascended) ? 52 + rng.nextInt(28)
+                    : phase == 2 ? 78 + rng.nextInt(36) : 115 + rng.nextInt(45);
+            double ox = center.x + wx * 9.0, oy = center.y + 4.5, oz = center.z + wz * 9.0;
+            float vol = (float) (((phase == 3 || ascended) ? 0.28 : phase == 2 ? 0.18 : 0.11)
+                    * Math.min(1.0, intensity));
+            float pitch = (phase == 3 || ascended) ? 0.42F + rng.nextFloat() * 0.08F : 0.50F + rng.nextFloat() * 0.08F;
             mc.level.playLocalSound(ox, oy, oz, SoundEvents.BREEZE_SLIDE, SoundSource.AMBIENT, vol, pitch, false);
+        }
+        if (engaged && (phase >= 2 || ascended) && --thunderCooldown <= 0) {
+            thunderCooldown = (phase == 3 || ascended) ? 115 + rng.nextInt(70) : 160 + rng.nextInt(80);
+            double ang = rng.nextDouble() * Math.PI * 2.0;
+            double ox = center.x + Math.cos(ang) * 22.0, oy = center.y + 18.0, oz = center.z + Math.sin(ang) * 22.0;
+            float vol = (float) (((phase == 3 || ascended) ? 0.30 : 0.20) * Math.min(1.0, intensity));
+            mc.level.playLocalSound(ox, oy, oz, SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.AMBIENT, vol,
+                    0.46F + rng.nextFloat() * 0.12F, false);
         }
     }
 
@@ -130,11 +146,11 @@ public final class BossAtmosphere {
         float[] rgb = computeFogTint(data.color.x, data.color.y, data.color.z, intensity * scale, phaseSmooth,
                 flashLuminance * scale);
         data.color.set(rgb[0], rgb[1], rgb[2], data.color.w);
-        double mistPull = Presentation.sat((phaseSmooth - 1.0) * 0.5) * intensity * scale;
+        double mistPull = Presentation.sat(0.22 + (phaseSmooth - 1.0) * 0.44) * intensity * scale;
         if (mistPull > 0.02) {
-            float desiredEnd = (float) (92.0 - 38.0 * mistPull);
+            float desiredEnd = (float) (86.0 - 44.0 * mistPull);
             if (data.environmentalEnd > desiredEnd)
-                data.environmentalEnd = Math.max(44.0f, desiredEnd);
+                data.environmentalEnd = Math.max(38.0f, desiredEnd);
         }
     }
 }

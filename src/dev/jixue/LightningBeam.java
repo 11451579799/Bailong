@@ -43,13 +43,13 @@ record LightningBeam(Vec3 start, Vec3 end) implements CustomPacketPayload {
     }
 
     void draw(BlockPos viewer, Particles particles) {
-        int steps = Math.clamp((int) Math.ceil(start.distanceTo(end) * 2.2), 6, 36);
+        int steps = Math.clamp((int) Math.ceil(start.distanceTo(end) * 1.6), 6, 28);
         for (int i = 0; i <= steps; i++) {
             Vec3 p = start.lerp(end, (double) i / steps);
-            if (!viewer.closerToCenterThan(p, RANGE))
+            if (!viewer.closerToCenterThan(p, RANGE) || viewer.closerToCenterThan(p, 2.5))
                 continue;
-            particles.add(ParticleTypes.ELECTRIC_SPARK, p, 2, i == 0 || i == steps ? 0.0 : 0.18, 0.02);
-            if (i % 3 == 0)
+            particles.add(ParticleTypes.ELECTRIC_SPARK, p, 1, i == 0 || i == steps ? 0.0 : 0.18, 0.02);
+            if (i % 4 == 0 && !viewer.closerToCenterThan(p, 5))
                 particles.add(ParticleTypes.END_ROD, p, 1, 0.06, 0.01);
         }
     }

@@ -27,8 +27,34 @@ final class Presentation {
     static final int REVERSAL_RELEASE = 17;
     static final int PYLON_SNARE = 18;
     static final int EXECUTION = 19;
+    static final int DIVE_LOCK = 20;
 
     static final int STAGGER_DURATION = 68;
+
+    /** Ticks until the next telegraphed hit, including follow-ups. Zero hides the prompt. */
+    static int warningTicks(Battle.Move move, int clock) {
+        if (move == null)
+            return 0;
+        if (clock < 0)
+            return -clock;
+        for (int t = clock + 1; t <= clock + 12 && t < move.duration(); t++)
+            if (move.pulse(t))
+                return t - clock;
+        return 0;
+    }
+
+    static String evadeHint(Battle.Move move, int clock) {
+        return switch (move) {
+            case TAIL, WAVE -> "跳跃";
+            case DASH, LANCE -> "侧闪";
+            case FROST -> "绕侧";
+            case STAR -> "避开雷线";
+            case RING -> "进内圈";
+            case HAIL, THUNDER -> "离开落点";
+            case PETAL, ECLIPSE -> clock < 0 ? "出圈" : clock < 24 ? "进圈"
+                    : clock < Battle.SLAM ? "跳跃" : "避开裂隙";
+        };
+    }
 
     static int packCue(int seq, int kind) {
         return ((seq & 0x03FFFFFF) << 6) | (kind & 0x3F);
@@ -48,7 +74,7 @@ final class Presentation {
         case PYLON_SNARE, EXECUTION -> 4;
         case SHATTER, OPENING, PHASE2, PHASE3 -> 3;
         case ORB_BREAK, PARRY, REVERSAL_CATCH, REVERSAL_RELEASE -> 2;
-        case CRIT_HEAD, FLYBY_GUST, EVADE -> 0;
+        case CRIT_HEAD, FLYBY_GUST, EVADE, DIVE_LOCK -> 0;
         default -> 1;
         };
     }
@@ -125,31 +151,32 @@ final class Presentation {
 
         void triggerCue(int kind, double distance) {
             double falloff = switch (kind) {
-            case ROAR_BLAST, SLAM_ECLIPSE, DEATH, PYLON_SNARE, EXECUTION -> distanceFalloff(distance, 60.);
-            case SHATTER, AFTERSHOCK, SLAM_WAVE, CRASH, ORB_BREAK, REVERSAL_RELEASE -> distanceFalloff(distance, 48.);
-            case PARRY, CRIT_HEAD, FLYBY_GUST, EVADE, REVERSAL_CATCH -> distanceFalloff(distance, 32.);
+            case ROAR_BLAST, SLAM_ECLIPSE, DEATH, PYLON_SNARE, EXECUTION -> distanceFalloff(distance, 64.);
+            case SHATTER, AFTERSHOCK, SLAM_WAVE, CRASH, ORB_BREAK, REVERSAL_RELEASE, DIVE_LOCK -> distanceFalloff(distance, 54.);
+            case PARRY, CRIT_HEAD, FLYBY_GUST, EVADE, REVERSAL_CATCH -> distanceFalloff(distance, 34.);
             default -> 0.;
             };
             if (falloff <= 0.01)
                 return;
             double s = (cursor + 1) * 2.371;
             switch (kind) {
-            case ROAR_BLAST -> add(1.25 * falloff, 10.5, 2.2, 2.4 * falloff, 1.15, s);
-            case SLAM_ECLIPSE -> add(2.10 * falloff, 16.5, 3.6, 3.2 * falloff, 1.35, s);
-            case AFTERSHOCK -> add(1.35 * falloff, 19.0, 4.5, 1.5 * falloff, 1.10, s);
-            case SLAM_WAVE -> add(1.20 * falloff, 15.0, 4.4, 1.4 * falloff, 0.95, s);
-            case CRASH -> add(1.45 * falloff, 14.0, 3.8, 1.8 * falloff, 1.15, s);
-            case PARRY -> add(0.92 * falloff, 24.0, 8.5, -2.4 * falloff, 1.45, s);
-            case SHATTER -> add(1.65 * falloff, 14.5, 3.4, -3.1 * falloff, 1.25, s);
-            case ORB_BREAK -> add(1.10 * falloff, 18.0, 5.2, -2.1 * falloff, 1.10, s);
+            case ROAR_BLAST -> add(1.55 * falloff, 9.5, 2.0, 2.8 * falloff, 1.25, s);
+            case SLAM_ECLIPSE -> add(2.40 * falloff, 15.0, 3.3, 3.6 * falloff, 1.45, s);
+            case AFTERSHOCK -> add(1.50 * falloff, 18.0, 4.2, 1.7 * falloff, 1.15, s);
+            case SLAM_WAVE -> add(1.45 * falloff, 14.0, 4.0, 1.8 * falloff, 1.05, s);
+            case CRASH -> add(1.65 * falloff, 13.0, 3.5, 2.0 * falloff, 1.20, s);
+            case PARRY -> add(0.96 * falloff, 24.0, 8.5, -2.5 * falloff, 1.45, s);
+            case SHATTER -> add(1.80 * falloff, 14.0, 3.2, -3.2 * falloff, 1.30, s);
+            case ORB_BREAK -> add(1.15 * falloff, 18.0, 5.2, -2.1 * falloff, 1.10, s);
             case REVERSAL_CATCH -> add(0.75 * falloff, 26.0, 9.0, -2.8 * falloff, 1.30, s);
-            case REVERSAL_RELEASE -> add(1.85 * falloff, 17.0, 4.0, 3.0 * falloff, 1.35, s);
-            case PYLON_SNARE -> add(1.90 * falloff, 13.5, 3.2, -2.6 * falloff, 1.20, s);
-            case EXECUTION -> add(2.20 * falloff, 15.5, 3.0, -3.6 * falloff, 1.50, s);
+            case REVERSAL_RELEASE -> add(1.95 * falloff, 17.0, 3.8, 3.2 * falloff, 1.35, s);
+            case PYLON_SNARE -> add(2.00 * falloff, 13.0, 3.0, -2.8 * falloff, 1.25, s);
+            case EXECUTION -> add(2.30 * falloff, 15.0, 2.8, -3.8 * falloff, 1.50, s);
             case CRIT_HEAD -> add(0.45 * falloff, 22.0, 9.5, -0.9 * falloff, 0.85, s);
-            case FLYBY_GUST -> add(0.48 * falloff, 9.5, 4.8, 0.9 * falloff, 0.70, s);
+            case FLYBY_GUST -> add(0.78 * falloff, 8.5, 4.0, 1.4 * falloff, 0.90, s);
+            case DIVE_LOCK -> add(0.62 * falloff, 11.5, 5.5, -1.8 * falloff, 0.80, s);
             case EVADE -> add(0.26 * falloff, 16.0, 10.0, 1.1 * falloff, 0.65, s);
-            case DEATH -> add(1.55 * falloff, 8.5, 1.6, 2.2 * falloff, 1.0, s);
+            case DEATH -> add(1.70 * falloff, 8.0, 1.5, 2.4 * falloff, 1.0, s);
             default -> {}
             }
         }
@@ -308,8 +335,8 @@ final class Presentation {
             if (bannerAgeSec < bannerDurationSec)
                 bannerAgeSec += dtSec;
             double targetVig = !activeBoss ? 0.
-                    : roaring ? 0.42
-                            : phase == 3 ? 0.24 : phase == 2 ? 0.09 : 0.;
+                    : roaring ? 0.48
+                            : phase == 3 ? 0.30 : phase == 2 ? 0.16 : 0.07;
             vignetteAlpha += (targetVig - vignetteAlpha) * (1. - exp(-4.2 * dtSec));
         }
 
@@ -330,7 +357,14 @@ final class Presentation {
                 showBanner("霜 天 无 极", "此身即天关。", 0xC69CFF, 3.1, false);
                 triggerFlash(0xB88CFF, 0.32, 0.42);
             }
-            case ROAR_BLAST -> triggerFlash(frost, 0.20, 0.32);
+            case ROAR_BLAST -> {
+                vignetteAlpha = max(vignetteAlpha, 0.46);
+                triggerFlash(frost, 0.24, 0.36);
+            }
+            case DIVE_LOCK -> {
+                vignetteAlpha = max(vignetteAlpha, 0.36);
+                triggerFlash(ascended ? 0xD89CFF : 0x70E8FF, 0.20, 0.28);
+            }
             case PARRY -> {
                 stanceFlashSec = 0.45;
                 triggerFlash(0xFFE07A, 0.30, 0.22);

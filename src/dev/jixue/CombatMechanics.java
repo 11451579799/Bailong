@@ -52,10 +52,85 @@ final class CombatMechanics {
     static final float EXECUTION_DAMAGE = 28.0F;
     static final int EXECUTION_STANCE = 60;
 
-    // 7. Arena Updraft Columns (寒风上升气流柱)
-    static final int UPDRAFT_LIFETIME_TICKS = 120;
-    static final double UPDRAFT_RADIUS = 2.9;
-    static final double UPDRAFT_HEIGHT = 10.5;
+    // 7. Arena Updraft Columns (寒风上升气流柱 - tall enough to challenge the soaring sky dragon)
+    static final int UPDRAFT_LIFETIME_TICKS = 165;
+    static final double UPDRAFT_RADIUS = 3.2;
+    static final double UPDRAFT_HEIGHT = 16.0;
+
+    // 8. Sovereign Combat Difficulty: Posture Recovery, Passive Shield Break, Elemental Pierce & Predictive Lead
+    static final int POSTURE_DECAY_DELAY_TICKS = 90;
+
+    static int postureDecayPerSecond(int phase, boolean ascended) {
+        return 4 + 2 * Math.max(0, phase - 1) + (ascended ? 3 : 0);
+    }
+
+    static int applyPostureDecay(int stance, int ticksSincePressure, int phase, boolean ascended,
+            boolean staggered, boolean exposed) {
+        if (stance <= 0 || staggered || exposed || ticksSincePressure < POSTURE_DECAY_DELAY_TICKS)
+            return stance;
+        return Math.max(0, stance - postureDecayPerSecond(phase, ascended));
+    }
+
+    /** Heavy slams and storms shatter a passively held shield (Perfect Deflect & Reversal remain completely safe). */
+    static boolean breaksPassiveShield(Move move, int phase, boolean ascended) {
+        if (move == null)
+            return false;
+        return move == Move.ECLIPSE || move == Move.WAVE || move == Move.THUNDER
+                || (phase >= 2 && (move == Move.TAIL || move == Move.STAR || move == Move.PETAL))
+                || (ascended && (move == Move.DASH || move == Move.LANCE));
+    }
+
+    static int guardBreakCooldownTicks(Move move, int phase, boolean ascended) {
+        return 38 + 8 * Math.max(0, phase - 1) + (ascended ? 12 : 0) + (move == Move.ECLIPSE ? 14 : 0);
+    }
+
+    /**
+     * Elemental frost-lightning pressure floor so late-game Protection IV armor still feels real boss threat
+     * without double-punishing lightly armored players. Reduced by half when Pearl Disruption is active.
+     */
+    static float elementalPierceFloor(Move move, int phase, boolean ascended, boolean pearlDisrupted) {
+        if (move == null)
+            return 0F;
+        float base = move == Move.ECLIPSE ? 4.5F : isStormCast(move) ? 3.0F : 2.2F;
+        float scaled = (base + 1.0F * Math.max(0, phase - 1)) * (ascended ? 1.30F : 1.0F);
+        return pearlDisrupted ? scaled * 0.50F : scaled;
+    }
+
+    /** Ticks of horizontal target-velocity lead for predictive telegraphs (still fully locked before strike). */
+    static double leadTicks(Move move, int phase, boolean ascended) {
+        if (move == null)
+            return 0.0;
+        double base = switch (move) {
+        case HAIL -> 5.0;
+        case THUNDER -> 4.0;
+        case DASH, LANCE -> 3.0;
+        default -> 0.0;
+        };
+        if (base <= 0.0)
+            return 0.0;
+        return Math.min(10.0, base + 1.4 * Math.max(0, phase - 1) + (ascended ? 1.8 : 0.0));
+    }
+
+    /**
+     * Lower score = higher priority target when acquiring among all nearby living creatures.
+     * Prioritizes recent attackers, players, and high-threat bosses/mobs over distant passive critters,
+     * with hysteresis stickiness on the current quarry to prevent target thrashing.
+     */
+    static double targetPriorityScore(double distSq, boolean isCurrentQuarry, boolean isRecentAttacker,
+            boolean isPlayer, float maxHealth) {
+        double score = distSq;
+        if (isCurrentQuarry)
+            score -= 48.0;
+        if (isRecentAttacker)
+            score -= 220.0;
+        if (isPlayer)
+            score -= 140.0;
+        // High-HP combatants (Iron Golem, Warden, Wither, modded bosses) outrank fragile passive critters.
+        if (maxHealth < 16.0F)
+            score += 24.0;
+        score -= Math.min(180.0, Math.max(0.0, maxHealth - 20.0) * 1.4);
+        return score;
+    }
 
     /** Result of a single Perfect Shield Deflect exchange. */
     record ParryOutcome(int chainCount, float riposteDamage, int bonusStance, boolean chained) {

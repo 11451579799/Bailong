@@ -1,0 +1,62 @@
+package dev.jixue.preview;
+
+import dev.jixue.ModBlocks;
+import dev.jixue.ModItems;
+import net.minecraft.core.BlockPos;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.item.ItemEntity;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.Items;
+import net.minecraft.world.level.block.Block;
+import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.phys.AABB;
+
+/** Exercise the actual survival harvest and ritual paths on a disposable server. */
+final class RelicTrial {
+    private static final BlockPos TEST = new BlockPos(0, 111, 17);
+
+    private static void check(boolean ok, String message) {
+        if (!ok)
+            throw new IllegalStateException(message);
+    }
+
+    private static void expectDrop(ServerPlayer player, BlockPos pos, ItemStack expected) {
+        var level = player.level();
+        var matches = level.getEntitiesOfClass(ItemEntity.class, new AABB(pos).inflate(2),
+                e -> ItemStack.isSameItemSameComponents(e.getItem(), expected));
+        check(matches.size() == 1 && matches.getFirst().getItem().getCount() == 1, "Drop mismatch: " + expected);
+        matches.getFirst().discard();
+    }
+
+    static void run(ServerPlayer player) {
+        var level = player.level();
+        check(!player.hasInfiniteMaterials(), "Expected survival");
+        for (Block block : new Block[]{ModBlocks.FROST_ALTAR, ModBlocks.STORM_PYLON, ModBlocks.DRAGON_TROPHY}) {
+            level.setBlockAndUpdate(TEST, block.defaultBlockState());
+            if (block == ModBlocks.FROST_ALTAR) {
+                player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(ModItems.SEAL));
+                Duel.offer(player, TEST);
+                check(player.getMainHandItem().isEmpty(), "Offering not taken");
+            }
+            player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.DIAMOND_PICKAXE));
+            check(player.gameMode.destroyBlock(TEST), "Could not mine " + block);
+            expectDrop(player, TEST, new ItemStack(block));
+            if (block == ModBlocks.FROST_ALTAR)
+                expectDrop(player, TEST, new ItemStack(ModItems.SEAL));
+        }
+        level.setBlockAndUpdate(TEST, ModBlocks.FROST_ALTAR.defaultBlockState());
+        level.setBlockAndUpdate(TEST.above(11), Blocks.STONE.defaultBlockState());
+        player.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(ModItems.ECLIPSE_EDICT));
+        Duel.offer(player, TEST);
+        var altar = (ModBlocks.AltarEntity) level.getBlockEntity(TEST);
+        var ticker = level.getBlockState(TEST).getTicker(level, ModBlocks.ALTAR_ENTITY);
+        for (int i = 0; i < 100; i++)
+            ticker.tick(level, TEST, level.getBlockState(TEST), altar);
+        check(!altar.isRitualActive() && !level.getBlockState(TEST).getValue(ModBlocks.LIT), "Stuck ritual");
+        expectDrop(player, TEST, new ItemStack(ModItems.ECLIPSE_EDICT));
+        level.removeBlock(TEST.above(11), false);
+        level.removeBlock(TEST, false);
+        System.out.println("RELIC_PASS harvest=3 refunds=2");
+    }
+}

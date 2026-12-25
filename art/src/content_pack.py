@@ -4,6 +4,13 @@ import json
 from PIL import Image
 
 PAL = {
+    'o': '663b28',  # shaded brass
+    'a': '425977',  # blue steel
+    'u': '647e96',  # stone bevel
+    'i': '719fc2',  # shadowed ice
+    'h': 'b6dbed',  # silver
+    'r': '9d2836',  # lacquering
+    'c': 'ed5541',  # vermilion
     'k': '141d2e',  # deep obsidian ink
     'n': '26354d',  # slate shadow
     'g': 'a2642f',  # antique bronze
@@ -46,155 +53,173 @@ def _item_pixel(z, key, rows, handheld=False):
            {'parent': parent, 'textures': {'layer0': f'jixue:item/{key}'}})
 
 
-def _block_assets(z, name, top_off, side_off, top_lit=None, side_lit=None):
-    z.writestr(f'assets/jixue/textures/block/{name}_top.png', _png_from_rows(top_off))
-    z.writestr(f'assets/jixue/textures/block/{name}_side.png', _png_from_rows(side_off))
-    _stamp(z, f'assets/jixue/models/block/{name}.json', {
-        'parent': 'minecraft:block/cube_bottom_top',
-        'textures': {
-            'top': f'jixue:block/{name}_top',
-            'bottom': f'jixue:block/{name}_top',
-            'side': f'jixue:block/{name}_side',
-        },
+# Pixel coordinates match the selection and collision shapes in ModBlocks.
+def _piece(x, y, z, width, height, side_uv=None, *, top=False, bottom=False):
+    uv = side_uv or [x, 16-y-height, x+width, 16-y]
+    faces = {face: {'texture': '#side', 'uv': uv} for face in ('north', 'south', 'west', 'east')}
+    if top:
+        faces['up'] = {'texture': '#top', 'uv': [0, 0, 16, 16] if top == 'full'
+                       else [x, z, x+width, z+width]}
+    if bottom:
+        faces['down'] = {'texture': '#bottom', 'uv': [x, z, x+width, z+width]}
+        if y == 0:
+            faces['down']['cullface'] = 'down'
+    return {'from': [x, y, z], 'to': [x+width, y+height, z+width], 'faces': faces}
+
+
+MODELS = {
+    'frost_altar': [
+        _piece(0, 0, 0, 16, 3, top=True, bottom=True),
+        _piece(2, 3, 2, 12, 7, [2, 4, 14, 12]),
+        _piece(0, 10, 0, 16, 3, [0, 0, 16, 3], top=True, bottom=True),
+        *(_piece(x, 13, z, 3, 3, [0, 0, 3, 3], top=True) for x in (0, 13) for z in (0, 13)),
+    ],
+    'storm_pylon': [
+        _piece(1, 0, 1, 14, 3, top=True, bottom=True),
+        _piece(4, 3, 4, 8, 10),
+        _piece(3, 13, 3, 10, 2, top=True, bottom=True),
+        _piece(5, 15, 5, 6, 1, top=True),
+    ],
+    'dragon_trophy': [
+        _piece(1, 0, 1, 14, 2, top=True, bottom=True),
+        _piece(3, 2, 3, 10, 2, top=True),
+        _piece(5, 4, 5, 6, 5, [5, 5, 11, 11]),
+        _piece(2, 9, 2, 12, 2, [2, 0, 14, 2], top='full', bottom=True),
+    ],
+}
+
+
+def _block_assets(z, name, top, side, glow=None):
+    base = f'jixue:block/{name}'
+    variants = {}
+    for lit in (False, True) if glow else (False,):
+        suffix = '_lit' if lit else ''
+        textures = {}
+        for face, rows in (('top', top), ('side', side)):
+            key = f'{name}_{face}{suffix}'
+            z.writestr(f'assets/jixue/textures/block/{key}.png', _png_from_rows(_lit(rows, glow) if lit else rows))
+            textures[face] = f'jixue:block/{key}'
+        textures.update(particle=textures['side'], bottom=base+'_top')
+        model = {'textures': textures}
+        if lit:
+            model['parent'] = base
+        else:
+            model.update(parent='minecraft:block/block', elements=MODELS[name])
+        _stamp(z, f'assets/jixue/models/block/{name}{suffix}.json', model)
+        variants['lit=' + str(lit).lower() if glow else ''] = {'model': base+suffix}
+    _stamp(z, f'assets/jixue/blockstates/{name}.json', {'variants': variants})
+    _stamp(z, f'assets/jixue/items/{name}.json', {'model': {'type': 'minecraft:model', 'model': base}})
+    _stamp(z, f'data/jixue/loot_table/blocks/{name}.json', {
+        'type': 'minecraft:block', 'pools': [{
+            'rolls': 1, 'condition': {'type': 'minecraft:survives_explosion'},
+            'entries': [{'type': 'minecraft:item', 'name': f'jixue:{name}'}],
+        }],
     })
-    if top_lit is not None and side_lit is not None:
-        z.writestr(f'assets/jixue/textures/block/{name}_top_lit.png', _png_from_rows(top_lit))
-        z.writestr(f'assets/jixue/textures/block/{name}_side_lit.png', _png_from_rows(side_lit))
-        _stamp(z, f'assets/jixue/models/block/{name}_lit.json', {
-            'parent': 'minecraft:block/cube_bottom_top',
-            'textures': {
-                'top': f'jixue:block/{name}_top_lit',
-                'bottom': f'jixue:block/{name}_top',
-                'side': f'jixue:block/{name}_side_lit',
-            },
-        })
-        _stamp(z, f'assets/jixue/blockstates/{name}.json', {
-            'variants': {
-                'lit=false': {'model': f'jixue:block/{name}'},
-                'lit=true': {'model': f'jixue:block/{name}_lit'},
-            },
-        })
-    else:
-        _stamp(z, f'assets/jixue/blockstates/{name}.json', {
-            'variants': {'': {'model': f'jixue:block/{name}'}},
-        })
-    _stamp(z, f'assets/jixue/items/{name}.json',
-           {'model': {'type': 'minecraft:model', 'model': f'jixue:block/{name}'}})
 
 
 ITEM_SPRITES = {
     'seal': (False, [
-        '.......kk.......', '....k.kyyk.k....', '...kwkywwykwk...', '..kyyygllgyyyk..',
-        '..kygtlssltgyk..', '.kygtlstttltgyk.', '.kwtlstbbbtltwk.', 'kywtltbywgbttwyk',
-        'kgwttdbgygdttwgk', '.kgttbbdddbtbgk.', '.kygbttbbttbgyk.', '..kgydttttdygk..',
-        '..kgggywwygggk..', '...kgkyygkgkk...', '....k.kggk.k....', '.......kk.......',
+        '......kkkk......', '.....kgwwyk.....', '....kgykkygk....', '...kkkgywgkkk...',
+        '..kglssttllbgk..', '.kylstbbbbbtbyk.', '.kwtlbk..kbtbgk.', '.kytlbk..kbtbdk.',
+        '..kbbtkkkkbbdk..', '...kdtltttbdk...', '....kgdbbdgk....', '.....kgyygk.....',
+        '......kgwk......', '.....krcork.....', '.....kcorkk.....', '.....krk.k......',
     ]),
     'heart': (False, [
-        '................', '......kkkk......', '....kkllltkk..k.', '...kllssslttkkyk',
-        '..klssttllttbywk', '..klstttttbywgbk', '.kltttttbywgbbbk', '.kltttbywgbbbbdk',
-        '.kttbywgbbbbbddk', '.kbywgttbbbbdddk', '.kygblttbbbdddkk', 'kykdbttbbddddkk.',
-        'kg.kdddddddkkk..', '.k..kkdddkkk....', '......kkkk......', '................',
+        '................', '......kkkk......', '....kkllltkk....', '...klssllttbk...',
+        '..klssttbbbbdk..', '..klstbbblltdk..', '.klsttbblstbdnk.', '.kltbbblstbbdnk.',
+        '.ktbbblltblddnk.', '.kbbbbttblsldnk.', '..kbbbbbbdldak..', '..kdbbddddaank..',
+        '...kdddaaaank...', '....kknnnnkk....', '......kkkk......', '................',
     ]),
     'astrolabe': (False, [
-        '.....kkyykk.....', '...kkywwwwykk...', '..kygkkkkkkgyk..', '.kygk..tl..kgyk.',
-        '.kgk.kllllk.kgk.', 'kyk.klsssslk.kyk', 'kyk.klsyyslk.kyk', 'kwk.tlsyyslt.kwk',
-        'kwk.tlsyyslt.kwk', 'kyk.klsyyslk.kyk', 'kyk.klsssslk.kyk', '.kgk.kllllk.kgk.',
-        '.kygk..tl..kgyk.', '..kygkkkkkkgyk..', '...kkyggggykk...', '.....kkggkk.....',
+        '.......kk.......', '.....kkwykk.....', '...kgykwykggk...', '..kwg.krrk.gyk..',
+        '..kg.kgrrgk.gk..', '.ky.kdgccgdk.yk.', '.kkkgbkwwkbgkkk.', 'kyyyggwsswgggygk',
+        'kgggggwsswgggggk', '.kkkgbkwwkbgkkk.', '.kg.kdgllgdk.gk.', '..kg.kgttgk.gk..',
+        '..kyg.kbbk.gyk..', '...kggkgykggk...', '.....kkgykk.....', '.......kk.......',
     ]),
     'eclipse_edict': (False, [
-        '....kkkkkkkk....', '...kkywwwwykk...', '...kymvvvvmyk...', '...kymvppvmyk...',
-        '...kympwwpmyk...', '...kymvppvmyk...', '...kymvllvmyk...', '...kymvppvmyk...',
-        '...kympwwpmyk...', '...kymvppvmyk...', '...kymvvvvmyk...', '...kymvllvmyk...',
-        '...kymmmmmmyk...', '...kkgyyyygkk...', '....kkggggkk....', '......kkkk......',
+        '..kkkkkkkkkkkk..', '.kgywwyyyyyygk..', '..kkgmmmmvgkk...', '...kypvppmyk....',
+        '...kgvppvvgk....', '...kympwwmyk....', '...kgpwwpmgk....', '...kymwwwwyk....',
+        '...kgmvpwmgk....', '...kyvpwmmgk....', '...kympmvmgk....', '...kgvmccmgk....',
+        '..kkgyyrrygkk...', '.kywwyyyyyyggk..', '..kkkkkcckkkk...', '......krk.......',
     ]),
     'frost_scale': (False, [
-        '......kkkk......', '....kkllllkk....', '...klsssssslk...', '..klsttttttslk..',
-        '..ksttllllttsk..', '.kltllsssslltlk.', '.klttbbbbbbttlk.', '.kbttbbddbbttbk.',
-        '..kbtbddddbtbk..', '..kbbddddddbbk..', '...kbbddddbbk...', '...kdbddddbdk...',
-        '....kddddddk....', '.....kddddk.....', '......kkkk......', '................',
+        '.......kk.......', '.....kksskk.....', '...kkshllhskk...', '..kshltbbtlhsk..',
+        '.kshlbbddbbthsk.', '.khlbdissidbthk.', '.klbdhsllshdbtk.', '.kbdislbltlsidk.',
+        '..khlbtditblhk..', '..kltbdhihbtlk..', '...kbdililidk...', '...kdbhlilbdk...',
+        '....kdbhihdk....', '.....kdtldk.....', '......khhk......', '.......kk.......',
     ]),
     'thunder_horn': (False, [
-        '...........kkk..', '..........kwwk..', '.........kwyyk..', '........kyyggk..',
-        '.......kywygk...', '....kk.kyygk....', '...kwwkyygk.....', '...kywyygk......',
-        '....kgyyk.......', '....kgyyk.......', '...kgywwk.......', '..kgyyggk.......',
-        '.kgyyggk........', '.kgyggk.........', '.kggkk..........', '..kk............',
+        '..............kk', '............kkwk', '..........kkwwyk', '.........kwwyygk',
+        '...kk.kkkwyyggk.', '...kwkwyyyggok..', '...kywwygggok...', '....kyggoyyk....',
+        '...kwyoyyggk....', '...kyyggook.....', '..kgywgygok.....', '..kyyyggok......',
+        '.kgbllbyk.......', '.kygbtdgk.......', '.kgyygok........', '..kkkkk.........',
     ]),
     'cloud_cleaver': (True, [
-        '.............kk.', '............kslk', '...........ksslk', '..........kssltk',
-        '.........kssltbk', '........kssltbk.', '.......kssltbk..', '......kssltbk...',
-        '.....kssltbk....', '...kkssltbk.....', '..kyyyltbk......', '...kwwyyk.......',
-        '..kgkgyyk.......', '.kgyk..kk.......', 'kggk............', '.kk.............',
+        '..............kk', '.............ksk', '............kslk', '...........kslhk',
+        '..........kslhbk', '.........kslhbk.', '........kslhbk..', '.......kslhbk...',
+        '..kk..ksihbdk...', '..kwkksihbdk....', '..kgywihbdk.....', '...kgltgykk.....',
+        '..kbtgyyggk.....', '.kltk.kkkkk.....', 'kybk............', 'kkk.............',
     ]),
     'sky_pearl': (False, [
-        '......kkyyk.....', '....kyywwwyk....', '...kykllllkyk...', '..kyklsssslk.k..',
-        '.kyklsllllslkyk.', '.kwkltlllltlkwk.', '.kwkltlsslttlkk.', 'kyk.kttbbtttk.yk',
-        'ky..kttbbtttk.yk', '.k..kdbbbbddk.k.', '.ky.kkdddddkkyk.', '..kyk.kkkk.kyk..',
-        '...kyy....yyk...', '....kkyyyykk....', '......kkkk......', '................',
+        '........kk......', '....kk.kpk.kk...', '...kpk.kwk.kpk..', '..kvkkkklkkkvk..',
+        '..kmkllssllkmk..', '.kvklpppppvkkvk.', '.kmkpvvvywmkkmk.', 'kgkkpvvwwvmvkkgk',
+        'kykkpvwwwyvmkkyk', '.kmkpvmwwvmkkmk.', '.kvkvvywvvmmkvk.', '..kmkvwvvmmkmk..',
+        '..kvkkkmmkkkvk..', '...kpgkyykgpk...', '....kkkwwkkk....', '.......kk.......',
     ]),
     'mirror_aegis': (False, [
-        '....kkyyyykk....', '..kkywwwwwwykk..', '.kygkkllllkkgyk.', '.kgkllssssllkgk.',
-        'kykllssttllsskyk', 'kwklsstlltslskwk', 'kwklstlyyltslkwk', 'kwklstlyyltslkwk',
-        'kwklstlyyltslkwk', 'kwklstlyyltslkwk', 'kwklsstlltslskwk', 'kykllssttllsskyk',
-        '.kgkllbbbbllkgk.', '.kygkkddddkkgyk.', '..kkyggggggykk..', '....kkggggkk....',
+        '.....kkkkkk.....', '...kkyywwyykk...', '..kyggkttkggyk..', '.kwgkllsslldkgk.',
+        '.kyklslhhiabkyk.', 'kgklslhhiabbtkgk', 'kykllhhiaabbbkyk', 'kwkshhiabbbdtkwk',
+        'kyklhiabbbdtlkyk', 'kgktiabbbdtllkgk', '.kykbbbdtllhkyk.', '.kggktdlllhkggk.',
+        '..kyggkttkggyk..', '...kkggwwggkk...', '.....kkggkk.....', '.......kk.......',
     ]),
 }
 
-ALTAR_TOP = [
-    'kkkkkkkkkkkkkkkk', 'knnnnnnnnnnnnnnk', 'knyyyyyyyyyyyynk', 'knyddddddddddynk',
-    'knydttttttttdynk', 'knydtlllllltdynk', 'knydtlssssltdynk', 'knydtlsyysltdynk',
-    'knydtlsyysltdynk', 'knydtlssssltdynk', 'knydtlllllltdynk', 'knydttttttttdynk',
-    'knyddddddddddynk', 'knyyyyyyyyyyyynk', 'knnnnnnnnnnnnnnk', 'kkkkkkkkkkkkkkkk',
-]
-ALTAR_TOP_LIT = [
-    'kkkkkkkkkkkkkkkk', 'knyyyyyyyyyyyynk', 'knywwwwwwwwwwynk', 'knywllllllllwynk',
-    'knywlsssssslwynk', 'knywlswwwwslwynk', 'knywlswsswslwynk', 'knywlswsswslwynk',
-    'knywlswsswslwynk', 'knywlswsswslwynk', 'knywlswwwwslwynk', 'knywlsssssslwynk',
-    'knywllllllllwynk', 'knywwwwwwwwwwynk', 'knyyyyyyyyyyyynk', 'kkkkkkkkkkkkkkkk',
-]
-ALTAR_SIDE = [
-    'kkkkkkkkkkkkkkkk', 'knyyyyyyyyyyyynk', 'knnnnnnnnnnnnnnk', 'knnddddddddddnkk',
-    'knndttllllttdnkk', 'knndtllsslltdnkk', 'knndttllllttdnkk', 'knnddddddddddnkk',
-    'knnnnnnyynnnnnnk', 'knnnnyywwyynnnnk', 'knnnnnnyynnnnnnk', 'knnddddddddddnkk',
-    'knndbbbbbbbbdnkk', 'knnnnnnnnnnnnnnk', 'kggggggggggggggk', 'kkkkkkkkkkkkkkkk',
-]
-ALTAR_SIDE_LIT = [
-    'kkkkkkkkkkkkkkkk', 'knywwwwwwwwwwynk', 'knnnnnnnnnnnnnnk', 'knndllllllllldkk',
-    'knndlssssssldnkk', 'knndlswwwwsldnkk', 'knndlssssssldnkk', 'knndllllllllldkk',
-    'knnnnnnwwnnnnnnk', 'knnnnwwsswwnnnnk', 'knnnnnnwwnnnnnnk', 'knndllllllllldkk',
-    'knndttttttttdnkk', 'knnnnnnnnnnnnnnk', 'kyyyyyyyyyyyyyyk', 'kkkkkkkkkkkkkkkk',
-]
 
-PYLON_TOP = [
-    'kkkkkkkkkkkkkkkk', 'knnddddddddddnkk', 'kndttttttttttdnk', 'kndtlllllllttdnk',
-    'kndtlssssssltdnk', 'kndtlssyyssltdnk', 'kndtlsywwysltdnk', 'kndtlsywwysltdnk',
-    'kndtlsywwysltdnk', 'kndtlsywwysltdnk', 'kndtlssyyssltdnk', 'kndtlssssssltdnk',
-    'kndtlllllllttdnk', 'kndttttttttttdnk', 'knnddddddddddnkk', 'kkkkkkkkkkkkkkkk',
-]
-PYLON_SIDE = [
-    'kkkkkkkkkkkkkkkk', 'knyyyyyyyyyyyynk', 'knndddttttdddnkk', 'knnddttllttddnkk',
-    'knnddttllttddnkk', 'knnddttllttddnkk', 'knnddttllttddnkk', 'knndddttttdddnkk',
-    'knnddttllttddnkk', 'knnddttllttddnkk', 'knnddttllttddnkk', 'knnddttllttddnkk',
-    'knndddttttdddnkk', 'knnnnnnnnnnnnnnk', 'kggggggggggggggk', 'kkkkkkkkkkkkkkkk',
-]
-PYLON_SIDE_LIT = [
-    'kkkkkkkkkkkkkkkk', 'knywwwwwwwwwwynk', 'knnddllssllndnkk', 'knnddlsssslddnkk',
-    'knnddlswsslddnkk', 'knnddlswsslddnkk', 'knnddlswsslddnkk', 'knnddlsssslddnkk',
-    'knnddlswsslddnkk', 'knnddlswsslddnkk', 'knnddlswsslddnkk', 'knnddlsssslddnkk',
-    'knnddllssllndnkk', 'knnnnnnnnnnnnnnk', 'kyyyyyyyyyyyyyyk', 'kkkkkkkkkkkkkkkk',
-]
+def _mirror(*rows):
+    return [row + row[::-1] for row in rows]
 
-TROPHY_TOP = [
-    'kkkkkkkkkkkkkkkk', 'knyyyyyyyyyyyynk', 'knywwwwwwwwwwynk', 'knywkkkkkkkkwynk',
-    'knywkmmmmmmkwynk', 'knywkmppppmkwynk', 'knywkmpwwpmkwynk', 'knywkmpwwpmkwynk',
-    'knywkmpwwpmkwynk', 'knywkmpwwpmkwynk', 'knywkmppppmkwynk', 'knywkmmmmmmkwynk',
-    'knywkkkkkkkkwynk', 'knywwwwwwwwwwynk', 'knyyyyyyyyyyyynk', 'kkkkkkkkkkkkkkkk',
-]
-TROPHY_SIDE = [
-    'kkkkkkkkkkkkkkkk', 'knyyyyyyyyyyyynk', 'knmmmmmmmmmmmmnk', 'knmvvvvvvvvvvmkk',
-    'knmvvppwwppvvmkk', 'knmvvpwwwwpvvmkk', 'knmvvppwwppvvmkk', 'knmvvvvvvvvvvmkk',
-    'knmmmmnyynmmmmnk', 'knmmmyywwyymmmnk', 'knmmmmnyynmmmmnk', 'knmvvvvvvvvvvmkk',
-    'knmmmmmmmmmmmmnk', 'kggggggggggggggk', 'kyyyyyyyyyyyyyyk', 'kkkkkkkkkkkkkkkk',
-]
+
+def _tile(*quadrant):
+    return _mirror(*quadrant, *reversed(quadrant))
+
+
+def _lit(rows, glow):
+    # Illuminate only the inlay, leaving the carved stone border intact.
+    colors = str.maketrans('dbtlgoy', glow + 'ygy')
+    return [row.translate(colors) for row in rows]
+
+
+ALTAR_TOP = _tile(
+    'nauuuuun', 'ayggnngg', 'ugankkgy', 'ugnkdbkb',
+    'unkdbtkd', 'unkbtkgb', 'uggkkgyt', 'ngybdbtl',
+)
+ALTAR_SIDE = _mirror(
+    'naaauuui', 'ugaaaggy', 'ankkokkn', 'knkkaddk',
+    'uankdbbk', 'unbkkdtb', 'unkbbkkt', 'nkgkbtkg',
+    'nkogkkgy', 'unkddkgb', 'unbdkakt', 'uankdbdk',
+    'knkkaaan', 'agggkkgg', 'ngooggyy', 'kknnnnnn',
+)
+PYLON_TOP = _tile(
+    'knauuank', 'nkgddgkn', 'agkyykgb', 'udykkytb',
+    'udykdkdb', 'agkykkdt', 'nkgtddbt', 'knbbbtll',
+)
+PYLON_SIDE = _mirror(
+    'nnuaaatl', 'nnnuiahh', 'nnnaknaa', 'nnnkaadb',
+    'nnnkuhkd', 'nnnkaubk', 'nnnknkdt', 'nnnkaatl',
+    'nnnknkdt', 'nnnkaubk', 'nnnkuhkd', 'nnnkaadb',
+    'nnnknaaa', 'naiuuuui', 'nagoonna', 'knnnnnnn',
+)
+
+TROPHY_TOP = _tile(
+    'knggyggk', 'ngyokogy', 'gykmmkgy', 'gomvpkmg',
+    'ykmpkygv', 'gokkygyp', 'gggmgykw', 'kyygvpws',
+)
+TROPHY_SIDE = _mirror(
+    'nuiggyww', 'angooggo', 'ogkmmvkg', 'kmgkvgkg',
+    'nmypggky', 'nmkgygkp', 'nmvkggpw', 'nmpvkyws',
+    'nmvkgypw', 'nmkgggkp', 'nmgkvpkg', 'kogkmvmk',
+    'ngygkkgg', 'gyogyyww', 'oggggooo', 'kknnnnnn',
+)
 
 EFFECT_FROST_MARK = [
     '..................', '........kk........', '.......kllk.......', '......klsslk......',
@@ -239,9 +264,11 @@ def write_all(z, voice_captions):
         _item_pixel(z, key, rows, handheld=handheld)
 
     # 2. Block textures, blockstates & block-item models
-    _block_assets(z, 'frost_altar', ALTAR_TOP, ALTAR_SIDE, ALTAR_TOP_LIT, ALTAR_SIDE_LIT)
-    _block_assets(z, 'storm_pylon', PYLON_TOP, PYLON_SIDE, ALTAR_TOP_LIT, PYLON_SIDE_LIT)
+    _block_assets(z, 'frost_altar', ALTAR_TOP, ALTAR_SIDE, 'tlss')
+    _block_assets(z, 'storm_pylon', PYLON_TOP, PYLON_SIDE, 'vpls')
     _block_assets(z, 'dragon_trophy', TROPHY_TOP, TROPHY_SIDE)
+    _stamp(z, 'data/minecraft/tags/block/mineable/pickaxe.json',
+           {'replace': False, 'values': [f'jixue:{name}' for name in MODELS]})
 
     # 3. Mob effect 18x18 icons
     z.writestr('assets/jixue/textures/mob_effect/frost_mark.png', _png_from_rows(EFFECT_FROST_MARK))

@@ -1,5 +1,7 @@
 package dev.jixue;
 
+import java.util.Comparator;
+import java.util.List;
 import java.util.UUID;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
@@ -12,7 +14,9 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.monster.Monster;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.ValueInput;
@@ -85,8 +89,7 @@ public final class StormWispEntity extends Monster {
             discard();
             return;
         }
-        ServerPlayer target = level.getPlayers(p -> !p.isCreative() && !p.isSpectator() && p.isAlive()
-                && p.distanceToSqr(this) < 48 * 48).stream().findFirst().orElse(null);
+        LivingEntity target = pickTarget(level, owner);
         Vec3 anchor = target != null ? target.position() : owner.position();
         orbitPhase += 0.055;
         Vec3 desired = new Vec3(anchor.x + Math.cos(orbitPhase) * 6.8, anchor.y + 3.4 + Math.sin(orbitPhase * 1.6) * 0.9,
@@ -109,20 +112,34 @@ public final class StormWispEntity extends Monster {
             Vec3 from = position().add(0, 0.5, 0);
             Vec3 to = target.getEyePosition();
             LightningBeam.send(level, from, to);
-            boolean blocking = target.isUsingItem()
-                    && (target.getUseItem().is(Items.SHIELD) || target.getUseItem().is(ModItems.MIRROR_AEGIS))
-                    && target.getTicksUsingItem() <= 10;
-            if (blocking) {
+            if (target instanceof ServerPlayer sp && sp.isUsingItem()
+                    && (sp.getUseItem().is(Items.SHIELD) || sp.getUseItem().is(ModItems.MIRROR_AEGIS))
+                    && sp.getTicksUsingItem() <= 10) {
                 // Deflecting the wisp's beam instantly shatters the wisp into dragon backlash!
-                level.playSound(null, target.getX(), target.getY(), target.getZ(), SoundEvents.ANVIL_LAND,
+                level.playSound(null, sp.getX(), sp.getY(), sp.getZ(), SoundEvents.ANVIL_LAND,
                         SoundSource.PLAYERS, 0.85F, 1.52F);
-                triggerBacklash(level, target);
+                triggerBacklash(level, sp);
                 discard();
             } else {
                 target.hurtServer(level, level.damageSources().mobAttack(this), 6.0F);
                 ModEffects.applyFrostMark(target, 100, 1);
             }
         }
+    }
+
+    private LivingEntity pickTarget(ServerLevel level, WhiteDragon owner) {
+        LivingEntity ownerTarget = owner.currentTarget(level);
+        if (ownerTarget != null && ownerTarget.isAlive() && ownerTarget.distanceToSqr(this) < 48 * 48)
+            return ownerTarget;
+        List<LivingEntity> list = level.getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(42),
+                e -> e.isAlive() && !e.isSpectator() && e.isAttackable()
+                        && !(e instanceof WhiteDragon) && !(e instanceof StormWispEntity)
+                        && !(e instanceof ArmorStand) && !Regent.isMaiden(e)
+                        && !(e instanceof Player p && (p.isCreative() || p.isSpectator())));
+        if (list.isEmpty())
+            return null;
+        return list.stream().min(Comparator.comparingDouble(e -> CombatMechanics.targetPriorityScore(
+                distanceToSqr(e), false, false, e instanceof Player, e.getMaxHealth()))).orElse(null);
     }
 
     @Override

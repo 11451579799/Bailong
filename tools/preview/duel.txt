@@ -1,0 +1,20 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing false
+gamerule minecraft:advance_time false
+time set 1000
+gamemode creative @a
+setblock 0 109 0 minecraft:stone
+tp @a 0.5 110 0.5 0 0
+WAIT 800
+execute as @p at @s run jixue sanctum
+WAIT 800
+tp @a 0.5 111 19.5 0 5
+effect give @a minecraft:resistance 200 4 true
+effect give @a minecraft:regeneration 200 4 true
+attribute @p minecraft:knockback_resistance base set 1
+gamemode survival @a
+RELIC_TRIAL
+item replace entity @p weapon.mainhand with jixue:eclipse_edict
+WAIT 1250
+DUEL battle
+PIC victory

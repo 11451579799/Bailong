@@ -27,15 +27,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plans", nargs="*", type=Path)
     parser.add_argument("--fresh", action="store_true", help="Use a new separate world instead of the shared sandbox")
+    parser.add_argument("--shader", help="Local shader ZIP name from the selected instance. Uses isolated Iris settings.")
     parser.add_argument("--crop", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
     args = parser.parse_args()
     plans = [p.read_text("utf-8-sig") for p in args.plans] or [DEFAULT]
     import build as b
     from PIL import Image
     subprocess.run([sys.executable, "-B", "tools/dev.py"], check=True)
-    game = b.out / "preview"
+    game = b.out / ("preview-iris" if args.shader else "preview")
     mods = game / "mods"
     mods.mkdir(parents=True, exist_ok=True)
+    if args.shader:
+        pack = Path(args.shader)
+        if pack.name != args.shader or pack.suffix.lower() != ".zip" or not (b.ver/"shaderpacks"/pack).is_file():
+            parser.error("--shader requires an installed shader ZIP filename")
+        for mod in ("sodium", "iris"):
+            jars = list((b.ver/"mods").glob(f"*{mod}-fabric-*.jar"))
+            if len(jars) != 1:
+                parser.error(f"Expected one installed {mod} JAR")
+            shutil.copyfile(jars[0], mods/(mod+".jar"))
+        (game/"shaderpacks").mkdir(exist_ok=True)
+        (game/"config").mkdir(exist_ok=True)
+        shutil.copyfile(b.ver/"shaderpacks"/pack, game/"shaderpacks"/pack)
+        (game/"config"/"iris.properties").write_text(f"enableShaders=true\nshaderPack={pack.name}\n", encoding="utf8")
     run = str(time.time_ns())
     frames, commands = [], []
     for plan in plans:
@@ -43,6 +57,15 @@ def main():
             line = raw.strip()
             if not line or line.startswith("#") or line == "QUIT":
                 continue
+            if line == "RELIC_TRIAL" and not args.fresh:
+                parser.error("RELIC_TRIAL requires --fresh")
+            if line.startswith("DUEL "):
+                if not shutil.which("ffmpeg"):
+                    parser.error("DUEL requires ffmpeg on PATH")
+                if not args.fresh or not re.fullmatch(r"DUEL [A-Za-z0-9_-]+", line):
+                    parser.error("Use --fresh and DUEL name")
+                line = "DUEL " + run + "-" + line[5:]
+                print("Recording", game/(line[5:] + ".mp4"), flush=True)
             if line.startswith("PIC "):
                 if not re.fullmatch(r"PIC [\w-]+", line):
                     parser.error("PIC expects a simple filename without extension")
@@ -90,11 +113,14 @@ lang:zh_cn
         if args.fresh:
             cmd.insert(1, "-Djixue.preview.fresh=true")
         with log.open("wb") as stream:
-            proc = subprocess.run(cmd, cwd=game, stdout=stream, stderr=subprocess.STDOUT, timeout=180)
+            proc = subprocess.run(cmd, cwd=game, stdout=stream, stderr=subprocess.STDOUT, timeout=300 if any(c.startswith("DUEL ") for c in commands) else 180)
         output = log.read_text("utf8", errors="replace")
         if proc.returncode or "JIXUE_PREVIEW_PASS" not in output:
             print("\n".join(output.splitlines()[-15:]))
-            sys.exit(f"Preview failed. See {log}")
+            sys.exit(f"Preview failed (exit {proc.returncode}). See {log}")
+        for line in output.splitlines():
+            if "DUEL_PASS" in line or "RELIC_PASS" in line:
+                print(line.split("]: ")[-1])
         print("World", "reused" if "JIXUE_WORLD_REUSE" in output else "created")
         for frame in frames:
             with Image.open(frame) as im:

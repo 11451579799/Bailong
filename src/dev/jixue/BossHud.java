@@ -32,6 +32,8 @@ public final class BossHud {
     private static int activePhase = 1;
     private static int activeStance, activeStagger, activePosture, activeClock;
     private static Battle.Move activeMove;
+    private static String warning;
+    private static int warningTicks;
     private static Vec3 activeBossPos = Vec3.ZERO;
     private static boolean activeJade = true, activeAscended;
     private static boolean bossVisible, otherBars;
@@ -153,6 +155,8 @@ public final class BossHud {
         activePosture = nearest.posture();
         activeMove = Battle.Move.fromCast(nearest.casting());
         activeClock = nearest.clock();
+        warningTicks = Presentation.warningTicks(activeMove, activeClock);
+        warning = warningTicks > 0 ? activeMove.title + " · " + Presentation.evadeHint(activeMove, activeClock) : null;
         MODEL.syncHealth(health, maxHealth, 0.05);
         MODEL.syncStance(activeStance, activeStagger, 0.05);
         double distance = Math.sqrt(bestD2);
@@ -168,14 +172,15 @@ public final class BossHud {
                 mc.level.addParticle(net.minecraft.core.particles.ParticleTypes.END_ROD, p.x, p.y, p.z, 0, 0.01, 0);
             }
         }
-        // Close high-speed swoop aerodynamic camera buffeting
+        // Close high-speed aerial dive / swoop aerodynamic camera buffeting
         Battle.Move move = activeMove;
-        if (bossVisible && whooshCooldown == 0 && bestD2 < 11.5 * 11.5
-                && (move == Battle.Move.DASH || move == Battle.Move.LANCE || move == Battle.Move.TAIL)
-                && activeClock >= 0 && activeClock <= 12) {
+        if (bossVisible && whooshCooldown == 0 && bestD2 < 14.5 * 14.5
+                && (move == Battle.Move.DASH || move == Battle.Move.LANCE || move == Battle.Move.TAIL
+                        || move == Battle.Move.WAVE || move == Battle.Move.ECLIPSE)
+                && activeClock >= 0 && activeClock <= 16) {
             whooshCooldown = 14;
-            double fall = Presentation.distanceFalloff(distance, 13.0);
-            CameraImpulse.addDirect(0.55 * fall, 13.0, 6.2, 0.85 * fall, 0.9);
+            double fall = Presentation.distanceFalloff(distance, 15.5);
+            CameraImpulse.addDirect(0.78 * fall, 12.0, 5.6, 1.15 * fall, 1.05);
         }
     }
 
@@ -208,7 +213,7 @@ public final class BossHud {
         }
         if (MODEL.hitConfirmAlpha() > 0.01)
             drawCrosshairConfirm(g, w, h);
-        if (MODEL.bannerAlpha() > 0.01)
+        if (MODEL.bannerAlpha() > 0.04)
             drawBanner(g, mc.font, hudWidth, h);
     }
 
@@ -299,9 +304,6 @@ public final class BossHud {
         int x = (screenW - barW) / 2;
         int y = 16;
 
-        // Subtle atmospheric header wash behind title
-        g.fillGradient(x - 10, 2, x + barW + 10, y + barH + 14, 0x55081018, 0x00081018);
-
         // Title & Phase Header (drawn cleanly in separate color segments so accent stays vivid)
         String phaseTitle = WhiteDragon.phaseTitle(activePhase);
         int accent = activeAscended ? 0xFFE6A4FF
@@ -325,6 +327,11 @@ public final class BossHud {
                 && activeClock < Battle.AFTERSHOCK) {
             badge = "⚡ 裂地回雷";
             badgeColor = 0xFF8EF4FF;
+        } else if (warning != null) {
+            badge = warning;
+            if (font.width(namePart) + font.width(badge) + 4 > barW)
+                badge = Presentation.evadeHint(move, activeClock);
+            badgeColor = warningTicks <= 6 ? 0xFFFF9F80 : 0xFFFFE5A7;
         }
         int right = x + barW;
         if (badge != null) {
@@ -428,9 +435,10 @@ public final class BossHud {
         // Expanding center-outward calligraphic divider lines
         int maxHalf = MODEL.bannerVictory ? Math.min(180, screenW / 3) : Math.min(128, screenW / 4);
         int half = (int) Math.round(maxHalf * expand);
-        int lineCol = argb(MODEL.bannerAccent, alpha * 0.82);
-        int tipCol = argb(0xFFFFFF, alpha * 0.90);
-        if (half > 2) {
+        double lineAlpha = alpha * Presentation.smooth((alpha - 0.04) / 0.14);
+        int lineCol = argb(MODEL.bannerAccent, lineAlpha * 0.82);
+        int tipCol = argb(0xFFFFFF, lineAlpha * 0.90);
+        if (half > 2 && lineAlpha > 0.02) {
             g.fill(cx - half, cy - 12, cx + half, cy - 11, lineCol);
             g.fill(cx - half, cy + 12, cx + half, cy + 13, lineCol);
             // Center diamond accent

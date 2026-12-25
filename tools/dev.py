@@ -20,7 +20,7 @@ CACHE = ROOT / "build/dev"
 STATE = CACHE / "state.json"
 LOG = CACHE / "latest.log"
 CLIENT = {"BossAtmosphere", "BossHud", "CameraImpulse", "EclipseIce", "FrostArt",
-          "FrostFloor", "JixueClient", "JixueRenderers", "PlanScreen"}
+          "FrostFloor", "IrisCompat", "JixueClient", "JixueRenderers", "PlanScreen", "VoxelDraw"}
 
 def digest(path):
     if not path.is_file():

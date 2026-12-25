@@ -37,6 +37,23 @@ final class PursuitPath {
         return speed + .76 * (v - speed) * alignment * space;
     }
 
+    // Limit the combined effect of braking thrust and drag along the old course.
+    // Interpolate the entire impulse so a reversal cannot turn lost speed into sideways speed.
+    static Vec3 brake(Vec3 previous, Vec3 proposed, boolean powered) {
+        double sq = previous.lengthSqr();
+        if (sq < 1e-8)
+            return proposed;
+        double loss = sq - previous.dot(proposed);
+        double speed = Math.sqrt(sq);
+        double budget = speed * (powered ? .074 + .155 * speed : .032 + .080 * speed);
+        return loss <= budget ? proposed : previous.lerp(proposed, budget / loss);
+    }
+
+    static Vec3 drift(Vec3 velocity) {
+        double speed = velocity.horizontalDistance();
+        return velocity.horizontal().scale(Math.min(4.0, 7.0 / Math.max(.01, speed)));
+    }
+
     static Vec3 lead(Vec3 velocity, Vec3 path) {
         Vec3 v = velocity.horizontal(), p = path.horizontal();
         if (p.lengthSqr() < .01)

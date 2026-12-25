@@ -39,6 +39,9 @@ final class FlightTest {
         testGlideAndSweep();
         testRoarAndHit();
         testCrown();
+        testBodyFollowsHead();
+        testCombatPresenceAndPosture();
+        testClientRenderThroughput();
     }
 
     private static void testSnapshotIsolation() {
@@ -268,6 +271,24 @@ final class FlightTest {
 
     private static void testCruise() {
         Vec3 velocity = new Vec3(0, 0, .6), ahead = new Vec3(0, 0, 9);
+        for (boolean powered : new boolean[] { false, true }) {
+            Vec3 v = velocity;
+            double drift = 0;
+            int ticks = 0;
+            while (v.lengthSqr() > 1e-8 && ticks++ < 24) {
+                Vec3 slow = PursuitPath.brake(v, Vec3.ZERO, powered);
+                if (slow.z < 0 || slow.z >= v.z || v.z - slow.z > (powered ? .168 : .081))
+                    throw new AssertionError("Abrupt braking: " + v + " -> " + slow);
+                v = slow;
+                drift += v.z;
+            }
+            if (ticks > 20 || drift < (powered ? .8 : 2.0))
+                throw new AssertionError("Unexpected stopping distance " + drift);
+        }
+        if (PursuitPath.brake(velocity, velocity.scale(-1), false).z < .51
+                || PursuitPath.drift(new Vec3(3, -1, 0)).length() > 7.001
+                || !PursuitPath.brake(Vec3.ZERO, ahead, true).equals(ahead))
+            throw new AssertionError("Momentum lost on reversal or takeoff");
         double coast = PursuitPath.coast(ahead, velocity, .32, 3);
         if (!(coast > .32 && coast < .6 && PursuitPath.coast(ahead.scale(-1), velocity, .32, 3) == .32
                 && PursuitPath.coast(new Vec3(0, 0, 2), velocity, .32, 3) == .32))
@@ -1195,6 +1216,32 @@ final class FlightTest {
             previous = point;
         }
         System.out.println("SwimCadence: steady=" + slow + " faster=" + fast);
+
+        // 4. Cast entry must not snap: bound the change of per-tick head rotation (angular acceleration).
+        Flight entryRig = new Flight();
+        Vec3 entryPos = new Vec3(0, 82, 0);
+        int frostId = Battle.Move.FROST.ordinal() + 1;
+        Quaternionf prevHeadRot = null;
+        float maxStep = 0f, maxStepChange = 0f, prevStep = Float.NaN;
+        for (int t = 0; t <= 26; t++) {
+            entryPos = entryPos.add(0, 0, 0.32);
+            int clk = t - 20;
+            entryRig.advanceClient(entryPos, 0f, t, frostId, clk, null, 0, 0f, entryPos.add(4, -6, 12));
+            Quaternionf hr = new Quaternionf(entryRig.interpolateClient(entryPos, 1f).pose().r()[Flight.HEAD]);
+            if (clk >= -3 && clk <= 4 && prevHeadRot != null) {
+                float dot = Math.min(1f, Math.abs(prevHeadRot.dot(hr)));
+                float step = (float) Math.toDegrees(2.0 * Math.acos(dot));
+                maxStep = Math.max(maxStep, step);
+                if (!Float.isNaN(prevStep))
+                    maxStepChange = Math.max(maxStepChange, Math.abs(step - prevStep));
+                prevStep = step;
+            }
+            prevHeadRot = hr;
+        }
+        System.out.println("CastEntryInertia: maxStep=" + maxStep + ", maxStepChange=" + maxStepChange);
+        if (maxStep > 7.5f || maxStepChange > 3.0f)
+            throw new AssertionError("Abrupt cast-entry head rotation: maxStep=" + maxStep + " maxStepChange="
+                    + maxStepChange);
     }
 
     /** Verifies 3D corkscrew spine banking vs ground-skim leveling, vertical question-mark coil roar, and staggered head-low recovery. */
@@ -1567,12 +1614,19 @@ final class FlightTest {
 
     /** Verifies windup-only astrolabe halo alpha, directional facing policy, and head focus isolation. */
     private static void testHaloAndFacingPolicy() {
-        if (FrostArt.windupHaloAlpha(null, -10, 1) != 0.0)
+        if (FrostArt.windupHaloAlpha(null, -10, 1, false) != 0.0)
             throw new AssertionError("Halo should be invisible outside moves");
-        double windupAlpha = FrostArt.windupHaloAlpha(Battle.Move.FROST, -12, 1);
+        int wind = Battle.windupTicks(Battle.Move.HAIL, 3, true);
+        if (FrostArt.windupHaloAlpha(Battle.Move.HAIL, -wind, 3, true) != 0
+                || FrostArt.hailHeight(-wind, 3, true) != FrostArt.hailHeight(1, 3, true)
+                || FrostArt.hailHeight(6, 3, true) <= FrostArt.hailHeight(11, 3, true)
+                || FrostArt.hailHeight(0, 3, true) != FrostArt.hailHeight(Battle.HAIL_REPEAT, 3, true)
+                || FrostArt.hailPulse(Battle.HAIL_REPEAT) != 0 || !Battle.Move.HAIL.pulse(Battle.HAIL_REPEAT))
+            throw new AssertionError("Hail telegraph must descend for both strikes");
+        double windupAlpha = FrostArt.windupHaloAlpha(Battle.Move.FROST, -12, 1, false);
         if (windupAlpha <= 0.75)
             throw new AssertionError("Halo should shine during windup: " + windupAlpha);
-        if (FrostArt.windupHaloAlpha(Battle.Move.FROST, 6, 1) != 0.0)
+        if (FrostArt.windupHaloAlpha(Battle.Move.FROST, 6, 1, false) != 0.0)
             throw new AssertionError("Halo should fade out shortly after windup ends");
 
         for (Battle.Move m : Battle.Move.values()) {
@@ -1606,5 +1660,231 @@ final class FlightTest {
             throw new AssertionError("Invalid skull basis vectors: " + sf + " / " + su);
         System.out
                 .println("Halo+Facing: windupAlpha=" + windupAlpha + ", nonDirX=" + nonDirFwd.x + ", dirX=" + dirFwd.x);
+    }
+
+    /** Verifies post-aggro sovereign combat posture: instant eye opening, tangential predatory gaze, faster swim cadence, martial snarl, and full kinematic safety. */
+    private static void testCombatPresenceAndPosture() {
+        Flight calm = new Flight(), battle = new Flight();
+        Vec3 center = new Vec3(0, 76, 0);
+        // Phase 1 tangential orbit: dragon circles around a target at `center` while flying sideways
+        float calmDotSum = 0f, battleDotSum = 0f;
+        float calmSwim = 0f, battleSwim = 0f;
+        for (int i = 0; i < 80; i++) {
+            double ang = i * 0.065;
+            Vec3 pos = new Vec3(center.x + 12.0 * Math.cos(ang), 80.0, center.z + 12.0 * Math.sin(ang));
+            double dx = -Math.sin(ang), dz = Math.cos(ang);
+            float yaw = (float) Math.toDegrees(Math.atan2(-dx, dz));
+            Vec3 foeEye = center.add(0, 1.62, 0);
+            calm.expression(1, false, false, false);
+            battle.expression(1, false, true, false);
+            calm.advanceClient(pos, yaw, i, 0, -500, null, 0, yaw, foeEye);
+            battle.advanceClient(pos, yaw, i, 0, -500, null, 0, yaw, foeEye);
+            if (i >= 45) {
+                Vector3f toFoe = new Vector3f((float) (foeEye.x - pos.x),
+                        (float) (foeEye.y - (pos.y + Flight.RENDER_Y_OFFSET)), (float) (foeEye.z - pos.z)).normalize();
+                calmDotSum += calm.headForward().dot(toFoe);
+                battleDotSum += battle.headForward().dot(toFoe);
+                calmSwim += calm.lastSwimSpeedMul();
+                battleSwim += battle.lastSwimSpeedMul();
+            }
+        }
+        if (calm.lid(1) < 0.90f || battle.lid(1) > 0.02f)
+            throw new AssertionError("Engaged dragon failed to open eyes in P1: calm=" + calm.lid(1) + " battle="
+                    + battle.lid(1));
+        if (battle.combatLevel() < 0.95f || calm.combatLevel() > 0.01f)
+            throw new AssertionError("Combat spring mismatch: battle=" + battle.combatLevel() + " calm="
+                    + calm.combatLevel());
+        if (battleDotSum <= calmDotSum + 1.5f)
+            throw new AssertionError("Engaged tangential gaze too weak: calm=" + calmDotSum + " battle="
+                    + battleDotSum);
+        if (battleSwim <= calmSwim * 1.05f)
+            throw new AssertionError("Engaged combat swim cadence did not intensify: calm=" + calmSwim + " battle="
+                    + battleSwim);
+
+        // Engaged Phase 3 Ascended combat casts: martial jaw snarl + zero self-clipping / socket drift / twitch spam
+        Flight asc = new Flight();
+        asc.expression(3, false, true, true);
+        Vec3 pos = new Vec3(0, 82, 0);
+        int tick = 0;
+        float maxWindupSnarl = 0f, maxSpacingErr = 0f, maxSelfRatio = 0f, minSocketCos = 1f, maxMidAccel = 0f;
+        float minCombatSpineCos = 1f;
+        Vector3f prevMid = null, prev2Mid = null;
+        for (Battle.Move m : new Battle.Move[] { Battle.Move.THUNDER, Battle.Move.STAR, Battle.Move.DASH,
+                Battle.Move.WAVE, Battle.Move.FROST, Battle.Move.ECLIPSE }) {
+            for (int c = -m.wind; c <= m.duration() + 6; c++) {
+                pos = pos.add(0.24 * Math.sin(tick * 0.05), 0.08 * Math.cos(tick * 0.07), 0.34);
+                asc.hurtTime((tick % 3) == 0 ? 10 : 8); // Rapid hit spam must not cause violent spine twitching
+                asc.advanceClient(pos, (float) (20 * Math.sin(tick * 0.04)), tick++, m.ordinal() + 1, c, null, 0, 0f,
+                        pos.add(4, -6, 8));
+                if (c >= -10 && c <= -3)
+                    maxWindupSnarl = Math.max(maxWindupSnarl, asc.jawOpen());
+                for (int k = 1; k < Flight.LINKS; k++)
+                    maxSpacingErr = Math.max(maxSpacingErr,
+                            Math.abs(asc.vertebra(k).distance(asc.vertebra(k - 1)) - Flight.length[k]));
+                Vector3f midWorld = asc.vertebra(40).add((float) pos.x, (float) pos.y, (float) pos.z);
+                if (prevMid != null && prev2Mid != null && tick > 25) {
+                    float ax = midWorld.x - 2f * prevMid.x + prev2Mid.x;
+                    float ay = midWorld.y - 2f * prevMid.y + prev2Mid.y;
+                    float az = midWorld.z - 2f * prevMid.z + prev2Mid.z;
+                    maxMidAccel = Math.max(maxMidAccel, (float) Math.sqrt(ax * ax + ay * ay + az * az));
+                }
+                prev2Mid = prevMid;
+                prevMid = midWorld;
+                if (tick > 15) {
+                    Vector3f d01 = new Vector3f(asc.vertebra(1)).sub(asc.vertebra(0)).normalize();
+                    minSocketCos = Math.min(minSocketCos, asc.neckExit().dot(d01));
+                    for (int k = 1; k < Flight.LINKS - 1; k++) {
+                        Vector3f da = new Vector3f(asc.vertebra(k)).sub(asc.vertebra(k - 1)).normalize();
+                        Vector3f db = new Vector3f(asc.vertebra(k + 1)).sub(asc.vertebra(k)).normalize();
+                        minCombatSpineCos = Math.min(minCombatSpineCos, da.dot(db));
+                    }
+                    for (int a = 0; a < Flight.LINKS; a++) {
+                        Vector3f pa = asc.vertebra(a);
+                        for (int b = a + 8; b < Flight.LINKS; b++) {
+                            float d = pa.distance(asc.vertebra(b));
+                            float minD = Flight.BODY_RAD[a] + Flight.BODY_RAD[b];
+                            if (d < minD)
+                                maxSelfRatio = Math.max(maxSelfRatio, (minD - d) / minD);
+                        }
+                    }
+                }
+            }
+        }
+        if (maxWindupSnarl < 0.08f)
+            throw new AssertionError("Engaged combat windup snarl missing: " + maxWindupSnarl);
+        if (maxSpacingErr > 0.0001f || maxSelfRatio > 0.08f || minSocketCos < 0.88f || maxMidAccel > 0.50f
+                || minCombatSpineCos < 0.86f)
+            throw new AssertionError("Engaged combat kinematics invalid: err=" + maxSpacingErr + " self="
+                    + maxSelfRatio + " cos=" + minSocketCos + " spineCos=" + minCombatSpineCos
+                    + " midAccel=" + maxMidAccel);
+        System.out.println("CombatPresence: lid=" + battle.lid(1) + ", gazeGain=" + (battleDotSum - calmDotSum)
+                + ", snarl=" + maxWindupSnarl + ", minSocketCos=" + minSocketCos
+                + ", minSpineCos=" + minCombatSpineCos + ", midAccel=" + maxMidAccel
+                + ", selfPen=" + maxSelfRatio);
+    }
+
+    /** Head leads, body follows: hit flinches and gaze switches start at the skull and propagate back with delay. */
+    private static void testBodyFollowsHead() {
+        // A. Hit spam on a straight engaged glide must not shudder the shoulders.
+        Flight hit = new Flight();
+        hit.expression(3, false, true, true);
+        Vec3 pos = new Vec3(0, 96, 0);
+        Vector3f[] prev = null, prev2 = null;
+        float calmAccel = 0f, hitAccel = 0f;
+        for (int t = 0; t < 160; t++) {
+            pos = pos.add(0, 0, 0.40);
+            if (t >= 60)
+                hit.hurtTime((t % 3) == 0 ? 10 : 8);
+            hit.advanceClient(pos, 0f, t, 0, -500, null, 0, 0f, pos.add(0, -8, 14));
+            Vector3f[] cur = new Vector3f[21];
+            for (int k = 6; k <= 20; k++)
+                cur[k] = hit.vertebra(k).add((float) pos.x, (float) pos.y, (float) pos.z);
+            if (prev != null && prev2 != null) {
+                for (int k = 6; k <= 20; k++) {
+                    float ax = cur[k].x - 2f * prev[k].x + prev2[k].x;
+                    float ay = cur[k].y - 2f * prev[k].y + prev2[k].y;
+                    float az = cur[k].z - 2f * prev[k].z + prev2[k].z;
+                    float acc = (float) Math.sqrt(ax * ax + ay * ay + az * az);
+                    if (t >= 30 && t <= 58)
+                        calmAccel = Math.max(calmAccel, acc);
+                    else if (t >= 63)
+                        hitAccel = Math.max(hitAccel, acc);
+                }
+            }
+            prev2 = prev;
+            prev = cur;
+        }
+
+        // B. Gaze switches: the skull turns first, the neck follows later and by less.
+        Flight gaze = new Flight();
+        gaze.expression(3, false, true, true);
+        pos = new Vec3(0, 96, 0);
+        float[] headYaw = new float[240], neckYaw = new float[240], upperNeckYaw = new float[240];
+        for (int t = 0; t < 240; t++) {
+            pos = pos.add(0, 0, 0.40);
+            boolean right = t >= 40 && ((t - 40) / 30) % 2 == 0;
+            Vec3 eye = pos.add(right ? 12 : -12, -6, 10);
+            gaze.advanceClient(pos, 0f, t, 0, -500, null, 0, 0f, eye);
+            Vector3f sf = Flight.skullForward(gaze.interpolateClient(pos, 1f).pose());
+            headYaw[t] = (float) Math.toDegrees(Math.atan2(-sf.x, sf.z));
+            Vector3f nk = gaze.vertebra(4).sub(gaze.vertebra(12));
+            neckYaw[t] = (float) Math.toDegrees(Math.atan2(-nk.x, nk.z));
+            Vector3f unk = gaze.vertebra(0).sub(gaze.vertebra(6));
+            upperNeckYaw[t] = (float) Math.toDegrees(Math.atan2(-unk.x, unk.z));
+        }
+        float lagSum = 0f;
+        int windows = 0;
+        for (int n = 1; n <= 5; n++) {
+            int start = 40 + 30 * n, end = Math.min(240, 70 + 30 * n);
+            int tHead = start, tNeck = start;
+            float bestHead = -1f, bestNeck = -1f;
+            for (int t = Math.max(1, start); t < end; t++) {
+                float dh = Math.abs(headYaw[t] - headYaw[t - 1]), dn = Math.abs(neckYaw[t] - neckYaw[t - 1]);
+                if (dh > bestHead) {
+                    bestHead = dh;
+                    tHead = t;
+                }
+                if (dn > bestNeck) {
+                    bestNeck = dn;
+                    tNeck = t;
+                }
+            }
+            lagSum += tNeck - tHead;
+            windows++;
+        }
+        float meanLag = lagSum / Math.max(1, windows);
+        float hMin = Float.MAX_VALUE, hMax = -Float.MAX_VALUE, nMin = Float.MAX_VALUE, nMax = -Float.MAX_VALUE;
+        float uMin = Float.MAX_VALUE, uMax = -Float.MAX_VALUE;
+        for (int t = 70; t < 240; t++) {
+            hMin = Math.min(hMin, headYaw[t]);
+            hMax = Math.max(hMax, headYaw[t]);
+            nMin = Math.min(nMin, neckYaw[t]);
+            nMax = Math.max(nMax, neckYaw[t]);
+            uMin = Math.min(uMin, upperNeckYaw[t]);
+            uMax = Math.max(uMax, upperNeckYaw[t]);
+        }
+        float headSwing = hMax - hMin, neckSwing = nMax - nMin, upperNeckSwing = uMax - uMin;
+        float ratio = neckSwing / Math.max(1e-4f, headSwing);
+        float upperRatio = upperNeckSwing / Math.max(1e-4f, headSwing);
+        System.out.println("BodyFollowsHead: calmAccel=" + calmAccel + ", hitAccel=" + hitAccel + ", meanLag="
+                + meanLag + ", headSwing=" + headSwing + ", neckSwing=" + neckSwing + ", ratio=" + ratio
+                + ", upperNeckSwing=" + upperNeckSwing + ", upperRatio=" + upperRatio);
+        if (hitAccel > 1.6f * calmAccel + 0.01f || meanLag < 1.0f || ratio < 0.15f || ratio > 0.85f
+                || upperRatio < 0.25f || upperRatio > 0.95f)
+            throw new AssertionError("Body does not follow head smoothly: calmAccel=" + calmAccel + ", hitAccel="
+                    + hitAccel + ", meanLag=" + meanLag + ", headSwing=" + headSwing + ", neckSwing=" + neckSwing
+                    + ", ratio=" + ratio + ", upperNeckSwing=" + upperNeckSwing + ", upperRatio=" + upperRatio);
+    }
+
+    /** Verifies pooled 60Hz compose & client interpolation throughput without snapshot aliasing. */
+    private static void testClientRenderThroughput() {
+        Flight rig = new Flight();
+        rig.expression(3, false, true, true);
+        Vec3 pos = new Vec3(0, 84, 0);
+        // Warmup JIT
+        for (int i = 0; i < 120; i++) {
+            pos = pos.add(0.28 * Math.cos(i * 0.05), 0.06 * Math.sin(i * 0.07), 0.32 * Math.sin(i * 0.05));
+            rig.advanceClient(pos, i * 3.5f, i, Battle.Move.TAIL.ordinal() + 1, (i % 40) - 20, null, 0, i * 3.5f,
+                    pos.add(6, -5, 6));
+            rig.interpolateClient(pos, 0.5f);
+        }
+        Flight.Pose saved = rig.interpolateClient(pos, 0.4f).pose();
+        Vector3f savedHead = new Vector3f(saved.p()[Flight.HEAD]);
+        Quaternionf savedTipRot = new Quaternionf(saved.r()[Flight.TIP]);
+
+        long t0 = System.nanoTime();
+        for (int i = 120; i < 620; i++) {
+            pos = pos.add(0.28 * Math.cos(i * 0.05), 0.06 * Math.sin(i * 0.07), 0.32 * Math.sin(i * 0.05));
+            rig.advanceClient(pos, i * 3.5f, i, Battle.Move.ECLIPSE.ordinal() + 1, (i % 70) - 20, null, 0, i * 3.5f,
+                    pos.add(6, -5, 6));
+            var rf = rig.interpolateClient(pos, 0.5f);
+            if (!rf.pose().p()[Flight.TIP].isFinite() || !rf.pose().r()[Flight.HEAD].isFinite())
+                throw new AssertionError("Non-finite interpolated client pose at tick " + i);
+        }
+        double msPerTick = (System.nanoTime() - t0) / 1e6 / 500.0;
+        if (saved.p()[Flight.HEAD].distance(savedHead) > 1e-6f
+                || Math.abs(saved.r()[Flight.TIP].dot(savedTipRot)) < 0.999999f)
+            throw new AssertionError("Pooled poseRing mutated previously returned RenderFrame snapshot");
+        System.out.println("ClientRenderThroughput: clientMsPerTick=" + msPerTick);
     }
 }

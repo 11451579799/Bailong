@@ -170,7 +170,7 @@ public final class SelfTest {
         check(Battle.tail(10, 10, -.17));
         check(!Battle.tail(2, 2, -.17) && !Battle.tail(10, 10, .89));
         check(!Battle.tail(10, -10, 0) && !Battle.tail(16, 16, 0));
-        check(new Battle.State(1, 100, 100, 12, 1, false, 0, 0, null, false).local(0) == Battle.Move.TAIL);
+        check(new Battle.State(1, 100, 100, 12, 1, false, 0, 0, null, false).local(0) == Battle.Move.FROST);
         var s = new Battle.State(2, 64, 85, 10, 1, true, 2, 11, Battle.Move.DASH, false);
         var request = JsonParser.parseString(payload(options.getFirst(), s)).getAsJsonObject();
         check(request.size() == 4 && !request.get("store").getAsBoolean() && request.get("stream").getAsBoolean()
@@ -307,6 +307,19 @@ public final class SelfTest {
 
         check(CombatMechanics.isFrostAspect(Move.FROST) && CombatMechanics.isLightningAspect(Move.THUNDER));
 
+        check(Presentation.warningTicks(null, -2) == 0);
+        for (Move move : Move.values()) {
+            check(Presentation.warningTicks(move, -7) == 7 && !Presentation.evadeHint(move, -7).isBlank());
+            for (int t = 0; t < move.duration(); t++) {
+                int ahead = Presentation.warningTicks(move, t);
+                if (ahead != 0 && (ahead < 1 || ahead > 12 || !move.pulse(t + ahead)))
+                    throw new AssertionError("Spurious warning: " + move + " at " + t);
+            }
+        }
+        check(Presentation.warningTicks(Move.HAIL, 1) == Battle.HAIL_REPEAT - 1
+                && Presentation.warningTicks(Move.HAIL, Battle.HAIL_REPEAT) == 0);
+        check(!Presentation.evadeHint(Move.PETAL, -1).equals(Presentation.evadeHint(Move.PETAL, 1)));
+
         // Arena fog tint sanity
         float[] fogP3 = BossAtmosphere.computeFogTint(0.5f, 0.5f, 0.5f, 1.0, 3.0, 0.0);
         float[] fogFlash = BossAtmosphere.computeFogTint(0.5f, 0.5f, 0.5f, 1.0, 3.0, 0.5);
@@ -374,6 +387,114 @@ public final class SelfTest {
                 && CloudseaSanctum.chunkX(c1) < CloudseaSanctum.REGION_CHUNKS - 6);
         int cueHi = Presentation.packCue(99, Presentation.EXECUTION);
         check(Presentation.cueSeq(cueHi) == 99 && Presentation.cueKind(cueHi) == Presentation.EXECUTION);
+
+        // Sovereign Combat Difficulty: windup crispness, posture recovery, guard break, pierce floor, lead
+        check(Battle.windupTicks(Move.TAIL, 1, false) == 45
+                && Battle.windupTicks(Move.TAIL, 2, false) == 40
+                && Battle.windupTicks(Move.TAIL, 3, false) == 35
+                && Battle.windupTicks(Move.TAIL, 3, true) < 35);
+        check(Battle.windupTicks(Move.DASH, 3, true) < Battle.windupTicks(Move.DASH, 3, false));
+        var ascChain = new Battle.Chain();
+        ascChain.next(duel(3, 8, null), 0, Move.FROST, false, false, false, false, false);
+        ascChain.next(duel(3, 8, Move.FROST), 1, null, false, false, false, false, false);
+        check(ascChain.rest(true) < ascChain.rest(false) && ascChain.rest(false) < ascChain.rest());
+        var frostChain = new Battle.Chain();
+        frostChain.next(duel(2, 8, null), 0, Move.FROST, false, false, false, false, false);
+        frostChain.next(duel(2, 8, Move.FROST), 1, Move.TAIL, false, false, false, false, false);
+        check(!frostChain.pending());
+        frostChain.pressAdvantage(false, true);
+        check(frostChain.pending());
+        frostChain.next(duel(2, 8, Move.LANCE), 2, null, false, false, false, false, false);
+        check(!frostChain.pending());
+        frostChain.pressAdvantage(false, true);
+        check(!frostChain.pending()); // capped at 1 extension per opener
+
+        check(CombatMechanics.applyPostureDecay(60, 40, 2, false, false, false) == 60);
+        check(CombatMechanics.applyPostureDecay(60, 100, 2, false, true, false) == 60);
+        check(CombatMechanics.applyPostureDecay(60, 100, 2, false, false, true) == 60);
+        check(CombatMechanics.applyPostureDecay(60, 100, 1, false, false, false) == 56);
+        check(CombatMechanics.applyPostureDecay(60, 100, 3, true, false, false) < 52);
+
+        check(CombatMechanics.breaksPassiveShield(Move.ECLIPSE, 1, false)
+                && CombatMechanics.breaksPassiveShield(Move.TAIL, 2, false)
+                && !CombatMechanics.breaksPassiveShield(Move.TAIL, 1, false)
+                && CombatMechanics.breaksPassiveShield(Move.DASH, 1, true)
+                && !CombatMechanics.breaksPassiveShield(Move.DASH, 1, false));
+        check(CombatMechanics.guardBreakCooldownTicks(Move.ECLIPSE, 3, true)
+                > CombatMechanics.guardBreakCooldownTicks(Move.WAVE, 1, false));
+
+        float p1Pierce = CombatMechanics.elementalPierceFloor(Move.THUNDER, 1, false, false);
+        float p3AscPierce = CombatMechanics.elementalPierceFloor(Move.ECLIPSE, 3, true, false);
+        float disruptedPierce = CombatMechanics.elementalPierceFloor(Move.ECLIPSE, 3, true, true);
+        check(p3AscPierce > p1Pierce && Math.abs(disruptedPierce - p3AscPierce * 0.5F) < 1e-4F);
+        check(CombatMechanics.leadTicks(Move.HAIL, 3, true) > CombatMechanics.leadTicks(Move.HAIL, 1, false)
+                && CombatMechanics.leadTicks(Move.RING, 3, true) == 0.0);
+        check(CombatMechanics.UPDRAFT_HEIGHT >= 15.0);
+        shake.reset();
+        shake.triggerCue(Presentation.DIVE_LOCK, 12.0);
+        shake.advance(0.05);
+        check(shake.sample(1.0, 1.0).fovDeltaDeg() < -0.2f);
+        hud.reset();
+        hud.triggerCue(Presentation.DIVE_LOCK, true, true);
+        check(hud.vignetteAlpha >= 0.35 && hud.currentFlashAlpha() > 0.0);
+
+        // Universal living-entity target priority scoring
+        double sSheep = CombatMechanics.targetPriorityScore(100, false, false, false, 8F);
+        double sZombie = CombatMechanics.targetPriorityScore(100, false, false, false, 20F);
+        double sWarden = CombatMechanics.targetPriorityScore(100, false, false, false, 500F);
+        double sPlayer = CombatMechanics.targetPriorityScore(100, false, false, true, 20F);
+        double sAttacker = CombatMechanics.targetPriorityScore(144, false, true, false, 20F);
+        double sQuarry = CombatMechanics.targetPriorityScore(121, true, false, false, 20F);
+        check(sWarden < sZombie && sZombie < sSheep);
+        check(sPlayer < sZombie && sAttacker < sZombie && sQuarry < sZombie);
+
+        // VoxelDraw color shading and packing
+        check(VoxelDraw.shadeRgb(0xFFFFFF, 0.5f) == 0x808080);
+        check(VoxelDraw.shadeRgb(0x64C8FF, 1.0f) == 0x64C8FF);
+        check((VoxelDraw.packArgb(0x5EE6F5, 0.0) >>> 24) == 0);
+        check((VoxelDraw.packArgb(0x5EE6F5, 1.0) >>> 24) == 255);
+
+        // FrostFloor O(R) analytical sector scanline parity (fine 0.25 and coarse 0.50 cells)
+        double[] bounds = new double[2];
+        for (double invCell : new double[] { 4.0, 2.0 }) {
+            for (double[] spec : new double[][] {
+                    { 1.5, Battle.FROST_REACH, Math.toRadians(Battle.FROST_EDGE) },
+                    { 3.0, 15.0, Battle.SWEEP }
+            }) {
+                double rIn = spec[0], rOut = spec[1], half = spec[2];
+                double cosLim = Math.cos(half);
+                double rInS = rIn * invCell, rOutS = rOut * invCell;
+                int lim = (int) Math.ceil(rOutS);
+                for (int row = -lim; row <= lim; row++) {
+                    double z = row + 0.5;
+                    boolean hasSpan = FrostFloor.sectorRowBounds(z, rInS, rOutS, half, bounds);
+                    for (int col = -lim; col <= lim; col++) {
+                        double x = col + 0.5;
+                        double d2 = x * x + z * z;
+                        boolean brute = d2 >= rInS * rInS && d2 <= rOutS * rOutS && z >= Math.sqrt(d2) * cosLim;
+                        boolean fast = hasSpan && Math.abs(x) >= bounds[0] - 1e-6 && Math.abs(x) <= bounds[1] + 1e-6;
+                        // Ignore exact floating-point boundary epsilon
+                        if (brute != fast) {
+                            double angErr = Math.abs(z - Math.sqrt(d2) * cosLim);
+                            double rErr = Math.min(Math.abs(Math.sqrt(d2) - rInS), Math.abs(Math.sqrt(d2) - rOutS));
+                            check(angErr < 1e-4 || rErr < 1e-4);
+                        }
+                    }
+                }
+            }
+        }
+
+        // IrisCompat safe degradation and shadow-pass dragon body LOD (~50% reduction)
+        check(!IrisCompat.isShaderPackInUse() && !IrisCompat.isRenderingShadowPass());
+        check(IrisCompat.shouldDrawPartInShadow(Flight.HEAD));
+        check(!IrisCompat.shouldDrawPartInShadow(Flight.PEARL));
+        check(!IrisCompat.shouldDrawPartInShadow(3));
+        check(IrisCompat.shouldDrawPartInShadow(Flight.TRAIN) && IrisCompat.shouldDrawPartInShadow(Flight.TIP));
+        int shadowParts = 0;
+        for (int i = 0; i < Flight.PARTS; i++)
+            if (IrisCompat.shouldDrawPartInShadow(i))
+                shadowParts++;
+        check(shadowParts >= 45 && shadowParts <= 68);
     }
 
     private static void countersAndFaults() {
@@ -417,30 +538,50 @@ public final class SelfTest {
             check(!c.assisted() && last.tier() == 1 && c.pending() == (i == 3));
         }
         check(last == Move.HAIL && c.rest() == 0 && c.gap(false) == 20);
-        check(c.next(duel(1, 9, last), 4, Move.FROST, false, false, false, false, false) == Move.DASH);
-        check(!c.pending() && c.rest() == 50 && c.gap(false) == 0);
+        check(c.next(duel(1, 9, last), 4, Move.FROST, false, false, false, false, false) == Move.FROST);
+        check(!c.pending() && c.rest() == 0 && c.gap(false) == 20);
         check(c.next(duel(2, 9, null), 5, null, true, false, false, false, false) == Move.THUNDER);
         check(c.pending() && c.gap(false) == 16 && c.rest() == 0);
-        check(c.next(duel(2, 9, Move.THUNDER), 6, null, false, false, false, false, false) == Move.LANCE);
-        check(!c.pending() && c.rest() == 44 && c.gap(false) == 0);
-        check(c.next(duel(2, 9, Move.LANCE), 7, Move.DASH, false, false, false, false, false) == Move.DASH);
+        check(c.next(duel(2, 9, Move.THUNDER), 6, null, false, false, false, false, false) == Move.STAR);
+        check(!c.pending() && c.rest() == 0 && c.gap(false) == 16);
+        check(c.next(duel(2, 9, Move.STAR), 7, Move.DASH, false, false, false, false, false) == Move.DASH);
         check(c.assisted() && c.pending() && c.rest() == 0);
         check(c.next(duel(2, 9, Move.DASH), 8, null, false, false, false, false, false) == Move.TAIL);
         check(!c.assisted() && !c.pending() && c.rest() == 44);
         check(c.next(duel(3, 9, null), 9, null, true, false, false, false, false) == Move.STAR);
-        check(c.next(duel(3, 9, Move.STAR), 10, null, false, false, false, false, false) == Move.LANCE);
+        check(c.next(duel(3, 9, Move.STAR), 10, null, false, false, false, false, false) == Move.PETAL);
         check(c.pending() && c.rest() == 0 && c.gap(false) == 12);
-        check(c.next(duel(3, 9, Move.LANCE), 11, null, false, false, false, false, false) == Move.ECLIPSE);
+        check(c.next(duel(3, 9, Move.PETAL), 11, null, false, false, false, false, false) == Move.ECLIPSE);
         check(!c.pending() && c.rest() == 38 && c.gap(false) == 0);
+        // Obstacle and pillar still trigger breach DASH/LANCE
         check(c.next(duel(3, 9, null), 12, Move.PETAL, false, true, false, false, false) == Move.DASH);
         check(!c.assisted() && c.pending());
         check(c.next(duel(3, 9, Move.DASH), 13, null, false, false, false, true, false) == Move.TAIL);
         check(!c.pending() && c.rest() == 38);
         check(c.next(duel(2, 9, null), 14, null, false, false, true, false, false) == Move.DASH);
+        // Far range chooses regal aerial sorcery, never ramming DASH
         c.reset();
         check(!c.pending() && c.rest() == 0 && c.gap(false) == 0 && !c.assisted());
-        check(c.next(duel(2, 32, null), 15, null, false, false, false, false, true) == Move.DASH);
-        check(c.next(duel(2, 2, Move.DASH), 16, null, false, true, false, false, false) == Move.WAVE);
+        check(c.next(duel(2, 32, null), 15, null, false, false, false, false, true) == Move.THUNDER);
+        check(c.next(duel(2, 2, Move.THUNDER), 16, null, false, true, false, false, false) == Move.WAVE);
         check(!c.pending() && c.rest() == 0 && c.gap(false) == 16);
+        check(c.next(duel(1, 32, Move.HAIL), 17, null, false, false, false, false, true) == Move.FROST);
+        check(c.next(duel(3, 32, Move.THUNDER), 18, null, false, false, false, false, true) == Move.STAR);
+        // De-ramming ratio test: 24 open-sky turns at range=18 in each phase
+        for (int p = 1; p <= 3; p++) {
+            var ch = new Battle.Chain();
+            Move prev = null;
+            int rams = 0;
+            for (int t = 0; t < 24; t++) {
+                Move m = ch.next(duel(p, 18, prev), t, null, false, false, false, false, false);
+                boolean isRam = m == Move.DASH || m == Move.LANCE;
+                boolean prevRam = prev == Move.DASH || prev == Move.LANCE;
+                check(!(isRam && prevRam));
+                if (isRam)
+                    rams++;
+                prev = m;
+            }
+            check(rams * 5 <= 24);
+        }
     }
 }

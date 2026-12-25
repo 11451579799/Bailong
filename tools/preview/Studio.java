@@ -20,6 +20,7 @@ public final class Studio implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        Duel.init();
         Thread.ofPlatform().daemon().name("JixuePreview").start(() -> {
             try {
                 run();
@@ -60,6 +61,13 @@ public final class Studio implements ClientModInitializer {
         for (String line : Files.readAllLines(Path.of("plan.txt"))) {
             if (line.startsWith("WAIT ")) {
                 Thread.sleep(Integer.parseInt(line.substring(5)));
+            } else if (line.equals("RELIC_TRIAL")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalArgumentException("RELIC_TRIAL requires --fresh");
+                server.submit(() -> RelicTrial.run(server.getPlayerList().getPlayers().getFirst())).get();
+            } else if (line.startsWith("DUEL ")) {
+                new Duel().record(mc, line.substring(5));
+                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
             } else if (line.startsWith("PIC ")) {
                 String name = line.substring(4) + ".png";
                 mc.submit(() -> Screenshot.grab(mc.gameDirectory, name, mc.gameRenderer.mainRenderTarget(), 1,

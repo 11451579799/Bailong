@@ -641,7 +641,7 @@ final class Flight {
     private final Spring1D[] strides = { new Spring1D(), new Spring1D(), new Spring1D(), new Spring1D() };
     private final float[] tailFlex = new float[LINKS];
     private float tailArc, tailRate;
-    private float headClearance = 10f, flinchAge = 10f;
+    private float headClearance = 10f, flinchAge = 10f, flinchSign = 1f;
     private int lastHurtTime;
     private static final int PEARL_PALM = 16;
     private final Vector3f pearlFollow = new Vector3f();
@@ -659,12 +659,13 @@ final class Flight {
 
     // Damped absolute orientation, converted back to a small world-space
     // offset. Clamp angular lag even after a sharp about-face.
-    private static Quaternionf follow(Quaternionf previous, Quaternionf target, float rate, float maxAngle, float dt) {
+    private static Quaternionf follow(Quaternionf previous, Quaternionf target, float rate, float maxAngle, float dt,
+            Quaternionf out) {
         previous.slerp(target, 1f - (float) Math.exp(-rate * dt)).normalize();
         float angle = 2f * (float) Math.acos(Math.min(1f, Math.abs(previous.dot(target))));
         if (angle > maxAngle)
             previous.slerp(target, 1f - maxAngle / angle).normalize();
-        return new Quaternionf(previous).div(target).normalize();
+        return out.set(previous).div(target).normalize();
     }
 
     private final Spring3D visualRoot = new Spring3D();
@@ -674,8 +675,8 @@ final class Flight {
         final Vector3f[] centers = vectors(PARTS);
         final Vector3f[] velocity = vectors(PARTS);
         final Vector3f[] tangent = vectors(PARTS);
+        final Quaternionf[] rotations = rotations(PARTS);
         double vx, vy, vz;
-        Quaternionf[] rotations;
         Vec3 origin;
         float yaw, clock;
 
@@ -683,11 +684,11 @@ final class Flight {
             this.origin = origin;
             this.yaw = yaw;
             this.clock = clock;
-            rotations = pose.r;
             vx = previous == null ? 0 : origin.x - previous.origin.x;
             vy = previous == null ? 0 : origin.y - previous.origin.y;
             vz = previous == null ? 0 : origin.z - previous.origin.z;
             for (int i = 0; i < PARTS; i++) {
+                rotations[i].set(pose.r[i]);
                 centers[i].set(localPivot[i]).rotate(rotations[i]).add(pose.p[i]);
                 if (previous == null)
                     velocity[i].zero();
@@ -721,6 +722,8 @@ final class Flight {
     private Level cachedLevel;
     private WhiteDragon serverDragon;
     private Pose old, pose;
+    private Pose[] poseRing;
+    private int poseRingIdx;
     private Vector3f[] velOld, velNew;
 
     private static float smooth(float a) {
@@ -784,8 +787,10 @@ final class Flight {
     }
 
     void hurtTime(int ticks) {
-        if (ticks > lastHurtTime)
+        if (ticks > lastHurtTime && flinchAge >= 8f) {
             flinchAge = 0f;
+            flinchSign = -flinchSign;
+        }
         lastHurtTime = ticks;
     }
 
@@ -795,28 +800,32 @@ final class Flight {
 
     // Keep the skull at ring 01 and its seven child joints at their authored
     // sockets even between substeps, when independent position lerps would slip.
-    private static void bindHead(Vector3f[] p, Quaternionf[] r) {
+    private static void bindHead(Vector3f[] p, Quaternionf[] r, Vector3f tmp) {
         int neck = segment[0];
         p[HEAD].set(localPivot[HEAD]).rotate(r[neck]).add(p[neck])
-                .sub(new Vector3f(localPivot[HEAD]).rotate(r[HEAD]));
+                .sub(tmp.set(localPivot[HEAD]).rotate(r[HEAD]));
         for (int i = 0; i <= 6; i++) {
             p[i].set(localPivot[i]).rotate(r[HEAD]).add(p[HEAD])
-                    .sub(new Vector3f(localPivot[i]).rotate(r[i]));
+                    .sub(tmp.set(localPivot[i]).rotate(r[i]));
         }
     }
 
     // Re-seat the train after interpolation too. Its tip shares the
     // moving knot on the central shaft, not the centre of the last ring.
-    private static void bindTrain(Vector3f[] p, Quaternionf[] r) {
+    private static void bindTrain(Vector3f[] p, Quaternionf[] r, Vector3f tmp) {
         for (int i = TRAIN; i <= TIP; i++) {
             int parent = i == TIP ? TRAIN : segment[LINKS - 1];
             p[i].set(localPivot[i]).rotate(r[parent]).add(p[parent])
-                    .sub(new Vector3f(localPivot[i]).rotate(r[i]));
+                    .sub(tmp.set(localPivot[i]).rotate(r[i]));
         }
     }
 
     static Vector3f pearlPivot() {
         return new Vector3f(localPivot[PEARL]);
+    }
+
+    static Vector3f pearlPivotRef() {
+        return localPivot[PEARL];
     }
 
     static Vector3f joint(Pose pose, int parent, int joint) {
@@ -877,16 +886,18 @@ final class Flight {
     }
 
     private static void flexPalm(Vector3f[] p, Quaternionf[] r, int leg, Vector3f back, Vector3f lateral,
-            float side, float pitch, float weight) {
+            float side, float pitch, float weight,
+            Vector3f sUp, Vector3f sSky, Vector3f sZ, Vector3f sCenter, Vector3f sTmp,
+            Matrix3f sMat, Quaternionf sPose) {
         int i = 8 + 4 * leg;
         if (weight <= 0)
             return;
-        Vector3f up = new Vector3f(lateral).cross(back).normalize();
+        sUp.set(lateral).cross(back).normalize();
         float level = 1f - smooth((Math.abs(back.y) - .72f) / .23f);
-        Vector3f sky = new Vector3f(0, 1, 0).fma(-back.y, back);
-        if (sky.lengthSquared() > 1e-5f && sky.dot(up) > 0)
-            up.lerp(sky.normalize(), .88f * level * smooth(up.y / .5f)).normalize();
-        Vector3f z = new Vector3f(back).cross(up).normalize();
+        sSky.set(0, 1, 0).fma(-back.y, back);
+        if (sSky.lengthSquared() > 1e-5f && sSky.dot(sUp) > 0)
+            sUp.lerp(sSky.normalize(), .88f * level * smooth(sUp.y / .5f)).normalize();
+        sZ.set(back).cross(sUp).normalize();
         float slope = (float) Math.asin(Math.clamp(back.y, -1f, 1f));
         // During ascent cant the palm medially instead of pitching the
         // hooked ends past the wrist. Ease into the last few degrees.
@@ -897,19 +908,19 @@ final class Flight {
         // In a nose-down dive, turn the three digits toward the keel.
         // Roll about the knuckle line only as far as the wrist can follow.
         float dive = (leg & 1) == 0 ? smooth((back.y - .27f) / .49f) : 0f;
-        Quaternionf pose = new Quaternionf().setFromNormalized(new Matrix3f(back, up, z))
-                .rotateX(side * cant).rotateY(-.082f * side).rotateZ(flex);
+        sMat.set(back, sUp, sZ);
+        sPose.setFromNormalized(sMat).rotateX(side * cant).rotateY(-.082f * side).rotateZ(flex);
         if (dive > 0f) {
-            float y = pose.transformPositiveY(new Vector3f()).y;
-            float zTilt = -side * pose.transformPositiveZ(new Vector3f()).y;
+            float y = sPose.transformPositiveY(sTmp).y;
+            float zTilt = -side * sPose.transformPositiveZ(sTmp).y;
             float roll = Math.min(.84f * dive, Math.max(0f, (float) (Math.atan2(zTilt, y)
                     + Math.acos(Math.min(1., .49 / Math.hypot(y, zTilt))))));
-            pose.rotateX(-side * roll).rotateY(-side * .31f * dive);
+            sPose.rotateX(-side * roll).rotateY(-side * .31f * dive);
         }
-        pose.mul(palmInverse[leg]).normalize();
-        Vector3f center = new Vector3f(localPivot[i]).rotate(r[i]).add(p[i]);
-        r[i].slerp(pose, weight).normalize();
-        p[i].set(center).sub(new Vector3f(localPivot[i]).rotate(r[i]));
+        sPose.mul(palmInverse[leg]).normalize();
+        sCenter.set(localPivot[i]).rotate(r[i]).add(p[i]);
+        r[i].slerp(sPose, weight).normalize();
+        p[i].set(sCenter).sub(sTmp.set(localPivot[i]).rotate(r[i]));
     }
 
     private void remember(Vec3 p, Vector3f headFwd) {
@@ -934,8 +945,9 @@ final class Flight {
                 return;
             double mvLen = Math.sqrt(d2);
             double mvDot = (mv.x * headFwd.x + mv.y * headFwd.y + mv.z * headFwd.z) / mvLen;
-            if (mvDot < -0.15) {
-                if ((mvDot < -0.55 && mvLen > 0.35) || d2 > 36.0) {
+            if (mvDot < -0.18) {
+                // Only wipe the breadcrumb history on genuine major reversal/teleport, never transient side-slip.
+                if ((mvDot < -0.78 && mvLen > 0.65) || d2 > 49.0) {
                     count = 1;
                     travelLength = 0;
                     trace[first] = p;
@@ -1122,12 +1134,20 @@ final class Flight {
                 out[i].set(a.pivots[i]).lerp(b.pivots[i], frac);
         }
 
+        Vector3f offsetInto(int part, Vector3f out) {
+            return out.set(a.offsets[part]).lerp(b.offsets[part], frac);
+        }
+
+        Quaternionf rotationInto(int part, Quaternionf out) {
+            return out.set(a.rotations[part]).slerp(b.rotations[part], frac);
+        }
+
         Vector3f offset(int part) {
-            return new Vector3f(a.offsets[part]).lerp(b.offsets[part], frac);
+            return offsetInto(part, new Vector3f());
         }
 
         Quaternionf rotation(int part) {
-            return new Quaternionf(a.rotations[part]).slerp(b.rotations[part], frac);
+            return rotationInto(part, new Quaternionf());
         }
     }
 
@@ -1155,25 +1175,41 @@ final class Flight {
     }
 
     private int tier = 1;
-    private boolean contact;
+    private boolean contact, engaged, ascended;
     private final Spring1D engagement = new Spring1D();
+    private final Spring1D moveYawSpring = new Spring1D();
+    private final Spring1D combatSpring = new Spring1D();
     private float restLid, previousLid;
 
     float lid(float partial) {
         return previousLid + (restLid - previousLid) * Math.clamp(partial, 0f, 1f);
     }
 
+    float combatLevel() {
+        return combatSpring.val;
+    }
+
     static Vector3f lidShift(float amount) {
         return new Vector3f(SKULL_UP).mul(-.071f * amount);
     }
 
+    static void lidShiftInto(float amount, Vector3f out) {
+        out.set(SKULL_UP).mul(-.071f * amount);
+    }
+
     void expression(int phase, boolean struck) {
+        expression(phase, struck, false, false);
+    }
+
+    void expression(int phase, boolean struck, boolean engaged, boolean ascended) {
         tier = phase;
         contact = struck;
+        this.engaged = engaged;
+        this.ascended = ascended;
     }
 
     private void updateContext(WhiteDragon d) {
-        expression(Battle.phase(d.getHealth() / d.getMaxHealth()), d.contact() > 0);
+        expression(Battle.phase(d.getHealth() / d.getMaxHealth()), d.contact() > 0, d.isEngaged(), d.isAscended());
         floor = (float) (d.floor() - d.getY() - RENDER_Y_OFFSET);
         hurtTime(d.hurtTime);
         Level lvl = d.level();
@@ -1332,8 +1368,8 @@ final class Flight {
                     .fma(start, a.tangent[i]).fma(end, b.tangent[i])
                     .sub(rotatedPivot.set(localPivot[i]).rotate(r[i]));
         }
-        bindHead(p, r);
-        bindTrain(p, r);
+        bindHead(p, r, rotatedPivot);
+        bindTrain(p, r, rotatedPivot);
         float clk = Math.abs(a.clock - b.clock) > 4 ? b.clock : a.clock + (b.clock - a.clock) * f;
         return new RenderFrame(new Pose(p, r), (float) (pivot.x - raw.x), (float) (pivot.y - raw.y),
                 (float) (pivot.z - raw.z),
@@ -1428,6 +1464,8 @@ final class Flight {
         pearlLag.zero();
         pearlReady = false;
         engagement.reset(0);
+        moveYawSpring.reset(0f);
+        combatSpring.reset(engaged ? 1f : 0f);
         pearlX.reset(0f);
         pearlY.reset(0f);
         pearlZ.reset(0f);
@@ -1441,6 +1479,8 @@ final class Flight {
         maneFollow = null;
         headClearance = 10f;
         flinchAge = 10f;
+        flinchSign = 1f;
+        step.lastLook = 0f;
         lookSpring.reset(0f);
         nodSpring.reset(0f);
         tiltSpring.reset(0f);
@@ -1530,13 +1570,19 @@ final class Flight {
         private float windup, chest, claw, recovery, movePitch, moveYaw, moveRoll, moveStreamline, spineRipple;
         private float roar, moveDashActive, specialTuck, flying, speed3d, longAccel, yawRateRad, bankAngle, room;
         private float thrustEffort, diveStreamline, activeCastBlend, cruise, follow, nearGroundHead, free, watch;
-        private float gestureDt, nod, highGlide;
+        private float gestureDt, nod, highGlide, combat, battleEnergy, lastLook;
         private Move move;
         private boolean isTail, lungeCast, isCastRoar;
         private Quaternionf root, neckTurn, skull, ring, headCorrection, glance;
         private TrackSample quiet, whip;
         private Vector3f[] rest, next;
         private double wx, wy, wz;
+        // Reusable scratch objects for zero-allocation 60Hz pose composition
+        private final Vector3f scV1 = new Vector3f(), scV2 = new Vector3f(), scV3 = new Vector3f(),
+                scV4 = new Vector3f(), scV5 = new Vector3f(), scV6 = new Vector3f(), scV7 = new Vector3f(),
+                scV8 = new Vector3f();
+        private final Quaternionf scQ1 = new Quaternionf(), scQ2 = new Quaternionf(), scQ3 = new Quaternionf();
+        private final Matrix3f scMat = new Matrix3f();
 
         private void controls(Vec3 origin, int castId, float serverClock, float dt, int posture) {
             priorOrigin = last;
@@ -1593,6 +1639,8 @@ final class Flight {
 
             float targetCastBlend = move != null ? 1f : 0f;
             castBlend = castSpring.step(targetCastBlend, targetCastBlend > castSpring.val ? 0.45f : 0.25f, dt);
+            combat = combatSpring.step(engaged ? 1f : 0f, engaged ? 0.85f : 0.26f, dt);
+            battleEnergy = combat * (1f + 0.20f * (tier - 1) + (ascended ? 0.24f : 0f));
             ceremony = ceremonySpring.step(posture == ROARING ? 1f : 0f, .53f, dt);
             float targetStagger = posture == 2 ? 1.0f : (posture == 1 ? 0.35f : 0f);
             stagger = staggerSpring.step(targetStagger, targetStagger > staggerSpring.val ? 0.55f : 0.32f, dt);
@@ -1622,9 +1670,10 @@ final class Flight {
             coil = lungeCast ? castBlend * coil(clk) : 0f;
             // Set the crest and shoulders early, then release in the original hit window.
             windup = move != null ? castBlend * smoother((clk + 21f) / 12f) * smoother((2f - clk) / 4f) : 0f;
-            float calm = tier == 1 && posture == 0 && move == null ? 1f : 0f;
-            restLid += (calm - restLid) * (1f - (float) Math.exp(-dt * (calm > 0f ? .17f : .48f)));
-            float inhale = move == Move.FROST || move == Move.THUNDER || move == Move.ECLIPSE ? windup : 0f;
+            float calm = tier == 1 && posture == 0 && move == null && !engaged ? 1f : 0f;
+            restLid += (calm - restLid) * (1f - (float) Math.exp(-dt * (calm > 0f ? .17f : (engaged ? .72f : .48f))));
+            float inhale = move == Move.FROST || move == Move.THUNDER || move == Move.ECLIPSE || move == Move.STAR
+                    || move == Move.PETAL ? windup : 0f;
             chest = Math.max(inhale, ceremony);
             claw = move == Move.WAVE ? clawBeat(clk) + clawBeat(clk - 22f)
                     : move == Move.ECLIPSE ? clawBeat(clk - 48f) : 0f;
@@ -1637,16 +1686,27 @@ final class Flight {
             if (windup > 0f) {
                 switch (move) {
                 case RING -> {
-                    moveRoll = -.38f * windup;
-                    movePitch = -.10f * windup;
+                    moveRoll = (-.38f - .14f * combat) * windup;
+                    movePitch = (-.10f - .08f * combat) * windup;
                 }
                 case HAIL -> {
                     moveRoll = .14f * windup;
-                    movePitch = -.23f * windup;
+                    movePitch = (-.23f - .10f * combat) * windup;
                 }
                 case STAR, PETAL -> {
-                    moveRoll = (move == Move.STAR ? .30f : -.30f) * windup;
-                    movePitch = -.17f * windup;
+                    moveRoll = (move == Move.STAR ? .30f : -.30f) * (1f + .10f * combat) * windup;
+                    movePitch = (-.17f - .05f * combat) * windup;
+                }
+                case THUNDER -> {
+                    movePitch = -.09f * combat * windup;
+                }
+                case FROST -> {
+                    // Proud throat-swell inhale lift before sweeping dragon breath across the arena.
+                    movePitch = -.10f * combat * windup;
+                }
+                case DASH, LANCE -> {
+                    // Predatory lowered brow and coiled strike readiness before launching.
+                    movePitch = .09f * combat * windup;
                 }
                 default -> {
                 }
@@ -1656,66 +1716,71 @@ final class Flight {
                 switch (move) {
                 case DASH -> {
                     float burst = smoother(clk / 2f) * smoother(1f - clk / 14f);
-                    movePitch = 0.30f * burst;
+                    movePitch = (0.30f + 0.08f * combat) * burst;
                     moveStreamline = burst;
+                    spineRipple = 0.55f * combat * burst;
                 }
                 case FROST -> {
                     float env = smoother(clk / 2.5f) * smoother((18f - clk) / 4f);
-                    movePitch = 0.22f * env;
+                    movePitch = (0.22f + 0.08f * combat) * env;
                     moveYaw = (float) (-22.0 + 44.0 * smoother(clk / 17f)) * env;
-                    spineRipple = 0.85f * env;
+                    spineRipple = (0.85f + 0.35f * combat) * env;
                 }
                 case LANCE -> {
                     float b1 = smoother(clk / 2f) * smoother(1f - clk / 14f);
                     float b2 = smoother((clk - 17f) / 2f) * smoother((32f - clk) / 13f);
                     float turnBank = pulseBell(clk, 16.5f, 3f, 3f);
                     float lunge = Math.max(b1, b2);
-                    movePitch = 0.32f * lunge;
-                    moveRoll = 0.42f * turnBank;
+                    movePitch = (0.32f + 0.08f * combat) * lunge;
+                    moveRoll = (0.42f + 0.16f * combat) * turnBank;
                     moveStreamline = Math.max(tuckWindow(clk, 0f, 3f, 14f), tuckWindow(clk, 19f, 22f, 32f));
-                    spineRipple = Math.max(pulseBell(clk, 2f, 3f, 8f), pulseBell(clk, 21f, 3f, 8f)) * 1.15f;
+                    spineRipple = Math.max(pulseBell(clk, 2f, 3f, 8f), pulseBell(clk, 21f, 3f, 8f))
+                            * (1.15f + 0.25f * combat);
                 }
                 case RING -> {
                     float env = smoother(clk / 3f) * smoother((20f - clk) / 5f);
-                    moveRoll += 0.40f * env;
-                    movePitch += 0.16f * env;
-                    spineRipple = 1.25f * env;
+                    moveRoll += (0.40f + 0.16f * combat) * env;
+                    movePitch += (0.16f + 0.06f * combat) * env;
+                    spineRipple = (1.25f + 0.35f * combat) * env;
                 }
                 case WAVE -> {
                     float b1 = pulseBell(clk, 3f, 3f, 10f), b2 = pulseBell(clk, 23f, 3f, 11f);
                     float strike = Math.max(b1, b2);
-                    movePitch = 0.40f * strike - 0.24f * pulseBell(clk, 14f, 5f, 5f);
-                    spineRipple = strike * 1.45f;
+                    movePitch = (0.40f + 0.08f * combat) * strike - (0.24f + 0.14f * combat) * pulseBell(clk, 14f, 5f, 5f);
+                    spineRipple = strike * (1.45f + 0.25f * combat);
                 }
                 case HAIL -> {
                     float strike = Math.max(pulseBell(clk, 2f, 4f, 10f), pulseBell(clk, 13f, 3f, 8f));
-                    movePitch += 0.26f * strike;
-                    spineRipple = strike * 1.05f;
+                    movePitch += (0.26f + 0.08f * combat) * strike;
+                    spineRipple = strike * (1.05f + 0.25f * combat);
                 }
                 case THUNDER -> {
                     float b = Math.max(pulseBell(clk, 2f, 4f, 10f),
                             Math.max(pulseBell(clk, 17f, 4f, 10f), pulseBell(clk, 32f, 4f, 12f)));
-                    movePitch = 0.34f * b - 0.18f * pulseBell(clk, 11f, 4f, 4f) - 0.18f * pulseBell(clk, 26f, 4f, 4f);
-                    spineRipple = b * 1.25f;
+                    movePitch = (0.34f + 0.10f * combat) * b
+                            - (0.18f + 0.08f * combat) * pulseBell(clk, 11f, 4f, 4f)
+                            - (0.18f + 0.08f * combat) * pulseBell(clk, 26f, 4f, 4f);
+                    spineRipple = b * (1.25f + 0.35f * combat);
                 }
                 case STAR, PETAL -> {
                     float b1 = pulseBell(clk, 2f, 5f, 14f), b2 = pulseBell(clk, 26f, 5f, 16f);
                     float strike = Math.max(b1, b2);
-                    movePitch += 0.30f * strike;
-                    moveYaw = 10f * (b2 - b1);
-                    moveRoll += 0.22f * (b2 - b1);
-                    spineRipple = strike * 1.25f;
+                    movePitch += (0.30f + 0.12f * combat) * strike;
+                    moveYaw = (10f + 4f * combat) * (b2 - b1);
+                    moveRoll += (0.22f + 0.12f * combat) * (b2 - b1);
+                    spineRipple = strike * (1.25f + 0.35f * combat);
                 }
                 case ECLIPSE -> {
                     float b1 = pulseBell(clk, 2f, 5f, 14f), b2 = pulseBell(clk, 26f, 5f, 14f),
                             b3 = pulseBell(clk, 50f, 6f, 18f);
                     float strike = Math.max(b1, Math.max(b2, b3));
                     float plunge = pulseBell(clk, 43f, 7f, 6f);
-                    movePitch = 0.34f * strike + 0.42f * plunge - 0.24f * pulseBell(clk, 36f, 5f, 5f);
-                    moveYaw = 10f * (b2 - b1);
-                    moveRoll = 0.26f * (b3 - b2);
+                    movePitch = (0.34f + 0.08f * combat) * strike + (0.42f + 0.10f * combat) * plunge
+                            - (0.24f + 0.10f * combat) * pulseBell(clk, 36f, 5f, 5f);
+                    moveYaw = (10f + 4f * combat) * (b2 - b1);
+                    moveRoll = (0.26f + 0.10f * combat) * (b3 - b2);
                     moveStreamline = 0.85f * tuckWindow(clk, 36f, 43f, 49f);
-                    spineRipple = strike * 1.5f;
+                    spineRipple = strike * (1.5f + 0.25f * combat);
                 }
                 default -> {
                 }
@@ -1744,7 +1809,7 @@ final class Flight {
             float hFwdDot = smoothVel.x * fwdX + smoothVel.z * fwdZ;
             float fwdSpeed = Math.max(0f, hFwdDot) + (hFwdDot >= -0.02f ? 0.35f * Math.abs(smoothVel.y) : 0f);
             float thrust = smooth((fwdSpeed - .032f) / .26f);
-            float drive = driveSpring.step(thrust, thrust > driveSpring.val ? 0.58f : 0.14f, dt);
+            float drive = driveSpring.step(thrust, thrust > driveSpring.val ? 0.44f : 0.11f, dt);
             moveDashActive = (move == Move.DASH && clk >= 0f) ? moveStreamline : 0f;
             // These poses tuck the limbs without borrowing the dash acceleration and corkscrew.
             specialTuck = move == Move.LANCE || move == Move.ECLIPSE ? castBlend * moveStreamline : 0f;
@@ -1763,17 +1828,16 @@ final class Flight {
             float coordBank = Math.clamp((float) Math.atan2(centripetal, 0.068f), -0.56f, 0.56f);
             float targetBank = coordBank * (0.20f + 0.80f * flying) + moveRoll;
             targetBank -= .18f * recovery * Math.clamp(bankSpring.val * 5f, -1f, 1f);
-            bankAngle = bankSpring.step(targetBank, 0.48f, dt);
+            bankAngle = bankSpring.step(targetBank, 0.36f, dt);
             swingTail(.33f * targetBank + .25f * roll + .14f * coil - .12f * recovery, dt);
             if (flinchAge < 8f)
                 flinchAge += dt;
             float kick = flinchAge < 8f
-                    ? .12f * (float) Math.sin(1.16f * flinchAge) * smoother(1f - flinchAge / 8f) * (1f - stagger)
-                            * (1f - action)
+                    ? .10f * flinchSign * (float) Math.sin(Math.PI * flinchAge / 8f) * (1f - stagger) * (1f - action)
                     : 0f;
 
             float gamma = (float) Math.atan2(-smoothVel.y, Math.max(0.20f, hSpeed));
-            float flareAoA = Math.clamp(-longAccel * 1.45f, -0.09f, 0.20f) * flying * (1f - moveDashActive);
+            float flareAoA = Math.clamp(-longAccel * 1.75f, -0.10f, 0.24f) * flying * (1f - moveDashActive);
             // Reuse the last head probe and anticipate the floor while diving.
             float horizon = 2f + 2.5f * smooth((-smoothVel.y - .25f) / .3f);
             room = smooth((headClearance + horizon * Math.min(0f, smoothVel.y) - 2.6f) / 4.4f);
@@ -1787,7 +1851,7 @@ final class Flight {
                     - .22f * coil - .27f * arch - .20f * Math.max(0f, claw)
                     - .17f * recovery * (1f - stagger) * (1f - action);
             float pitchAngle = pitchSpring.step(Math.clamp(targetPitch, -limitPitch, limitPitch),
-                    .48f - .19f * departure + .58f * (1f - room) * smooth((Math.abs(pitchSpring.val) - .24f) / .25f), dt);
+                    .38f - .15f * departure + .68f * (1f - room) * smooth((Math.abs(pitchSpring.val) - .24f) / .25f), dt);
 
             thrustEffort = Math.clamp(longAccel * 2.6f + Math.max(0f, smoothVel.y) * 1.3f, -0.45f, 0.85f);
             diveStreamline = Math.max(moveDashActive, smooth((speed3d - 0.42f) / 0.34f));
@@ -1797,10 +1861,11 @@ final class Flight {
             float pace = cadence.step(Math.min(speed3d, .70f), .40f, dt);
             float bankEffort = Math.min(1f, Math.abs(bankAngle) * 1.2f);
             float hold = 1f - .93f * coil;
-            lastSwimMul = (.46f + .68f * pace) * hold;
+            // Weighty, authoritative celestial swim cadence (never frantic rapid wriggling).
+            lastSwimMul = (.46f + .68f * pace) * (1f + .08f * battleEnergy) * hold;
             swimPhase += .114f * lastSwimMul * dt;
             // Keep a trace of motion in the hands and fins while the body is coiled.
-            quietPhase = (quietPhase + (.49f + .24f * pace) * (1f - .61f * coil) * dt) % N;
+            quietPhase = (quietPhase + (.49f + .24f * pace) * (1f + .08f * combat) * (1f - .61f * coil) * dt) % N;
             if (!Float.isFinite(quietPhase))
                 quietPhase = 0f;
 
@@ -1808,8 +1873,9 @@ final class Flight {
             // An interrupted cast also decays through the spring instead of jumping to idle.
             float attackWeight = move == null ? 0f : smoother((clk + 5f) / 6f)
                     * smoother((move.duration() + 10f - clk) / 11f);
-            activeCastBlend = engagement.step(Math.max(action, attackWeight * castBlend), 1.35f, dt);
-            float swing = 45f + 4.5f * flying - roll * (50f + Math.clamp(clk * 1.35f, -20f, 14f)) + moveYaw;
+            activeCastBlend = engagement.step(Math.max(action, attackWeight * castBlend), 0.72f, dt);
+            float smoothMoveYaw = moveYawSpring.step(moveYaw, 0.55f, dt);
+            float swing = 45f + 4.5f * flying - roll * (50f + Math.clamp(clk * 1.35f, -20f, 14f)) + smoothMoveYaw;
             float idleTilt = 0.26f - 0.08f * flying - 0.06f * activeCastBlend;
             root = new Quaternionf().rotationY((float) Math.toRadians(swing - yaw))
                     .rotateX(0.21f * reach)
@@ -1866,7 +1932,7 @@ final class Flight {
 
             next[0].set(rest[0]);
             body.advance(origin, next[0], watchedEye, yawRad, pitchAngle, bankAngle, thrustEffort, spineRipple,
-                    activeCastBlend, stagger, smoothVel.y, tailArc, flying, dt);
+                    activeCastBlend, stagger, smoothVel.y, tailArc, flying, combat, lastLook, dt);
             neckTurn = new Quaternionf().rotationY(body.neck() * (1 - action))
                     .rotateAxis(body.bow() * (1 - action), fwdZ, 0f, -fwdX);
             neckExit.rotate(neckTurn);
@@ -1959,14 +2025,14 @@ final class Flight {
                 float nearGround = smooth((3.8f - clear) / 2.6f);
 
                 body.shape(i, stepDir, swimPhase, dt, flying, action, stagger, nearGround, waveAmpScale, stream,
-                        room * swimming);
+                        room * swimming, combat);
                 if (isTail)
                     sweepCourse(i, arc[i] / arc[LINKS - 1], clk, stepDir, aimRad);
                 // A very slow, broad S carries the stopping impulse into the
                 // trailing half without pulling it back towards the muzzle.
                 if (flying < 1f && action < 1f) {
                     float drift = (1 - flying) * (1 - action) * (1 - coil) * smooth(u / .33f);
-                    float bend = drift * .36f * (float) Math.sin(7.6f * u - .42f * swimPhase);
+                    float bend = drift * .16f * (float) Math.sin(4.4f * u - .30f * swimPhase);
                     stepDir.rotateY(bend);
                 }
                 // Let the lifting impulse reach the shoulder first, then the hips
@@ -1974,13 +2040,11 @@ final class Flight {
                 float liftFront = launchAge >= 44f ? 1f : smoother((launchAge - 16f * u) / (10f + 18f * u));
                 float flex = tailFlex[i] = u > .50f ? smooth((u - .5f) / .46f) * room * (1f - nearGround) * (1f - action)
                         : 0f;
-                if (flex > 0f || kick != 0f) {
-                    float twitch = kick * smooth(1f - Math.abs(u - .13f) / .12f);
-                    float side = flex * (tailArc + cruise * (body.tailBend(i) - tailArc)) + twitch * .55f;
+                if (flex > 0f) {
+                    float side = flex * (tailArc + cruise * (body.tailBend(i) - tailArc));
                     float x = stepDir.x;
                     stepDir.x -= side * stepDir.z;
                     stepDir.z += side * x;
-                    stepDir.y += twitch * .28f * (1f - nearGround);
                     stepDir.normalize();
                 }
                 if ((coil > 0f || arch > 0f) && u < .55f) {
@@ -1995,18 +2059,15 @@ final class Flight {
                     stepDir.normalize();
                 }
                 // A travelling sagittal wave: lower the chest behind the skull,
-                // then arch the loin. Integrate as tangents to preserve link lengths.
+                // then arch the loin. Long majestic single-crest wavelength avoids inchworm kinks.
                 if (undulation > 0f) {
                     float lift = liftFront * undulation * (1 - nearGround) * smooth(u / .08f);
-                    lift *= 1f - .16f * highGlide * smooth((.54f - u) / .32f);
-                    // Roll the second crest out past the haunch instead of
-                    // stopping the wave in front of a rigid trailing quarter.
+                    lift *= 1f - .20f * highGlide * smooth((.54f - u) / .32f);
                     float lead = smooth((.77f - u) / .22f);
                     float train = smooth((u - .47f) / .31f);
-                    // A strong standing wave used to cancel the travelling crest during ascent.
                     float glide = flying * (1f - activeCastBlend) * (1f - stagger) * (1f - .48f * diveStreamline);
-                    stepDir.y += lift * (-(.21f - .125f * glide) * lead * (float) Math.sin(13f * u)
-                            + (.245f + .065f * train + .045f * glide) * (float) Math.sin(14.7f * u - .74f * swimPhase));
+                    stepDir.y += lift * (-(.075f - .040f * glide) * lead * (float) Math.sin(4.2f * u)
+                            + (.085f + .035f * train + .020f * glide) * (float) Math.sin(4.8f * u - .50f * swimPhase));
                     stepDir.normalize();
                 }
                 // Spread rising flight over the back. A steep path sample
@@ -2093,10 +2154,10 @@ final class Flight {
                     float vProj = v.dot(tHat);
                     Vector3f vPar = sVPar.set(tHat).mul(vProj);
                     Vector3f vPerp = sVPerp.set(v).sub(vPar);
-                    float parDamp = 1f / (1f + 0.08f * vPar.length() * dt);
+                    float parDamp = 1f / (1f + 0.055f * vPar.length() * dt);
                     float freeRecoil = swimming * room * (.11f * loin + .15f * flex);
                     float perpDamp = 1f
-                            / (1f + (.42f - .12f * flex - freeRecoil) * (BODY_RAD[i] / .45f) * vPerp.length() * dt);
+                            / (1f + (.54f - .12f * flex - freeRecoil) * (BODY_RAD[i] / .45f) * vPerp.length() * dt);
                     v.set(vPar).mul(parDamp).fma(perpDamp, vPerp);
                     float gravSag = -0.016f * (1f - dynLift) * (1f - action) * (0.25f + 0.75f * u) * (1f - nearGround);
                     float groundCushion = 0.018f * nearGround * dynLift * (1f - action);
@@ -2108,8 +2169,8 @@ final class Flight {
                         v.normalize(maxSpd);
                     Vector3f predicted = sPred.set(now[i]).sub(travel).fma(dt, v);
                     float flexScale = 0.97f + 0.12f * Math.min(1f, spineRipple);
-                    float baseTether = Math.clamp(((0.38f - 0.22f * u) * flexScale) / Math.max(0.75f, INV_MASS[i] * 0.85f),
-                            0.12f, 0.46f);
+                    float baseTether = Math.clamp(((0.33f - 0.20f * u) * flexScale) / Math.max(0.75f, INV_MASS[i] * 0.85f),
+                            0.10f, 0.42f);
                     // Let airborne rear links carry momentum into recovery. Keep
                     // authored tail strikes, contact constraints and speed caps intact.
                     baseTether *= 1f - (.16f + .12f * recovery) * flex - .10f * swimming * room * loin;
@@ -2171,10 +2232,10 @@ final class Flight {
             float aimSide = -(float) Math.sin(bearing) * headRight.x + (float) Math.cos(bearing) * headRight.z;
             float lead = Math.clamp(-yawRateRad * (1.9f + 1.3f * cruise), -.23f, .23f);
             watch = body.focus() * (1 - activeCastBlend);
-            float fixation = watch * (1f - .23f * cruise);
+            float fixation = watch * (1f - (.34f - .08f * combat) * cruise);
             float track = lead * (1 - fixation) + body.sightYaw(headFwd, headRight) * fixation + body.search();
             float look = lookSpring.step(free * ((1f - focus) * track + focus * Math.clamp(aimSide, -.43f, .43f)),
-                    .62f - .10f * restLid * (1f - fixation), dt);
+                    .46f + .06f * combat - .08f * restLid * (1f - fixation), dt);
             float strike = Math.min(1f, spineRipple);
             // Let the muzzle rise before the chest, holding the roar across the
             // end of the windup. Limit the extra lift if already climbing.
@@ -2185,14 +2246,16 @@ final class Flight {
             dip += free * fixation * body.sightDip(headUp) + pitchLead;
             dip -= .045f * highGlide * (1f - fixation);
             dip += departure * (1f - fixation) * Math.clamp(.65f * (gamma - pitchAngle), -.30f, .30f);
-            dip -= free * chest * (.17f - .03f * flying);
+            dip -= free * chest * (.17f - .03f * flying) + .14f * ceremony * free;
             gestureDt = contact ? dt * .72f : dt;
-            nod = nodSpring.step(dip - nearGroundHead * Math.max(0f, dip + .09f), .62f + .24f * activeCastBlend,
+            nod = nodSpring.step(dip - nearGroundHead * Math.max(0f, dip + .09f), .48f + .18f * activeCastBlend,
                     gestureDt);
             float tilt = tiltSpring.step(-.24f * bankAngle * free, (.48f - .09f * restLid), gestureDt);
             look += kick * (1f - .65f * focus);
+            lastLook = look;
             tilt += .7f * kick;
-            glance = new Quaternionf().rotationAxis(look, headUp).rotateAxis(nod, headRight)
+            float headYaw = look - body.headCarry() * (1f - fixation) * free;
+            glance = new Quaternionf().rotationAxis(headYaw, headUp).rotateAxis(nod, headRight)
                     .rotateAxis(tilt, headFwd).normalize();
             headFwd.rotate(glance);
             headUp.rotate(glance);
@@ -2347,39 +2410,48 @@ final class Flight {
             poseOrigin = origin;
             updateWorldBounds(origin);
 
-            Vector3f[] pos = new Vector3f[PARTS];
-            Quaternionf[] rot = new Quaternionf[PARTS];
+            if (poseRing == null) {
+                poseRing = new Pose[4];
+                for (int r = 0; r < poseRing.length; r++)
+                    poseRing[r] = new Pose(vectors(PARTS), rotations(PARTS));
+            }
+            Pose targetPose = poseRing[poseRingIdx++ & 3];
+            Vector3f[] pos = targetPose.p;
+            Quaternionf[] rot = targetPose.r;
             for (int i = 0; i < PARTS; i++) {
                 if (i == HEAD) {
-                    pos[i] = new Vector3f();
-                    rot[i] = skull.premul(glance).normalize();
+                    pos[i].zero();
+                    rot[i].set(skull).premul(glance).normalize();
                     continue;
                 }
                 int j = attach[i];
                 var basis = bases[j];
-                // The ring's idle orientation was already sampled for transport.
-                // No later ring uses this quaternion, so it can become its pose.
-                Quaternionf qRot = i == segment[j] ? ringRotations[j] : quiet.rotation(i);
+                Quaternionf qRot = rot[i];
+                if (i == segment[j])
+                    qRot.set(ringRotations[j]);
+                else
+                    quiet.rotationInto(i, qRot);
                 if (whip != null)
-                    qRot.slerp(whip.rotation(i), action);
+                    qRot.slerp(whip.rotationInto(i, scQ1), action);
                 if (i <= 6)
                     qRot.premul(headCorrection);
-                rot[i] = qRot.premul(basis).normalize();
+                qRot.premul(basis).normalize();
                 if (i <= 6) {
-                    pos[i] = new Vector3f();
-                    rot[i].premul(glance).normalize();
+                    pos[i].zero();
+                    qRot.premul(glance).normalize();
                     continue;
                 }
-                Vector3f qOff = quiet.offset(i);
+                Vector3f qOff = quiet.offsetInto(i, pos[i]);
                 if (whip != null)
-                    qOff.lerp(whip.offset(i), action);
-                pos[i] = qOff.rotate(basis).add(next[j]);
+                    qOff.lerp(whip.offsetInto(i, scV1), action);
+                qOff.rotate(basis).add(next[j]);
             }
 
             // Aerodynamic & inertial secondary motion on jaw, whiskers, mane silk, limbs, tail fan, and moon pearl
             float qAero = Math.min(1f, (speed3d * speed3d) / 0.22f);
-            float windStrength = windSpring.step(Math.max(qAero, moveDashActive), 0.75f, dt);
-            flutterPhase += (0.30f + 0.65f * windStrength) * (1f - .24f * restLid) * gestureDt;
+            float windStrength = windSpring.step(Math.max(qAero, moveDashActive), 0.52f, dt);
+            float battleWind = Math.max(windStrength, Math.min(1f, (.36f + .16f * (tier - 1) + (ascended ? .18f : 0f)) * combat));
+            flutterPhase += (0.28f + 0.56f * battleWind) * (1f + .18f * combat) * (1f - .24f * restLid) * gestureDt;
             float decelFlare = Math.clamp(-longAccel * (1.8f + 3.7f * cruise), 0f, 1f) * (1f - moveDashActive);
             float targetLimbTuck = 0.30f * Math.max(diveStreamline, windStrength * 0.75f) - 0.15f * decelFlare
                     - 0.12f * nearGroundHead * flying * (1f - moveDashActive) - 0.24f * stagger;
@@ -2388,31 +2460,35 @@ final class Flight {
             float breath = move == Move.FROST ? castBlend * smoother((clk + 2f) / 3f) * smoother((20f - clk) / 4f) : 0f;
             float snap = lungeCast ? Math.max(bite(clk), move == Move.LANCE ? bite(clk - 19f) : 0f) * castBlend : 0f;
             float cry = isCastRoar ? castBlend * smoother(clk / 2f) * smoother((13f - clk) / 6f) : 0f;
-            float targetJaw = Math.max(snap, .63f * Math.max(Math.max(cry, breath), lungeCast ? .18f * roar : roar))
+            // Subtle bared-fang combat snarl during engaged stalking & attack windups (kept at 0 when un-engaged).
+            float snarl = combat * (1f - stagger) * (1f - action)
+                    * (0.16f * windup + (tier >= 2 || ascended ? 0.085f : 0.045f) * (1f - castBlend));
+            float targetJaw = Math.max(Math.max(snap, snarl),
+                    .63f * Math.max(Math.max(cry, breath), lungeCast ? .18f * roar : roar))
                     + .06f * Math.max(0f, thrustEffort);
             // Hold the bite on confirmed contact without delaying the next attack.
             float jawOpen = jawSpring.step(Math.clamp(targetJaw, 0f, .63f), .95f, contact ? dt * .055f : dt);
-            Vector3f targetLag = new Vector3f(smoothAccel).mul(-3.8f).fma(-.36f, smoothVel);
+            Vector3f targetLag = scV1.set(smoothAccel).mul(-2.4f).fma(-.28f, smoothVel);
             // An orbiting pearl has its own momentum around the turning head.
-            targetLag.fma(2.3f * yawRateRad, headRight).fma(2.1f * pitchSpring.vel, headUp);
-            if (targetLag.lengthSquared() > 1f)
-                targetLag.normalize(1f);
-            pearlLag.set(pearlX.elastic(targetLag.x, .72f, .76f, dt),
-                    pearlY.elastic(targetLag.y, .72f, .76f, dt),
-                    pearlZ.elastic(targetLag.z, .72f, .76f, dt));
-            if (pearlLag.lengthSquared() > 1.10f * 1.10f)
-                pearlLag.normalize(1.10f);
+            targetLag.fma(1.45f * yawRateRad, headRight).fma(1.35f * pitchSpring.vel, headUp);
+            if (targetLag.lengthSquared() > 0.62f * 0.62f)
+                targetLag.normalize(0.62f);
+            pearlLag.set(pearlX.elastic(targetLag.x, .58f, .94f, dt),
+                    pearlY.elastic(targetLag.y, .58f, .94f, dt),
+                    pearlZ.elastic(targetLag.z, .58f, .94f, dt));
+            if (pearlLag.lengthSquared() > 0.68f * 0.68f)
+                pearlLag.normalize(0.68f);
             if (!pearlLag.isFinite())
                 pearlLag.zero();
 
             {
-                rot[0].premul(new Quaternionf().rotationAxis(jawOpen, headRight));
+                rot[0].premul(scQ1.rotationAxis(jawOpen, headRight));
                 // Positive yaw turns towards -right, making +right the outside.
                 float turn = Math.clamp(1.28f * bankAngle + 2.2f * yawRateRad, -1f, 1f) * free;
                 if (maneFollow == null)
                     maneFollow = new Quaternionf(rot[HEAD]);
-                Quaternionf drag = follow(maneFollow, rot[HEAD], .56f, .18f, dt);
-                // 1..2: Ornaments, 3..4: Mane Silk, 5..6: Whiskers sweep back into slipstream with wind flutter
+                Quaternionf drag = follow(maneFollow, rot[HEAD], .42f, .22f, dt, scQ2);
+                // 1..2: Ornaments, 3..4: Mane Silk, 5..6: Whiskers sweep back into slipstream with wind & storm-static flutter
                 for (int idx = 1; idx <= 6; idx++) {
                     float sideSign = (idx & 1) == 1 ? 1f : -1f;
                     float sweepBase = idx >= 5 ? 0.24f : (idx >= 3 ? 0.26f : 0.14f);
@@ -2420,20 +2496,22 @@ final class Flight {
                     // Mirror the axial slipstream, then advect both tips to the
                     // outside of the turn. bindHead keeps their roots seated.
                     int phase = idx >= 5 ? 5 : idx;
-                    float yawFlt = sideSign * (sweepBase * windStrength
-                            + fltAmp * windStrength * (float) Math.sin(flutterPhase * 1.15f + phase * 1.7f));
-                    float pitchFlt = 0.03f * windStrength * (float) Math.cos(flutterPhase * 1.3f + phase);
+                    float staticSurge = combat * (idx >= 3 ? (0.018f + 0.012f * windup) * (float) Math.sin(flutterPhase * 1.45f + idx * 1.7f) : 0f);
+                    float yawFlt = sideSign * (sweepBase * battleWind
+                            + fltAmp * battleWind * (float) Math.sin(flutterPhase * 1.15f + phase * 1.7f) + staticSurge);
+                    float pitchFlt = 0.03f * battleWind * (float) Math.cos(flutterPhase * 1.3f + phase)
+                            + 0.035f * combat * windup * (idx >= 3 ? 1f : 0f);
                     if (idx >= 5) {
                         yawFlt -= .175f * turn;
                         pitchFlt += .062f * sideSign * turn;
                     }
-                    Quaternionf qPart = new Quaternionf().rotationAxis(yawFlt, headUp).rotateAxis(pitchFlt, headRight)
+                    Quaternionf qPart = scQ1.rotationAxis(yawFlt, headUp).rotateAxis(pitchFlt, headRight)
                             .normalize();
                     if (idx == 3 || idx == 4)
                         qPart.premul(drag);
                     rot[idx].premul(qPart).normalize();
                 }
-                bindHead(pos, rot);
+                bindHead(pos, rot, scV1);
                 // Limb groups in the rig are far fore, far hind, near fore, near hind.
                 // Actuate shoulders independently, then rotate all four children of
                 // each leg as a unit so wrists and claws stay on their sockets.
@@ -2444,9 +2522,13 @@ final class Flight {
                 float fore = foreLoad.step(load, .64f, dt);
                 float hind = hindLoad.step(fore, .42f, dt);
                 float rake = move == Move.RING || move == Move.STAR || move == Move.PETAL
-                        ? windup + .62f * spineRipple
+                        ? windup + (.62f + .26f * combat) * spineRipple
                         : 0f;
-                float hoverPress = move == Move.HAIL || move == Move.THUNDER ? windup + .75f * spineRipple : 0f;
+                float hoverPress = move == Move.HAIL || move == Move.THUNDER || (combat > 0f && move == Move.STAR)
+                        ? windup + (.75f + .24f * combat) * spineRipple : 0f;
+                // Sovereign storm-conjuring mudra: lift both foreclaws high during sorcery windup, press down on beat.
+                float conjuring = combat * (move == Move.THUNDER || move == Move.STAR || move == Move.PETAL || move == Move.ECLIPSE
+                        ? (0.28f * windup - 0.16f * Math.min(1f, spineRipple)) : 0f);
                 // Lift the swept palms farther forward on the windup only.
                 // Keep the impact angle, recoil and beat timing unchanged.
                 float clawReach = 1.2f * claw + (move == Move.ECLIPSE ? .24f : .19f) * Math.max(0f, claw);
@@ -2458,13 +2540,16 @@ final class Flight {
                     stroke += (body.stroke(linkIdx) * side - stroke) * (.48f * cruise * room);
                     float sweep = paddle * (.09f + .13f * flying) * stroke * (1f - .55f * diveStreamline);
                     float press = front ? (.13f + .17f * side) * hoverPress : 0f;
+                    float stalkPoise = front ? .15f * combat * paddle * (1f - activeCastBlend) * (1f - diveStreamline) : 0f;
                     float reachTarget = front
-                            ? (.32f * chest + clawReach * castBlend) * (1f - .85f * specialTuck * (1f - Math.max(0f, claw)))
+                            ? (.32f * chest + clawReach * castBlend + conjuring + stalkPoise)
+                                    * (1f - .85f * specialTuck * (1f - Math.max(0f, claw)))
                                     + .29f * side * rake + press
                             : .12f * claw - .12f * chest;
                     float reachAngle = strides[gi].step((reachTarget + sweep) * (1f - action), front ? 1.45f : .85f, dt);
                     float flare = front ? .22f * roar + .18f * stagger + .34f * chest + .20f * Math.max(0f, claw)
-                            + .17f * rake : .10f * stagger;
+                            + .17f * rake + .14f * combat * (1f - diveStreamline) + .18f * Math.max(0f, conjuring)
+                            : .10f * stagger + .06f * combat * (1f - diveStreamline);
                     float fold = limbTuck - reachAngle;
                     float glide = paddle * (1f - activeCastBlend);
                     float outside = side * (turn + .32f * cruise * (body.bank(linkIdx) - bankAngle));
@@ -2485,23 +2570,23 @@ final class Flight {
                     // A vertical dive has no unique world-down plane. Use the
                     // parallel-transported ring frame there instead of dropping the pose.
                     Vector3f limbBack = curTangents[linkIdx];
-                    Vector3f right = new Vector3f(limbBack).cross(lastRingUp[linkIdx]);
+                    Vector3f right = scV1.set(limbBack).cross(lastRingUp[linkIdx]);
                     if (right.lengthSquared() < 1e-6f)
                         continue;
                     right.normalize();
                     // Look ahead along the actual spine. Open the elbow spur and
                     // hock away from the inside arc before the body rolls under it.
-                    Vector3f ahead = diff(next[linkIdx + 9], next[linkIdx]);
+                    Vector3f ahead = scV2.set(next[linkIdx + 9]).sub(next[linkIdx]);
                     float inside = smooth((side * right.dot(ahead) / Math.max(.01f, ahead.length()) - .03f) / .37f) * glide;
                     flare += inside * (front ? .043f : .13f);
                     if (front)
                         flare -= .125f * glide * smooth((limbBack.y - .29f) / .46f);
                     fold -= inside * (front ? .07f : .13f);
-                    Quaternionf qLimb = new Quaternionf()
+                    Quaternionf qLimb = scQ1
                             .rotationAxis(-side * inside * (front ? .25f : .32f), lastRingUp[linkIdx])
                             .rotateAxis(-side * flare * (1f - action), limbBack)
                             .rotateAxis(fold, right).normalize();
-                    Vector3f socket = new Vector3f(shoulder[gi]).rotate(rot[firstPart]).add(pos[firstPart]);
+                    Vector3f socket = scV3.set(shoulder[gi]).rotate(rot[firstPart]).add(pos[firstPart]);
                     socket.lerp(next[linkIdx], 1f - cruise);
                     for (int k = firstPart; k < firstPart + 4; k++)
                         rotatePartAround(pos, rot, k, socket, qLimb);
@@ -2524,7 +2609,7 @@ final class Flight {
                         // inside arc approaches it. Open at the hip, preserving all
                         // three joint lengths and the wrist's independent attitude.
                         int palm = firstPart + 1;
-                        Vector3f foot = new Vector3f(localPivot[palm]).rotate(rot[palm]).add(pos[palm]);
+                        Vector3f foot = scV4.set(localPivot[palm]).rotate(rot[palm]).add(pos[palm]);
                         float gap = Float.POSITIVE_INFINITY;
                         for (int j = linkIdx + 4; j <= linkIdx + 12; j++)
                             gap = Math.min(gap, foot.distance(next[j]) - BODY_RAD[j]);
@@ -2534,23 +2619,24 @@ final class Flight {
                         foot.sub(socket).rotate(qLimb);
                         // When both feet are swept under a steep bank the inner
                         // talons must still pass on opposite sides of the keel.
-                        float span = side * right.dot(foot) + side * right.dot(diff(socket, next[linkIdx]));
+                        float span = side * right.dot(foot) + side * right.dot(scV5.set(socket).sub(next[linkIdx]));
                         float open = .121f * glide * smooth((2.51f - span) / .75f);
-                        Vector3f axis = foot.cross(right, new Vector3f());
+                        Vector3f axis = foot.cross(right, scV5);
                         if (open > 0f && axis.lengthSquared() > 1e-6f)
-                            qLimb.premul(new Quaternionf().rotationAxis(side * open, axis.normalize()));
+                            qLimb.premul(scQ2.rotationAxis(side * open, axis.normalize()));
                         if (ease > 0f || open > 0f)
                             for (int k = firstPart; k < firstPart + 4; k++)
                                 rotatePartAround(pos, rot, k, socket, qLimb);
                     }
                     float pitch = (front ? .875f : .926f) + .04f * stroke - (front ? .06f : .025f) * outside;
-                    flexPalm(pos, rot, gi, limbBack, right, side, pitch - .35f * cruise * brake + .18f * tuck, 1f - action);
+                    flexPalm(pos, rot, gi, limbBack, right, side, pitch - .35f * cruise * brake + .18f * tuck,
+                            1f - action, scV4, scV5, scV6, scV7, scV8, scMat, scQ3);
                 }
                 // The shaft takes the turn first. Drag the two shorter locks
                 // separately in a bank and let the flexible tip follow last.
                 int last = LINKS - 1;
                 float wind = Math.min(1f, linkVel[last].lengthSquared() / .25f);
-                Vector3f lateral = new Vector3f(lastRingUp[last]).cross(curTangents[last]);
+                Vector3f lateral = scV1.set(lastRingUp[last]).cross(curTangents[last]);
                 if (lateral.lengthSquared() < 1e-5f)
                     lateral.set(headRight);
                 lateral.normalize();
@@ -2558,36 +2644,41 @@ final class Flight {
                 for (int i = TRAIN; i <= TIP; i++) {
                     int slot = i - TRAIN;
                     float side = slot == 1 ? 1f : slot == 2 ? -1f : 0f;
-                    float rate = i == TRAIN ? .78f : i == TIP ? .30f : .49f + .085f * side * crosswind;
+                    float rate = i == TRAIN ? .62f : i == TIP ? .23f : .38f + .085f * side * crosswind;
                     float limit = i == TRAIN ? .16f : i == TIP ? .38f : .25f;
                     if (fanFollow[slot] == null)
                         fanFollow[slot] = new Quaternionf(rot[i]);
-                    Quaternionf lag = follow(fanFollow[slot], rot[i], rate, limit, dt);
+                    Quaternionf lag = follow(fanFollow[slot], rot[i], rate, limit, dt, scQ1);
                     float phase = flutterPhase * .78f
                             - (i == TRAIN ? 0f : i == TIP ? 1.42f : .72f + .38f * side * crosswind);
                     float angle = wind * (i == TRAIN ? .013f : i == TIP ? .050f : .031f) * (float) Math.sin(phase);
-                    rot[i].premul(lag).premul(new Quaternionf().rotationAxis(angle, lateral)).normalize();
+                    rot[i].premul(lag).premul(scQ2.rotationAxis(angle, lateral)).normalize();
                 }
-                bindTrain(pos, rot);
+                bindTrain(pos, rot, scV2);
                 // Carry the bead beneath the same front palm through banks, never swap hands.
                 // Work with the centre, leaving the independent axial spin intact.
-                Vector3f spin = new Vector3f(localPivot[PEARL]).rotate(rot[PEARL]);
-                Vector3f palm = new Vector3f(localPivot[PEARL_PALM]).rotate(rot[PEARL_PALM]).add(pos[PEARL_PALM]);
-                Vector3f target = new Vector3f(palm).fma(-.46f, curTangents[attach[PEARL_PALM]])
-                        .add(0, -2.04f + .11f * (float) Math.sin(swimPhase * 1.6f), 0);
+                Vector3f spin = scV1.set(localPivot[PEARL]).rotate(rot[PEARL]);
+                Vector3f palm = scV2.set(localPivot[PEARL_PALM]).rotate(rot[PEARL_PALM]).add(pos[PEARL_PALM]);
+                Vector3f target = scV3.set(palm).fma(-.46f, curTangents[attach[PEARL_PALM]])
+                        .add(0, -1.92f + .09f * (float) Math.sin(swimPhase * 1.6f), 0);
                 // Draw the pearl to the muzzle for the lightning sequence, then return it gradually.
-                if (move == Move.THUNDER || move == Move.ECLIPSE || move == Move.PETAL) {
+                if (move == Move.THUNDER || move == Move.ECLIPSE || move == Move.PETAL
+                        || (combat > 0.05f && move == Move.STAR)) {
                     float release = move == Move.THUNDER ? 30f : 24f;
                     float draw = castBlend * smoother((clk + 25f) / 17f) * smoother((release + 15f - clk) / 16f);
-                    Vector3f orbit = new Vector3f(spin).add(pos[PEARL]).sub(next[0]);
-                    target.lerp(orbit.lerp(new Vector3f(orbit).rotate(glance), .67f).add(next[0]), draw);
+                    Vector3f orbit = scV4.set(spin).add(pos[PEARL]).sub(next[0]);
+                    scV5.set(orbit).rotate(glance);
+                    target.lerp(orbit.lerp(scV5, .67f).add(next[0]), draw);
+                }
+                if (combat > 0.05f) {
+                    target.y += 0.08f * combat * (float) Math.sin(swimPhase * 3.1f);
                 }
                 // The palm leads by about one tick. Acceleration lag adds the longer, slower swing.
                 if (!pearlReady) {
                     pearlFollow.set(target);
                     pearlReady = true;
                 } else {
-                    pearlFollow.lerp(target, 1f - (float) Math.exp(-.83f * dt));
+                    pearlFollow.lerp(target, 1f - (float) Math.exp(-1.15f * dt));
                 }
                 target.set(pearlFollow).add(pearlLag);
                 double groundY = collider == null ? Double.NaN : collider.smoothGroundY(wx + target.x, wz + target.z,
@@ -2596,9 +2687,9 @@ final class Flight {
                     target.y = Math.max(target.y, (float) (groundY - wy) + .94f);
                 // On a low pass roll the bead forward rather than pinning it inside the talons.
                 float clearance = palm.distance(target);
-                if (clearance < 1.68f) {
+                if (clearance < 1.62f) {
                     float forward = target.sub(palm).dot(headFwd);
-                    float beadReach = (float) Math.sqrt(1.68f * 1.68f - clearance * clearance + forward * forward);
+                    float beadReach = (float) Math.sqrt(1.62f * 1.62f - clearance * clearance + forward * forward);
                     target.add(palm).fma(beadReach - forward, headFwd);
                     if (Double.isFinite(groundY))
                         target.y = Math.max(target.y, (float) (groundY - wy) + .94f);
@@ -2606,9 +2697,10 @@ final class Flight {
                 pos[PEARL].set(target).sub(spin);
                 // Resolve the residual when the jaw itself opens or the head
                 // pitches sharply. Work in jaw space so spin cannot orbit the bead.
-                Vector3f bead = new Vector3f(localPivot[PEARL]).rotate(rot[PEARL]).add(pos[PEARL])
-                        .sub(pos[0]).rotate(new Quaternionf(rot[0]).conjugate());
-                Vector3f clear = new Vector3f(bead);
+                Quaternionf invJaw = scQ1.set(rot[0]).conjugate();
+                Vector3f bead = scV4.set(localPivot[PEARL]).rotate(rot[PEARL]).add(pos[PEARL])
+                        .sub(pos[0]).rotate(invJaw);
+                Vector3f clear = scV5.set(bead);
                 for (int j = 0; j < beard.length; j++) {
                     float d = clear.distance(beard[j]);
                     if (d < pearlClearance[j] && d > 1e-5f)
@@ -2619,7 +2711,7 @@ final class Flight {
             }
 
             old = pose;
-            pose = new Pose(pos, rot);
+            pose = targetPose;
             if (old == null || velOld == null) {
                 old = pose;
                 velOld = new Vector3f[PARTS];
@@ -2926,17 +3018,11 @@ final class Flight {
                 dir.set(rest[i]).sub(rest[i - 1]);
             dir.normalize();
             if (i == 1) {
-                float ndot = dir.dot(neckExit);
-                if (ndot < 0.92f) {
-                    Vector3f perp = sVPerp.set(dir).fma(-ndot, neckExit);
-                    float plen = perp.length();
-                    float s = (float) Math.sqrt(1f - 0.92f * 0.92f);
-                    if (plen > 1e-5f)
-                        dir.set(neckExit).mul(0.92f).fma(s / plen, perp);
-                    else
-                        dir.set(neckExit);
-                    dir.normalize();
-                }
+                limitDirection(dir, neckExit, 0.92f);
+            } else if (i >= 2 && i <= 6) {
+                Vector3f prevNeck = sVPerp.set(next[i - 1]).sub(next[i - 2]);
+                if (prevNeck.lengthSquared() > 1e-7f)
+                    limitDirection(dir, prevNeck.normalize(), 0.90f);
             }
             Vector3f cand = sCand.set(base).fma(length[i], dir);
             // Revalidate the actual fixed-length pose against body, skull and terrain
@@ -3023,8 +3109,9 @@ final class Flight {
                     h00 * a.z + h10 * va.z + h01 * b.z + h11 * vb.z);
             r[i] = new Quaternionf(old.r[i]).slerp(pose.r[i], t);
         }
-        bindHead(p, r);
-        bindTrain(p, r);
+        Vector3f tmp = new Vector3f();
+        bindHead(p, r, tmp);
+        bindTrain(p, r, tmp);
         return new Pose(p, r);
     }
 

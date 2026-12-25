@@ -132,6 +132,16 @@ public final class DragonPart extends Entity {
     }
 
     @Override
+    public boolean shouldRender(double x, double y, double z) {
+        return false;
+    }
+
+    @Override
+    public boolean shouldRenderAtSqrDistance(double distanceSq) {
+        return false;
+    }
+
+    @Override
     public boolean isPickable() {
         return !isRemoved();
     }

@@ -20,7 +20,29 @@ if args.tested is not None or tested.exists():
         raise SystemExit(f"Selected test build differs from {jar}: {tested}")
 with ZipFile(jar) as z:
     assert z.testzip()==None
-    assert not any('Probe' in x or 'Studio' in x or 'SelfTest' in x for x in z.namelist())
+    assert not any('Probe' in x or '/preview/' in x or 'SelfTest' in x for x in z.namelist())
+    from art.src.content_pack import MODELS, ITEM_SPRITES
+    import io
+    from PIL import Image
+    pickaxe = json.loads(z.read('data/minecraft/tags/block/mineable/pickaxe.json'))['values']
+    textures = {f'item/{key}' for key in ITEM_SPRITES}
+    for name, elements in MODELS.items():
+        key = f'jixue:{name}'
+        loot = json.loads(z.read(f'data/jixue/loot_table/blocks/{name}.json'))
+        if key not in pickaxe or loot['pools'][0]['entries'][0]['name'] != key:
+            raise ValueError(f'Broken harvest: {name}')
+        states = json.loads(z.read(f'assets/jixue/blockstates/{name}.json'))['variants']
+        for state in states.values():
+            path = state['model'].removeprefix('jixue:')
+            model = json.loads(z.read(f'assets/jixue/models/{path}.json'))
+            textures.update(t.removeprefix('jixue:') for t in model['textures'].values())
+            if path == f'block/{name}' and model.get('elements') != elements:
+                raise ValueError(f'Stale block model: {name}')
+    for key in textures:
+        with Image.open(io.BytesIO(z.read(f'assets/jixue/textures/{key}.png'))) as im:
+            im.load()
+            if im.size != (16, 16) or not im.getbbox():
+                raise ValueError(f'Bad sprite: {key}')
     data = z.read('dev/jixue/flight.bin')
     assert data == flight_storage.flight(Path('art/work/flight.bin').read_bytes())
     print('flight', unpack('>iii', data[:12]))
@@ -46,7 +68,7 @@ files = [jar, Path("README.md"), Path("build.py"), Path("BossEnv.py"), Path("rel
          Path("art/src/content_pack.py"), Path("art/src/dragon_colors.py"),
          Path("art/src/flight_storage.py"), Path("art/src/dragon_voice.py")]
 for pattern in ("src/**/*.java", "resources/**/*", "test/**/*.java", "art/src/materials/*.py",
-                "tools/*.py", "tools/preview/*.java", "PROJECT_MAP.md", "AGENTS.md"):
+                "tools/*.py", "tools/preview/*.java", "tools/preview/*.txt", "PROJECT_MAP.md", "AGENTS.md"):
     files.extend(f for f in sorted(Path(".").glob(pattern)) if f.is_file())
 for name in ("dragon.json", "uv.json", "flight.bin"):
     files.append(Path("art/work") / name)

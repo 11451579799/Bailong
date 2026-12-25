@@ -5,7 +5,7 @@ GROUPS = {
     "hud": {"BossHud", "BossAtmosphere", "CameraImpulse", "Presentation"},
     "combat": {"CombatMechanics", "BossConfig", "DragonTerrain", "TerrainTest"},
     "flight": {"BodyFlow", "PursuitPath", "MotionTrack", "FlightTest", "MotionStorageTest"},
-    "fx": {"FrostArt", "FrostFloor", "EclipseIce", "JixueRenderers", "DragonPalette"},
+    "fx": {"FrostArt", "FrostFloor", "EclipseIce", "JixueRenderers", "DragonPalette", "VoxelDraw", "IrisCompat"},
 }
 
 def select(request, changed):

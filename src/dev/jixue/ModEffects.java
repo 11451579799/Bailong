@@ -53,14 +53,14 @@ public final class ModEffects {
         MobEffectInstance cur = target.getEffect(FROST_MARK);
         int amp = cur == null ? 0 : Math.min(maxAmplifier, cur.getAmplifier() + 1);
         target.addEffect(new MobEffectInstance(FROST_MARK, Math.max(durationTicks, cur != null ? cur.getDuration() : 0),
-                amp, false, true, true));
+                amp, false, !(target instanceof net.minecraft.world.entity.player.Player), true));
     }
 
     /** Grants Storm Resonance (雷返共鸣): boosted mobility + lightning-infused strike. */
     public static void applyStormResonance(LivingEntity entity, int durationTicks, int amplifier) {
         if (entity == null || !entity.isAlive())
             return;
-        entity.addEffect(new MobEffectInstance(STORM_RESONANCE, durationTicks, amplifier, false, true, true));
+        entity.addEffect(new MobEffectInstance(STORM_RESONANCE, durationTicks, amplifier, false, !(entity instanceof net.minecraft.world.entity.player.Player), true));
     }
 
     /**
@@ -82,9 +82,9 @@ public final class ModEffects {
         var src = attacker != null ? level.damageSources().mobAttack(attacker) : level.damageSources().lightningBolt();
         target.hurtServer(level, src, burst);
         double x = target.getX(), y = target.getY() + target.getBbHeight() * 0.5, z = target.getZ();
-        level.sendParticles(ICE_SHARD, x, y, z, 18 + stacks * 6, 0.45, 0.45, 0.45, 0.18);
-        level.sendParticles(ParticleTypes.ELECTRIC_SPARK, x, y, z, 20 + stacks * 5, 0.5, 0.5, 0.5, 0.14);
-        level.sendParticles(ParticleTypes.END_ROD, x, y, z, 8, 0.35, 0.35, 0.35, 0.08);
+        level.sendParticles(ICE_SHARD, x, y, z, 10 + stacks * 3, 0.45, 0.35, 0.45, 0.12);
+        level.sendParticles(ParticleTypes.ELECTRIC_SPARK, x, y, z, 10 + stacks * 3, 0.5, 0.4, 0.5, 0.10);
+        level.sendParticles(ParticleTypes.END_ROD, x, y - .35, z, 3, 0.35, 0.18, 0.35, 0.04);
         level.playSound(null, x, y, z, SoundEvents.LIGHTNING_BOLT_IMPACT, target.getSoundSource(), 0.72F, 1.42F);
         level.playSound(null, x, y, z, SoundEvents.GLASS.breakSound().map(Holder::value)
                 .orElse(SoundEvents.AMETHYST_BLOCK_CHIME), target.getSoundSource(), 0.85F, 1.35F);
