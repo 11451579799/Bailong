@@ -1,0 +1,52 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing true
+gamerule minecraft:advance_time false
+time set 1000
+gamemode creative @a
+tp @a 0 112 22
+WAIT 1500
+fill -54 98 -32 54 99 76 minecraft:stone
+fill -51 100 -29 51 100 73 minecraft:snow_block
+fill -22 101 0 22 104 44 minecraft:stone
+fill -19 105 3 19 106 41 minecraft:snow_block
+fill -14 107 8 14 108 36 minecraft:stone
+setblock 0 109 0 minecraft:stone
+tp @a 0.5 110 0.5 0 0
+WAIT 800
+execute as @p at @s run jixue sanctum
+WAIT 800
+setblock -21 112 22 minecraft:stone_bricks
+item replace entity @p weapon.mainhand with jixue:seal
+gamemode spectator @a
+tp @a 5.5 117 11 6 -5
+TOGGLE_HUD
+WAIT 1400
+PIC sealed
+REVEAL rise
+WAIT 500
+PIC gates
+RUINS active
+tp @a 27 181 -48 20 34
+WAIT 1800
+PIC aerial
+tp @a -14 128 15 -18 -13
+WAIT 1000
+PIC details
+tp @a -2 113 24 -158 -6
+WAIT 1000
+PIC reverse
+gamemode creative @a
+tp @a 18.5 111 22.5 -90 2
+item replace entity @p weapon.mainhand with minecraft:air
+WAIT 650
+RUINS wire
+WAIT 400
+PIC seal
+gamemode spectator @a
+execute as @p at @s run jixue dismiss
+WAIT 15000
+tp @a 5.5 117 11 6 -5
+WAIT 700
+PIC dormant
+RUINS dormant
+TOGGLE_HUD

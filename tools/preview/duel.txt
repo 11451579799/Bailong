@@ -1,13 +1,27 @@
 gamerule minecraft:send_command_feedback false
-gamerule minecraft:mob_griefing false
+gamerule minecraft:mob_griefing true
 gamerule minecraft:advance_time false
 time set 1000
 gamemode creative @a
+fill -22 101 0 22 104 44 minecraft:stone
+fill -19 105 3 19 106 41 minecraft:snow_block
+fill -14 107 8 14 108 36 minecraft:stone
 setblock 0 109 0 minecraft:stone
 tp @a 0.5 110 0.5 0 0
 WAIT 800
 execute as @p at @s run jixue sanctum
 WAIT 800
+gamemode spectator @a
+tp @a 13.5 131 -2.5 28 34
+WAIT 1700
+PIC sanctum
+setblock -2 111 22 jixue:storm_pylon[lit=true]
+setblock 2 111 22 jixue:dragon_trophy
+tp @a 0.5 112 17.5 0 16
+WAIT 1200
+PIC relics
+setblock -2 111 22 minecraft:air
+setblock 2 111 22 minecraft:air
 tp @a 0.5 111 19.5 0 5
 effect give @a minecraft:resistance 200 4 true
 effect give @a minecraft:regeneration 200 4 true

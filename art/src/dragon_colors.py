@@ -167,9 +167,19 @@ def write_models(archive, part_count):
 
     groups = defaultdict(list)
     body, lids = [], []
+    branches = [[], []]
+    antlers = 0
     for box in json.loads((ART / 'work/dragon.json').read_text('utf8')):
         element = _dragon_element(box)
         body.append(element)
+        if box['n'] == 'Antler':
+            # long.antler emits R then L. Leave two basal segments and the gold collars
+            # on the skull. Keep the same pivots and side order as flight.py.
+            side, joint = divmod(antlers, 16)
+            antlers += 1
+            if joint >= 2:
+                branches[1 - side].append(element)
+                continue
         # The skull is a single rigid part, with the jaw animated separately.
         key = box['g']
         if key.startswith('01 Head/') and 'Chin' not in key:
@@ -177,7 +187,7 @@ def write_models(archive, part_count):
         groups[key].append(element)
         if box['n'] == 'Upper lid':
             lids.append(element)
-    if len(groups) != part_count or len(lids) != 2:
+    if len(groups) != part_count or len(lids) != 2 or antlers != 32:
         raise ValueError('Dragon cuboids do not match the flight rig')
 
     mesh('dragon', body, display=_display())
@@ -185,6 +195,10 @@ def write_models(archive, part_count):
     for i, key in enumerate(sorted(groups)):
         mesh(f'motion/dragon/p{i}', groups[key])
     for style, suffix in [('violet', ''), ('jade', '_jade')]:
+        for side, pieces in enumerate(branches):
+            key = f'dragon_horn_{side}{suffix}'
+            write('models/item/' + key, {'textures': textures(style), 'elements': pieces})
+            write('items/' + key, {'model': {'type': 'minecraft:model', 'model': 'jixue:item/' + key}})
         key = 'dragon_lids' + suffix
         write('models/item/' + key, {'textures': textures(style), 'elements': lids})
         write('items/' + key, {'model': {'type': 'minecraft:model', 'model': 'jixue:item/' + key}})

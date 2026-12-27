@@ -19,6 +19,7 @@ public final class DragonPart extends Entity {
 
     private WhiteDragon owner;
     private int slotIndex;
+    private float bodyScale;
     private EntityDimensions dimensions = EntityDimensions.scalable(Flight.PART_SPECS[0].width(),
             Flight.PART_SPECS[0].height());
     private Vec3 prevCenter = Vec3.ZERO, curCenter = Vec3.ZERO;
@@ -54,7 +55,9 @@ public final class DragonPart extends Entity {
     private void applySlot(int slot) {
         slotIndex = Math.clamp(slot, 0, Flight.PART_COUNT - 1);
         Flight.PartSpec s = Flight.PART_SPECS[slotIndex];
-        dimensions = EntityDimensions.scalable(s.width(), s.height());
+        bodyScale = owner == null ? Flight.STANDARD : owner.bodyScale();
+        float scale = bodyScale * (s.weakpoint() ? Flight.HEAD_FACTOR : 1);
+        dimensions = EntityDimensions.scalable(s.width() * scale, s.height() * scale);
         refreshDimensions();
     }
 
@@ -121,6 +124,8 @@ public final class DragonPart extends Entity {
             if (id >= 0 && level().getEntity(id) instanceof WhiteDragon wd)
                 owner = wd;
         }
+        if (owner != null && owner.bodyScale() != bodyScale)
+            applySlot(slotIndex);
         if (owner != null && owner.isAlive() && owner.flight != null && owner.flight.hasPose()) {
             syncToCenter(owner.flight.partCenter(owner.position(), slotIndex));
         }

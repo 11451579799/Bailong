@@ -33,12 +33,16 @@ final class Presentation {
 
     /** Ticks until the next telegraphed hit, including follow-ups. Zero hides the prompt. */
     static int warningTicks(Battle.Move move, int clock) {
+        return warningTicks(move, clock, 0);
+    }
+
+    static int warningTicks(Battle.Move move, int clock, int severed) {
         if (move == null)
             return 0;
         if (clock < 0)
             return -clock;
         for (int t = clock + 1; t <= clock + 12 && t < move.duration(); t++)
-            if (move.pulse(t))
+            if (move.pulse(t) && !CombatMechanics.missingBolt(severed, move, t))
                 return t - clock;
         return 0;
     }
@@ -392,7 +396,7 @@ final class Presentation {
             case PYLON_SNARE -> {
                 stanceFlashSec = 0.80;
                 triggerFlash(0x78F2FF, 0.36, 0.40);
-                showBanner("锁 龙 雷 链", "天雷缚身，速斩逆鳞！", 0x7CF6FF, 1.8, false);
+                showBanner("锁 龙 雷 链", "天雷缚身，追击龙眼！", 0x7CF6FF, 1.8, false);
             }
             case EXECUTION -> {
                 stanceFlashSec = 0.95;

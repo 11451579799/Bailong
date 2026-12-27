@@ -8,7 +8,8 @@ import json,os
 from art.src import flight_storage
 root=Path(__file__).resolve().parent
 os.chdir(root)
-jar=Path('jixue-boss-1.0.0+26.4.jar')
+version=json.loads(Path('resources/fabric.mod.json').read_text('utf8'))['version']
+jar=Path(f'jixue-boss-{version}.jar')
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--tested", type=Path, help="JAR used by an independent client fixture")
 parser.add_argument("--compact", action="store_true", help="Omit optional Blender projects")
@@ -46,6 +47,8 @@ with ZipFile(jar) as z:
     data = z.read('dev/jixue/flight.bin')
     assert data == flight_storage.flight(Path('art/work/flight.bin').read_bytes())
     print('flight', unpack('>iii', data[:12]))
+    assert 'dev/jixue/Regent.class' not in z.namelist()
+    assert 'dev/jixue/Setsu.class' in z.namelist()
     assert not any('maiden' in key.lower() or 'visage' in key.lower() for key in z.namelist())
     for style in ('jade','violet'):
         item='dragon_parts_jade' if style=='jade' else 'dragon_parts'
@@ -82,7 +85,7 @@ if not args.compact:
             files.append(blend)
 
 suffix = "-Compact" if args.compact else ""
-outfile = Path(f"Jixue-Boss-26.4{suffix}.zip")
+outfile = Path(f"Jixue-Boss-{version}{suffix}.zip")
 # Keep the previous release intact until all entries have been checked.
 staging = outfile.with_suffix(".zip.tmp")
 with ZipFile(staging, "w", ZIP_DEFLATED, compresslevel=6) as z:

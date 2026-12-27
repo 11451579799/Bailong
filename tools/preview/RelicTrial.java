@@ -32,6 +32,7 @@ final class RelicTrial {
     static void run(ServerPlayer player) {
         var level = player.level();
         check(!player.hasInfiniteMaterials(), "Expected survival");
+        dev.jixue.DuelTrace.checkSummons(player);
         for (Block block : new Block[]{ModBlocks.FROST_ALTAR, ModBlocks.STORM_PYLON, ModBlocks.DRAGON_TROPHY}) {
             level.setBlockAndUpdate(TEST, block.defaultBlockState());
             if (block == ModBlocks.FROST_ALTAR) {

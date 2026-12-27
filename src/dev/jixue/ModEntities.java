@@ -5,7 +5,6 @@ import net.minecraft.core.Registry;
 import net.minecraft.core.registries.*;
 import net.minecraft.resources.*;
 import net.minecraft.world.entity.*;
-import net.minecraft.world.entity.ai.attributes.Attributes;
 
 public final class ModEntities {
     private ModEntities() {
@@ -24,10 +23,6 @@ public final class ModEntities {
     public static final EntityType<DragonPart> PART = entity("dragon_part",
             EntityType.Builder.of(DragonPart::new, MobCategory.MISC).sized(2.0F, 2.0F)
                     .noSummon().noSave().fireImmune().noLootTable().clientTrackingRange(10).updateInterval(2));
-    // Save compatibility only. All new summons go through the independent mod's registry entry.
-    public static final EntityType<Mob> MAIDEN = entity("maiden",
-            EntityType.Builder.<Mob>of(Regent::loadLegacy, MobCategory.MISC).sized(.74F, 2F).eyeHeight(1.73F)
-                    .noSummon().fireImmune().noLootTable().clientTrackingRange(6).updateInterval(2));
     public static final EntityType<SkyPearlEntity> SKY_PEARL = entity("sky_pearl",
             EntityType.Builder.of(SkyPearlEntity::new, MobCategory.MISC).sized(0.85F, 0.85F)
                     .fireImmune().noLootTable().clientTrackingRange(8).updateInterval(1));
@@ -37,8 +32,6 @@ public final class ModEntities {
 
     static void registerAttributes() {
         FabricDefaultAttributeRegistry.register(DRAGON, WhiteDragon.attributes());
-        FabricDefaultAttributeRegistry.register(MAIDEN, Mob.createMobAttributes()
-                .add(Attributes.MAX_HEALTH, 40).add(Attributes.KNOCKBACK_RESISTANCE, 1));
         FabricDefaultAttributeRegistry.register(STORM_WISP, StormWispEntity.attributes());
     }
 }

@@ -142,20 +142,19 @@ public final class BossHud {
                 || (kind == Presentation.OPENING && nearest.posture() == Flight.ROARING);
         if (seq > 0 && (changed ? arriving : seq != lastCueSeq)) {
             CameraImpulse.onCue(kind, nearest.position().add(nearest.cueOffset()));
-            BossAtmosphere.onCue(kind);
             MODEL.triggerCue(kind, activeJade, activeAscended);
         }
         lastCueSeq = seq;
         bossVisible = nearest.isAlive();
         activeBossPos = nearest.getEyePosition();
         float health = nearest.getHealth(), maxHealth = nearest.getMaxHealth();
-        activePhase = Battle.phase(health / Math.max(1f, maxHealth));
+        activePhase = nearest.visualPhase();
         activeStance = nearest.stanceMeter();
         activeStagger = nearest.staggerTicks();
         activePosture = nearest.posture();
         activeMove = Battle.Move.fromCast(nearest.casting());
         activeClock = nearest.clock();
-        warningTicks = Presentation.warningTicks(activeMove, activeClock);
+        warningTicks = Presentation.warningTicks(activeMove, activeClock, nearest.severedHorns());
         warning = warningTicks > 0 ? activeMove.title + " · " + Presentation.evadeHint(activeMove, activeClock) : null;
         MODEL.syncHealth(health, maxHealth, 0.05);
         MODEL.syncStance(activeStance, activeStagger, 0.05);
@@ -317,12 +316,15 @@ public final class BossHud {
         String badge = null;
         int badgeColor = 0xFFFFDF8A;
         if (activeStagger > 0) {
-            badge = "❖ 破势失衡";
+            badge = "❖ 破势 · 攻眼";
             badgeColor = 0xFFFFE98A;
         } else if (Battle.exposed(move, activeClock)) {
             double pulse = 0.65 + 0.35 * Math.sin(sec * 16.0);
             badge = "✦ 逆鳞显露";
             badgeColor = argb(0xFFE06B, pulse);
+        } else if (move == Battle.Move.ECLIPSE && activeClock < -10) {
+            badge = "卷雪 · 蹲伏避风";
+            badgeColor = 0xFF91E9FF;
         } else if (move == Battle.Move.ECLIPSE && activeClock >= Battle.FAULT_WARNING
                 && activeClock < Battle.AFTERSHOCK) {
             badge = "⚡ 裂地回雷";

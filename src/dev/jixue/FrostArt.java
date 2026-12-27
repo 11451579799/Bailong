@@ -18,23 +18,33 @@ import dev.jixue.Battle.Move;
 final class FrostArt {
     record Cue(Move move, double bodyYaw, double aimYaw, double age, double time, Vec3 anchor, List<Vec3> marks,
             int tier, double flash, double roar, double fade, double ox, double oy, double oz, Vec3 headOrigin,
-            Vec3 headFwd, Vec3 headUp, Flight.Pose rig, boolean broken, boolean jade, Vec3 worldPos, int stance,
-            boolean engaged, boolean ascended, int lightCoords, boolean shaderMode, double camDistSq) {
+            Vec3 headFwd, Vec3 headUp, Flight.RenderPose rig, boolean broken, boolean jade, Vec3 worldPos, int stance,
+            boolean engaged, boolean ascended, int lightCoords, boolean shaderMode, double camDistSq, int severed) {
+        boolean hasHorn(int side) {
+            return (severed & (1 << side)) == 0;
+        }
+        float bodyScale() {
+            return Flight.encounterScale(ascended);
+        }
+
+        float headSize() {
+            return Flight.SIZE * bodyScale() * Flight.HEAD_FACTOR;
+        }
     }
 
     static Cue cue(WhiteDragon d, float partial, float smoothYaw, float smoothClock, float ox, float oy, float oz,
-            Flight.Pose pose, boolean jade, int lightCoords, boolean shaderMode, double camDistSq) {
+            Flight.RenderPose pose, boolean jade, int lightCoords, boolean shaderMode, double camDistSq) {
         Move move = Move.fromCast(d.casting());
         Vec3 headOrigin, headFwd, headUp;
         if (pose != null) {
             var sock = Flight.joint(pose, Flight.HEAD, Flight.HEAD);
             var fwd = Flight.skullForward(pose);
             var up = Flight.skullUp(pose);
-            headOrigin = new Vec3(ox + sock.x, Flight.RENDER_Y_OFFSET + oy + sock.y, oz + sock.z);
+            headOrigin = new Vec3(ox + sock.x, Flight.RENDER_Y_OFFSET * d.bodyScale() + oy + sock.y, oz + sock.z);
             headFwd = new Vec3(fwd.x, fwd.y, fwd.z);
             headUp = new Vec3(up.x, up.y, up.z);
         } else {
-            headOrigin = new Vec3(ox, Flight.RENDER_Y_OFFSET + oy, oz);
+            headOrigin = new Vec3(ox, Flight.RENDER_Y_OFFSET * d.bodyScale() + oy, oz);
             headFwd = dir(toRadians(smoothYaw));
             headUp = Y;
         }
@@ -44,14 +54,49 @@ final class FrostArt {
         Vec3 anchor = move == null ? Vec3.ZERO : d.castOrigin().subtract(worldPos);
         return new Cue(move, toRadians(smoothYaw), yaw, d.tickCount + partial, smoothClock,
                 yaw == 0 ? anchor : anchor.yRot(yaw), move == null ? List.of() : d.sigils(yaw),
-                Battle.phase(d.getHealth() / d.getMaxHealth()), d.flash() - partial,
+                d.visualPhase(), d.flash() - partial,
                 d.posture() == Flight.ROARING ? d.clock() - partial : 0,
                 d.deathTime > 0 ? (d.deathTime + partial) / 20 : 0, ox, oy, oz, headOrigin, headFwd, headUp, pose,
                 d.posture() == 2, jade, BossHud.tracks(d) ? worldPos : null, d.stanceMeter(),
-                d.isEngaged(), d.isAscended(), lightCoords, shaderMode, camDistSq);
+                d.isEngaged(), d.isAscended(), lightCoords, shaderMode, camDistSq, d.severedHorns());
+    }
+
+    private static final net.minecraft.resources.Identifier STORM = net.minecraft.resources.Identifier.fromNamespaceAndPath(Jixue.MOD_ID, "textures/entity/storm_eye.png");
+
+    // One drifting cyclone above the arena. The eye is world-anchored even during diving attacks.
+    private static void sky(Cue q, PoseStack poses, SubmitNodeCollector collector) {
+        Vec3 center = BossAtmosphere.stormCenter();
+        if (q.worldPos == null || center == null || !q.engaged)
+            return;
+        Vec3 offset = center.subtract(q.worldPos);
+        double power = BossAtmosphere.stormCover() * (1 - q.fade);
+        if (power < .02 || offset.lengthSqr() > 75 * 75)
+            return;
+        poses.pushPose();
+        double eclipse = q.move == Move.ECLIPSE
+                ? smooth((q.time + 33) / 18) * smooth((Battle.SLAM + 16 - q.time) / 20) : 0;
+        Vec3 eye = offset.lerp(q.anchor, eclipse);
+        poses.translate(eye.x, eye.y + 43, eye.z);
+        poses.rotate(new Quaternionf().rotationY((float) (q.age * .0038)));
+        int tint = VoxelDraw.packArgb(VoxelDraw.shadeRgb(q.tier == 3 ? 0x736692 : 0x7395b1,
+                (float) (1 - .42 * eclipse)), power);
+        collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(STORM), (m, out) ->
+                VoxelDraw.texFace(m, out, q.lightCoords, -67, 0, -67, 67, 0, -67, 67, 0, 67, -67, 0, 67,
+                        tint, tint, 0, -1, 0));
+        if (eclipse > .01) {
+            // A smaller lower deck rolls against the upper spiral, then breaks open on impact.
+            poses.translate(0, -4, 0);
+            poses.rotate(new Quaternionf().rotationY((float) (-q.age * .024)));
+            int lower = VoxelDraw.packArgb(0x494065, eclipse * power * .86);
+            collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(STORM), (m, out) ->
+                    VoxelDraw.texFace(m, out, q.lightCoords, -46, 0, -46, 46, 0, -46, 46, 0, 46, -46, 0, 46,
+                            lower, lower, 0, -1, 0));
+        }
+        poses.popPose();
     }
 
     static void submit(Cue q, PoseStack poses, SubmitNodeCollector collector) {
+        sky(q, poses, collector);
         collector.submitCustomGeometry(poses, RenderTypes.lightning(),
                 (matrix, vertices) -> new FrostArt(q, matrix, vertices).court());
         if (q.move != null && !q.marks.isEmpty()) {
@@ -72,6 +117,7 @@ final class FrostArt {
     private final double clock, age;
     private final boolean coarseFloor, leanShaders, farLod;
     private double opacity = 1;
+    private final Quaternionf scratchRotation = new Quaternionf();
     private final org.joml.Vector3f scratchVec = new org.joml.Vector3f();
     private static final double TAU = PI * 2;
     private static final int GOLD = 0xf4c45c, WHITE = 0xeef9ff, CYAN = 0x5ee6f5, LILAC = 0xb88cff;
@@ -113,6 +159,10 @@ final class FrostArt {
 
     static Vec3 dir(double angle) {
         return new Vec3(sin(angle), 0, cos(angle));
+    }
+
+    private static Vec3 radial(Vec3 center, double angle, double radius, double height) {
+        return center.add(sin(angle) * radius, height, cos(angle) * radius);
     }
 
     private int argb(int rgb, double alpha) {
@@ -528,12 +578,13 @@ final class FrostArt {
     }
 
     private Vec3 anchor(int part, org.joml.Vector3f local) {
-        scratchVec.set(local).rotate(q.rig.r()[part]).add(q.rig.p()[part]);
-        return new Vec3(scratchVec.x + q.ox, scratchVec.y + q.oy + Flight.RENDER_Y_OFFSET, scratchVec.z + q.oz);
+        scratchVec.set(local).mul(q.rig.meshScale(part)).rotate(q.rig.rotation(part, scratchRotation))
+                .add(q.rig.x(part), q.rig.y(part), q.rig.z(part));
+        return new Vec3(scratchVec.x + q.ox, scratchVec.y + q.oy + Flight.RENDER_Y_OFFSET * q.bodyScale(), scratchVec.z + q.oz);
     }
 
     private Vec3 axis(int part, org.joml.Vector3f local) {
-        scratchVec.set(local).rotate(q.rig.r()[part]);
+        scratchVec.set(local).rotate(q.rig.rotation(part, scratchRotation));
         return new Vec3(scratchVec.x, scratchVec.y, scratchVec.z);
     }
 
@@ -552,7 +603,7 @@ final class FrostArt {
             strength = 1;
             double glintPulse = 0.78 + 0.22 * sin(age * 1.45);
             Vec3 flarePos = center.add(normal.scale(.24));
-            starFlare(flarePos, x, z, (1.45 + 0.35 * glintPulse) * Flight.SIZE * 0.55, 0.085, GOLD, glintPulse);
+            starFlare(flarePos, x, z, (1.45 + 0.35 * glintPulse) * q.headSize() * 0.55, 0.085, GOLD, glintPulse);
             for (int sign = -1; sign <= 1; sign += 2) {
                 Vec3 edge = center.add(x.scale(sign * .88)).add(normal.scale(.24));
                 stepBolt(center, edge, .085, GOLD, .94, 3, sign * 5);
@@ -561,13 +612,28 @@ final class FrostArt {
         } else if (q.engaged && q.move != null && clock >= -7.5 && clock < -0.5) {
             double flashT = sin(PI * sat((clock + 7.5) / 7.0));
             Vec3 flarePos = center.add(normal.scale(.20));
-            starFlare(flarePos, x, z, (0.78 + 0.46 * flashT) * Flight.SIZE * 0.42, 0.065,
+            starFlare(flarePos, x, z, (0.78 + 0.46 * flashT) * q.headSize() * 0.42, 0.065,
                     stormMove(q.move) ? accent : WHITE, 0.88 * flashT);
         }
         // Crisp glowing voxel forehead gem cube
         voxelBoxOriented(center, x, normal, z, .14, .06, .14, tint, strength);
-        if (q.broken)
+        if (q.broken) {
+            // Echo the sky eye on the actual vulnerable sockets, leaving the iris visible to aim at.
+            Vec3 lateral = q.headUp.cross(q.headFwd);
+            double glow = .77 + .21 * sin(age * .34);
+            for (int side = -1; side <= 1; side += 2) {
+                Vec3 eye = Flight.pupil(q.headOrigin, q.headFwd, q.headUp, q.bodyScale(), side)
+                        .add(lateral.scale(side * .10)).add(q.headFwd.scale(.06));
+                Vec3 tangent = q.headFwd.scale(.875).subtract(lateral.scale(side * .485));
+                double r = .44 * q.bodyScale();
+                for (int sign = -1; sign <= 1; sign += 2) {
+                    Vec3 corner = eye.add(tangent.scale(sign * r));
+                    voxelBar(corner, eye.add(q.headUp.scale(.56 * r)), .034, GOLD, glow, .18);
+                    voxelBar(corner, eye.add(q.headUp.scale(-.56 * r)), .034, GOLD, glow, .18);
+                }
+            }
             return;
+        }
         if (q.stance >= 75) {
             double stress = sat((q.stance - 70.) / 30.);
             double flicker = 0.55 + 0.45 * sin(age * 1.15);
@@ -610,6 +676,8 @@ final class FrostArt {
             }
             if (stormMove(q.move)) {
                 for (int line = 0; line < 2; line++) {
+                    if (line == 0 && !q.hasHorn(s))
+                        continue;
                     var points = line == 0 ? Flight.HORNS[s] : Flight.WHISKERS[s];
                     int part = line == 0 ? h : 5 + s;
                     Vec3 prev = null;
@@ -636,11 +704,11 @@ final class FrostArt {
         if (power < .005)
             return;
         var p = Flight.joint(q.rig, Flight.PEARL, Flight.PEARL);
-        Vec3 pearl = new Vec3(p.x + q.ox, p.y + q.oy + Flight.RENDER_Y_OFFSET, p.z + q.oz);
+        Vec3 pearl = new Vec3(p.x + q.ox, p.y + q.oy + Flight.RENDER_Y_OFFSET * q.bodyScale(), p.z + q.oz);
         int tint = q.ascended ? GOLD : q.jade ? CYAN : 0xab91ff;
         for (int i = 0; i < 6; i++) {
             double angle = i * TAU / 6 + age * .11;
-            Vec3 pos = pearl.add(dir(angle).scale(1.0 + 1.15 * (1 - power))).add(0, .75 * sin(angle * 2), 0);
+            Vec3 pos = radial(pearl, angle, 1.0 + 1.15 * (1 - power), .75 * sin(angle * 2));
             spinningCube(pos, 0.12 + 0.08 * power, age * 0.14 + i, age * 0.09, i % 2 == 0 ? WHITE : tint, .90 * power);
             if (i % 2 == 0)
                 stepBolt(pearl, pos, .055, tint, .80 * power, 3, i + 41);
@@ -658,7 +726,7 @@ final class FrostArt {
         int lo = (int) link;
         int a = Flight.segment[lo], b = Flight.segment[lo + 1];
         var p = Flight.joint(q.rig, a, a).lerp(Flight.joint(q.rig, b, b), (float) (link - lo));
-        return new Vec3(p.x + q.ox, p.y + q.oy + Flight.RENDER_Y_OFFSET + .65, p.z + q.oz);
+        return new Vec3(p.x + q.ox, p.y + q.oy + Flight.RENDER_Y_OFFSET * q.bodyScale() + .65, p.z + q.oz);
     }
 
     private void bodyPresence() {
@@ -667,7 +735,7 @@ final class FrostArt {
         int tint = q.ascended ? 0xd98cff : q.tier == 3 ? LILAC : q.jade ? 0x65f5da : 0x9ecaff;
         // 1. Floating Dragon Pearl orbiting 3D voxel pixel-cubes (+ golden square lock-frame when channeling)
         var jp = Flight.joint(q.rig, Flight.PEARL, Flight.PEARL);
-        Vec3 pearl = new Vec3(jp.x + q.ox, jp.y + q.oy + Flight.RENDER_Y_OFFSET, jp.z + q.oz);
+        Vec3 pearl = new Vec3(jp.x + q.ox, jp.y + q.oy + Flight.RENDER_Y_OFFSET * q.bodyScale(), jp.z + q.oz);
         double pearlAlpha = (0.34 + 0.18 * (q.tier - 1)) * (q.engaged ? 1.25 : 0.78);
         int pearlCubes = farLod ? 0 : (q.engaged ? 6 : 4);
         double pearlRad = 0.86 + 0.10 * sin(age * (q.engaged ? 0.18 : 0.12));
@@ -677,8 +745,7 @@ final class FrostArt {
             spinningCube(cp, q.engaged ? 0.095 : 0.070, age * 0.12 + i, age * 0.08,
                     (i & 1) == 0 ? tint : (q.ascended ? GOLD : WHITE), pearlAlpha);
         }
-        boolean channeling = CombatMechanics.isPearlChanneling(q.move, clock < 0 ? 1 : 0, clock >= 0 ? 1 : 0,
-                (int) Math.floor(clock));
+        boolean channeling = CombatMechanics.isPearlChanneling(q.move, (int) Math.floor(clock));
         if (channeling) {
             double pulse = 0.65 + 0.35 * sin(age * 0.75);
             shockRing3D(pearl, q.headFwd, 1.38 + 0.18 * pulse, 0.09, 8, GOLD, 0.88 * pulse);
@@ -694,33 +761,35 @@ final class FrostArt {
                     right = X;
                 right = right.normalize();
                 Vec3 up = fwd.cross(right).normalize();
-                Vec3 hub = q.headOrigin.add(fwd.scale(-1.60 * Flight.SIZE)).add(up.scale(0.95 * Flight.SIZE));
+                Vec3 hub = q.headOrigin.add(fwd.scale(-1.60 * q.headSize())).add(up.scale(0.95 * q.headSize()));
                 double spin = age * (q.ascended ? 0.036 : 0.022);
-                double rad = (1.42 + 0.18 * (q.tier - 2)) * Flight.SIZE;
+                double rad = (1.42 + 0.18 * (q.tier - 2)) * q.headSize();
                 double haloA = q.ascended ? 0.72 : q.tier == 3 ? 0.56 : 0.38;
                 // 4 rotating blocky corner brackets + 4 orbiting voxel crystal cubes
                 for (int i = 0; i < 4; i++) {
                     double a0 = spin + i * PI / 2, a1 = a0 + PI / 2;
                     Vec3 p0 = hub.add(right.scale(rad * cos(a0))).add(up.scale(rad * sin(a0)));
                     Vec3 p1 = hub.add(right.scale(rad * cos(a1))).add(up.scale(rad * sin(a1)));
-                    voxelBar(p0.lerp(p1, 0.18), p0.lerp(p1, 0.82), 0.042 * Flight.SIZE,
+                    voxelBar(p0.lerp(p1, 0.18), p0.lerp(p1, 0.82), 0.042 * q.headSize(),
                             (i & 1) == 0 ? tint : (q.ascended ? GOLD : WHITE), haloA, haloA);
-                    spinningCube(p0, 0.14 * Flight.SIZE, age * 0.10 + i, age * 0.07,
+                    spinningCube(p0, 0.14 * q.headSize(), age * 0.10 + i, age * 0.07,
                             (i & 1) == 0 ? (q.ascended ? GOLD : WHITE) : tint, haloA * 1.15);
                 }
             }
             // Horn-to-horn crown arc & horn-to-pearl blocky discharge
             double cycle = (age * (q.tier == 3 || q.ascended ? 0.28 : 0.18)) % 3.0;
-            if (cycle < 1.15) {
+            if (cycle < 1.15 && q.severed != CombatMechanics.BOTH_HORNS) {
                 double burst = sin(PI * cycle / 1.15);
                 Vec3 leftTip = anchor(Flight.HEAD, Flight.HORNS[0][Flight.HORNS[0].length - 1]);
                 Vec3 rightTip = anchor(Flight.HEAD, Flight.HORNS[1][Flight.HORNS[1].length - 1]);
                 if (q.tier >= 2 || q.ascended) {
                     int s = ((int) floor(age * 0.09)) & 1;
+                    if (!q.hasHorn(s))
+                        s = 1 - s;
                     stepBolt(s == 0 ? leftTip : rightTip, pearl, 0.062, tint,
                             burst * (q.tier == 3 || q.ascended ? 0.88 : 0.58), 4, 101 + s);
                 }
-                if (q.tier == 3 || q.ascended || (q.move != null && clock < 0)) {
+                if (q.severed == 0 && (q.tier == 3 || q.ascended || (q.move != null && clock < 0))) {
                     stepBolt(leftTip, rightTip, 0.052, q.ascended ? GOLD : WHITE, burst * 0.68, 3, 119);
                 }
             }
@@ -733,7 +802,7 @@ final class FrostArt {
                 Vec3 rightAxis = q.headUp.cross(q.headFwd).normalize();
                 for (int palmIdx : new int[] { 8, 16 }) {
                     var cp = Flight.joint(q.rig, palmIdx, palmIdx);
-                    Vec3 clawPos = new Vec3(cp.x + q.ox, cp.y + q.oy + Flight.RENDER_Y_OFFSET, cp.z + q.oz);
+                    Vec3 clawPos = new Vec3(cp.x + q.ox, cp.y + q.oy + Flight.RENDER_Y_OFFSET * q.bodyScale(), cp.z + q.oz);
                     starFlare(clawPos, rightAxis, q.headUp, clawGlow ? 0.88 : 0.55, 0.058,
                             q.ascended ? GOLD : tint, cAlpha);
                 }
@@ -766,6 +835,8 @@ final class FrostArt {
             double wakeStrength = fastMove ? 0.88 : (q.ascended ? 0.52 : 0.36);
             int cubes = fastMove ? 6 : 4;
             for (int s = 0; s < 2; s++) {
+                if (!q.hasHorn(s))
+                    continue;
                 Vec3 tip = anchor(Flight.HEAD, Flight.HORNS[s][Flight.HORNS[s].length - 1]);
                 for (int k = 1; k <= cubes; k++) {
                     double frac = k / (double) cubes;
@@ -776,10 +847,10 @@ final class FrostArt {
                             wakeStrength * (1. - 0.72 * frac));
                 }
             }
-            if (fastMove && Flight.TIP > 1 && Flight.TIP < q.rig.p().length) {
+            if (fastMove) {
                 var tp = Flight.joint(q.rig, Flight.TIP, Flight.TIP);
                 var tpPrev = Flight.joint(q.rig, Flight.TRAIN, Flight.TRAIN);
-                Vec3 tailTip = new Vec3(tp.x + q.ox, tp.y + q.oy + Flight.RENDER_Y_OFFSET, tp.z + q.oz);
+                Vec3 tailTip = new Vec3(tp.x + q.ox, tp.y + q.oy + Flight.RENDER_Y_OFFSET * q.bodyScale(), tp.z + q.oz);
                 Vec3 tailDir = new Vec3(tp.x - tpPrev.x, tp.y - tpPrev.y, tp.z - tpPrev.z);
                 if (tailDir.lengthSqr() > 1e-5) {
                     Vec3 td = tailDir.normalize();
@@ -794,7 +865,7 @@ final class FrostArt {
             boolean lunging = q.move == Move.DASH || (q.move == Move.LANCE && (clock < 14 || clock >= Battle.RETURN_BITE))
                     || (q.move == Move.ECLIPSE && clock >= 36 && clock <= 49);
             if (lunging) {
-                Vec3 snout = q.headOrigin.add(q.headFwd.normalize().scale(2.1 * Flight.SIZE));
+                Vec3 snout = q.headOrigin.add(q.headFwd.normalize().scale(2.1 * q.headSize()));
                 machCone(snout, q.headFwd, 2.45, 4.8, tint, 0.78);
             }
         }
@@ -851,8 +922,8 @@ final class FrostArt {
             verticalWallRing(pos, 1.2 + 6.5 * ease, 2.4 * (1. - 0.50 * t), 14, light, alpha);
             for (int i = 0; i < 6; i++) {
                 double a = i * TAU / 6 + 0.25;
-                Vec3 end = pos.add(dir(a).scale(2.4 + 4.8 * ease)).add(0, 0.1, 0);
-                stepBolt(pos.add(dir(a).scale(0.9)), end, 0.085, CYAN, alpha * 0.85, 3, 251 + i);
+                Vec3 end = radial(pos, a, 2.4 + 4.8 * ease, .1);
+                stepBolt(radial(pos, a, .9, 0), end, 0.085, CYAN, alpha * 0.85, 3, 251 + i);
             }
         }
     }
@@ -877,9 +948,9 @@ final class FrostArt {
                 right = X;
             right = right.normalize();
             Vec3 up = fwd.cross(right).normalize();
-            Vec3 hub = q.headOrigin.add(fwd.scale(-1.25 * Flight.SIZE)).add(up.scale(0.75 * Flight.SIZE));
+            Vec3 hub = q.headOrigin.add(fwd.scale(-1.25 * q.headSize())).add(up.scale(0.75 * q.headSize()));
             double spin = age * .022;
-            double rad = (1.68 + 0.36 * env) * Flight.SIZE;
+            double rad = (1.68 + 0.36 * env) * q.headSize();
             // Chunky double rotating voxel square frame + 4 stepped voxel obelisk cubes
             for (int layer = 0; layer < 2; layer++) {
                 double rot = layer == 0 ? spin : -spin + PI / 4;
@@ -888,10 +959,10 @@ final class FrostArt {
                     double a0 = rot + i * PI / 2, a1 = a0 + PI / 2;
                     Vec3 p0 = hub.add(right.scale(rL * cos(a0))).add(up.scale(rL * sin(a0)));
                     Vec3 p1 = hub.add(right.scale(rL * cos(a1))).add(up.scale(rL * sin(a1)));
-                    voxelBar(p0.lerp(p1, 0.14), p0.lerp(p1, 0.86), 0.046 * Flight.SIZE,
+                    voxelBar(p0.lerp(p1, 0.14), p0.lerp(p1, 0.86), 0.046 * q.headSize(),
                             layer == 0 ? light : accent, haloAlpha, haloAlpha);
                     if (layer == 0)
-                        spinningCube(p0, 0.18 * Flight.SIZE, age * 0.12 + i, age * 0.08,
+                        spinningCube(p0, 0.18 * q.headSize(), age * 0.12 + i, age * 0.08,
                                 (i & 1) == 0 ? accent : WHITE, haloAlpha * 1.1);
                 }
             }
@@ -916,7 +987,7 @@ final class FrostArt {
             // Three expanding 3D sonic voxel cube shockwaves roaring forward out of the jaws
             if (q.roar <= 24.5) {
                 double elapsed = 24.5 - q.roar;
-                Vec3 jawOrigin = q.headOrigin.add(axis.scale(1.8 * Flight.SIZE));
+                Vec3 jawOrigin = q.headOrigin.add(axis.scale(1.8 * q.headSize()));
                 for (int k = 0; k < 3; k++) {
                     double t = (elapsed - k * 4.5) / 14.0;
                     if (t <= 0. || t >= 1.)
@@ -944,8 +1015,8 @@ final class FrostArt {
             Vec3 point = q.headOrigin;
             for (int i = 0; i < 12; i++) {
                 Vec3 v = dir(TAU * i / 12).add(0, .65 * sin(i * 1.9), 0).normalize();
-                Vec3 cPos = point.add(v.scale((1.6 + z * 4.4) * Flight.SIZE));
-                spinningCube(cPos, (0.24 * (1 - 0.5 * z)) * Flight.SIZE, age * 0.2 + i, i,
+                Vec3 cPos = point.add(v.scale((1.6 + z * 4.4) * q.headSize()));
+                spinningCube(cPos, (0.24 * (1 - 0.5 * z)) * q.headSize(), age * 0.2 + i, i,
                         i % 2 == 0 ? accent : WHITE, 1 - z);
             }
             if (q.fade > 0) {
@@ -1028,14 +1099,14 @@ final class FrostArt {
         } else if (inside) {
             for (int j = 0; j < 4 && t > 0; j++) {
                 double a = j * PI / 2 + PI / 4;
-                Vec3 root = c.add(dir(a).scale(r * .75));
+                Vec3 root = radial(c, a, r * .75, 0);
                 stepBolt(root, root.add(0, 3.0 * t, 0), .10, light, .88 * t, 4, j + 12);
                 crystal(root, .32, 1.55 * easeOut(t), 0, light, easeOut(t));
             }
         } else {
             for (int i = 0; i < 12; i++) {
                 double a = i * TAU / 12;
-                crystal(c.add(dir(a).scale(6.8 + sin(i * 2) * 1.5)), .48, 3.6 * t, 0, ice, t);
+                crystal(radial(c, a, 6.8 + sin(i * 2) * 1.5, 0), .48, 3.6 * t, 0, ice, t);
             }
         }
     }
@@ -1072,7 +1143,7 @@ final class FrostArt {
         switch (m) {
         case DASH -> {
             if (!hit)
-                lane(ground, Z, 2.45, mark.horizontalDistance(), 1, false);
+                lane(ground, Z, Battle.rushWidth(m, q.bodyScale()), mark.horizontalDistance(), 1, false);
             else {
                 double streakFade = smooth(1 - max(0, clock - m.duration() + 1) / 10.);
                 for (int i = 0; i < 3; i++)
@@ -1094,7 +1165,7 @@ final class FrostArt {
                 double sweep = Battle.breathAngle(clock);
                 Vec3 ray = dir(sweep);
                 double env = smooth(clock / 2.) * smooth((18. - clock) / 4.);
-                Vec3 muzzleWorld = q.headOrigin.add(q.headFwd.normalize().scale(1.45 * Flight.SIZE));
+                Vec3 muzzleWorld = q.headOrigin.add(q.headFwd.normalize().scale(1.45 * q.headSize()));
                 Vec3 muzzle = q.rig != null ? muzzleWorld.yRot((float) q.aimYaw)
                         : body.add(0, 1.25, 0).add(ray.scale(1.1));
                 Vec3 impact = ground.add(ray.scale(17)).add(0, 0.35, 0);
@@ -1134,7 +1205,7 @@ final class FrostArt {
                 slashCrescent(ground, 9.2, front + 0.08, min(s - front, 0.95), 1.65, accent, bladeAlpha * 0.78);
                 for (int j = 0; j < 4; j++) {
                     double r = 4.5 + 3.1 * j;
-                    crystal(ground.add(dir(front).scale(r)), .24, .88, 0, WHITE, flare);
+                    crystal(radial(ground, front, r, 0), .24, .88, 0, WHITE, flare);
                 }
             }
         }
@@ -1148,19 +1219,19 @@ final class FrostArt {
                 double rPulse = clock < 10 ? sat(1 - clock / 10.) : sat(1 - (clock - 10) / 10.);
                 for (int i = 0; i < 12; i++) {
                     double a = i * TAU / 12 + age * 0.05;
-                    crystal(ground.add(dir(a).scale(5.2 + 4.8 * (1 - rPulse))), .46, 3.0 * rPulse, 0, ice, rPulse);
+                    crystal(radial(ground, a, 5.2 + 4.8 * (1 - rPulse), 0), .46, 3.0 * rPulse, 0, ice, rPulse);
                 }
                 for (int i = 0; i < 6; i++) {
                     double a1 = age * 0.22 + i * TAU / 6, a2 = a1 + 0.55;
-                    stepBolt(ground.add(dir(a1).scale(7.6)).add(0, 0.85, 0),
-                            ground.add(dir(a2).scale(8.2)).add(0, 1.25, 0), .10, LILAC, 0.90 * rPulse, 3, i * 2.3);
+                    stepBolt(radial(ground, a1, 7.6, .85),
+                            radial(ground, a2, 8.2, 1.25), .10, LILAC, 0.90 * rPulse, 3, i * 2.3);
                 }
                 // Spiraling 3D voxel cyclone cubes rising around the storm ring
                 for (int k = 0; k < 16; k++) {
                     double frac = k / 16.;
                     double ang = age * 0.22 + frac * TAU * 1.6;
                     double rr = 11.4 - 2.6 * frac;
-                    Vec3 vp = ground.add(dir(ang).scale(rr)).add(0, 0.5 + 5.2 * frac, 0);
+                    Vec3 vp = radial(ground, ang, rr, .5 + 5.2 * frac);
                     spinningCube(vp, 0.24 * (1.1 - 0.4 * frac), age * 0.16 + k, k,
                             (k & 1) == 0 ? CYAN : WHITE, 0.82 * rPulse);
                 }
@@ -1174,18 +1245,16 @@ final class FrostArt {
                 Vec3 pos = ground.add(q.marks.get(idx));
                 burst(pos, m == Move.HAIL ? 2.85 : 2.62, true, showPulse);
                 if (m == Move.THUNDER) {
-                    if (showPulse < 0)
-                        stepBolt(pos, pos.add(0, 18, 0), .075, LILAC, 0.68, 6, idx * 3.7);
-                    else {
+                    cloudburst(pos, showPulse);
+                    if (showPulse >= 0) {
                         double strikeA = sat(1 - showPulse / 9.);
-                        forkedBolt(pos, pos.add(0, 22, 0), .16, LILAC, strikeA, 7, idx * 3.7);
                         if (showPulse < 4.0)
                             beaconBeam(pos, pos.add(0, 22, 0), 0.36 * (1. - showPulse / 4.0), LILAC,
                                     0.90 * (1. - showPulse / 4.0));
                         for (int k = 0; k < 4; k++) {
                             double a = k * PI / 2 + idx * 0.7;
                             stepBolt(pos.add(0, 0.22, 0),
-                                    pos.add(dir(a).scale(3.0 * (1. - 0.3 * strikeA))).add(0, 0.22, 0),
+                                    radial(pos, a, 3.0 * (1. - 0.3 * strikeA), .22),
                                     0.085, CYAN, strikeA * 0.85, 3, idx * 11 + k);
                         }
                     }
@@ -1207,7 +1276,7 @@ final class FrostArt {
             double len = max(4.0, off.horizontalDistance());
             Vec3 dir1 = off.horizontalDistanceSqr() > 1e-4 ? new Vec3(off.x, 0, off.z).normalize() : Z;
             if (!hit)
-                lane(ground, dir1, Battle.BITE_RADIUS, len, 1, false);
+                lane(ground, dir1, Battle.rushWidth(m, q.bodyScale()), len, 1, false);
             else {
                 double streakFade = smooth(1 - max(0, clock - m.duration() + 1) / 10.);
                 if (clock < 14 || clock >= Battle.RETURN_BITE) {
@@ -1219,7 +1288,7 @@ final class FrostArt {
                 if (route) {
                     Vec3 start = q.marks.get(2).horizontal();
                     Vec3 path = q.marks.get(3).horizontal().subtract(start);
-                    lane(ground.add(start), path.normalize(), Battle.BITE_RADIUS, path.length(), 1, false);
+                    lane(ground.add(start), path.normalize(), Battle.rushWidth(m, q.bodyScale()), path.length(), 1, false);
                 }
                 if (clock >= 5) {
                     int count = route ? 2 : q.marks.size();
@@ -1273,7 +1342,7 @@ final class FrostArt {
                     forkedBolt(mark, mark.add(0, 20, 0), 0.15, LILAC, strikeA, 6, 701);
                 } else {
                     for (int i = 0; i < 4; i++) {
-                        Vec3 p = mark.add(dir(i * PI / 2).scale(7.5));
+                        Vec3 p = radial(mark, i * PI / 2, 7.5, 0);
                         forkedBolt(p, p.add(0, 20, 0), 0.14, LILAC, strikeA, 6, 711 + i);
                     }
                 }
@@ -1282,7 +1351,87 @@ final class FrostArt {
         }
     }
 
+    // A slit of daylight in the storm closes just before impact. Both lids track the fixed dive target.
+    private void skyEye(Vec3 ground, Vec3 target) {
+        double cloud = smooth((clock + 33) / 17) * smooth((Battle.SLAM + 9 - clock) / 12);
+        if (cloud <= 0)
+            return;
+        double open = smooth((clock + 30) / 25) * smooth((Battle.SLAM - 1 - clock) / 15);
+        Vec3 c = ground.add(0, 37, 0);
+        // Build the lids in contiguous two-block steps. Only the opening animates.
+        double half = 1 + 8.5 * open;
+        for (int x = -19; x <= 19; x += 2) {
+            double arch = 1 - x*x / 400.;
+            double z = half * (round(arch * 10) * .1);
+            double depth = .52 + .0045 * abs(x) * half;
+            for (int side = -1; side <= 1; side += 2)
+                voxelBox(c.add(x, -.5 * round(arch * 3), side * z), 1, .42, depth,
+                        abs(x) < 6 ? WHITE : GOLD, .94 * cloud);
+        }
+        for (int i = -4; i <= 4; i++) {
+            double width = (3 - abs(i) / 2) * open;
+            if (width > .02)
+                voxelBox(c.add(0, -2.35, i * half / 4.5), width, .5, half / 9,
+                        abs(i) < 2 ? WHITE : GOLD, cloud * open);
+        }
+        // Broad lightning forks stay above the court so only a real strike touches the floor.
+        for (int k = 0; k < 6; k++) {
+            double a = k * PI / 3 + age * .012;
+            Vec3 from = radial(c, a, 14, 2);
+            Vec3 to = radial(c, a + .62, 32, -6 - 4 * sin(a));
+            double pulse = .5 + .5 * cos(clock * .33 + k * 2.1);
+            Vec3 last = from;
+            for (int j = 1; j <= 6; j++) {
+                Vec3 p = from.lerp(to, j / 6.);
+                Vec3 corner = new Vec3(p.x, last.y, last.z);
+                voxelBar(last, corner, .21, LILAC, cloud * pulse, cloud * pulse);
+                voxelBar(corner, p, .18, WHITE, cloud * pulse, cloud * pulse);
+                if (j == 3)
+                    voxelBox(p.add(0, -1.4, 0), .24, 1.4, .24, LILAC, cloud * pulse);
+                last = p;
+            }
+            if (clock > 31 && clock < Battle.SLAM)
+                stepBolt(to, q.headOrigin, .16, CYAN, smooth((clock - 31) / 10) * cloud, 10, k);
+        }
+        double gust = Battle.gale(clock, 12) / .18;
+        if (gust < .01)
+            return;
+        // Torn snow streamers spiral inward at player height, leaving the escape ring clear.
+        int count = leanShaders || farLod ? 14 : 24;
+        for (int i = 0; i < count; i++) {
+            double u = (i * .618 + (clock + 32) * .073) % 1;
+            double a = i * 2.4 + u * .6, r = 24 - u * 17;
+            double h = .55 + 3.1 * (i % 5) / 5. + u*u;
+            Vec3 p = radial(target, a, r, h);
+            Vec3 tail = radial(target, a - .19, r + 3.8, h - .4);
+            double alpha = gust * sin(PI * u);
+            voxelBar(tail, p, .044, CYAN, 0, .64 * alpha);
+            voxelBox(p, .085, .095, .085, WHITE, alpha);
+        }
+    }
+
+    // Three stepped leaders descend from different directions, feeding the same telegraphed strike.
+    private void cloudburst(Vec3 pos, double beat) {
+        double charge = smooth(1 + beat / 13.);
+        double flash = beat < 0 ? 0 : smooth(1 - beat / 5.);
+        double phase = clock < 1 ? 0 : clock < 16 ? 2.1 : 4.2;
+        Vec3 joint = pos.add(0, 13 + 7 * (1 - charge), 0);
+        for (int i = 0; i < 3; i++) {
+            Vec3 start = radial(pos, phase + TAU * i / 3, 16 + 4 * i, 39);
+            Vec3 bend = radial(start.lerp(joint, .57), phase + 1 + TAU * i / 3, 4.5, 0);
+            double a = .16 + .42 * charge + .4 * flash;
+            stepBolt(start, bend, .14 + .18 * flash, LILAC, a, 5, i + 2);
+            forkedBolt(bend, joint, .17 + .18 * flash, CYAN, a, 6, i + 6);
+        }
+        if (beat < 0) {
+            stepBolt(joint, pos, .07 + .055 * charge, LILAC, .42 + .35 * charge, 9, 3.7);
+            starFlare(joint, X, Z, 1.8 + charge * 3, .16, WHITE, charge * .7);
+        } else
+            forkedBolt(joint, pos, .46, WHITE, flash, 8, 9.2);
+    }
+
     private void eclipse(Vec3 ground, Vec3 target) {
+        skyEye(ground, target);
         FrostFloor iceFloor = new FrostFloor(pose, out, clock < 29 ? target : ground, opacity, coarseFloor);
         int frost = q.ascended ? 0xb580ff : q.jade ? 0x52e7cf : 0x7abaff;
         if (clock < 29) {

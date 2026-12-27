@@ -103,43 +103,49 @@ final class Battle {
                     " recentDamageToBoss=" + incoming + " previous=" + last + " previousHit=" + lastHit;
         }
 
+        // Only observed movement matters. A bow, a meal and an idle player look alike.
+        boolean openLane(boolean visible, boolean circling, boolean retreating) {
+            return visible && range <= 21 && !circling && (retreating || speed <= 10 + 5 * phase);
+        }
+
         Move local(int turn) {
-            if (range > 16) {
-                Move[] sky = switch (phase) {
-                case 3 -> new Move[] { Move.THUNDER, Move.STAR, Move.PETAL, Move.HAIL, Move.FROST };
-                case 2 -> new Move[] { Move.THUNDER, Move.STAR, Move.HAIL, Move.FROST };
-                default -> new Move[] { Move.HAIL, Move.FROST, Move.WAVE, Move.TAIL };
+            return choose(turn, null, false, false);
+        }
+
+        // Vary priorities within a narrow band. Sustained behaviour outweighs the variation.
+        Move choose(int turn, Move recent, boolean circling, boolean fleeing) {
+            Move best = Move.HAIL;
+            int high = Integer.MIN_VALUE;
+            for (Move m : Move.BY_ID) {
+                if (!suitable(m) || m == Move.ECLIPSE)
+                    continue;
+                int score = switch (m) {
+                case FROST -> circling ? 40 : range <= 17 ? 21 : 17;
+                case TAIL -> range <= 11 ? 22 : 10;
+                case RING -> incoming > 8 || range <= 6 ? 36 : 11;
+                case HAIL -> party > 1 || range > 16 ? 24 : 10;
+                case DASH -> fleeing || playerHealth < 28 && range > 12 ? 33 : -2;
+                case WAVE -> range < 6 || blocking ? 31 : phase >= 2 && range <= 13 ? 24 : 13;
+                case LANCE -> incoming > 12 && range > 11 ? 28 : 6;
+                case THUNDER -> speed > 42 && !circling ? 29 : 14;
+                case STAR -> circling ? 32 : 18;
+                case PETAL -> speed < 15 ? 23 : 15;
+                default -> 0;
                 };
-                int start = Math.floorMod(turn, sky.length);
-                for (int i = 0; i < sky.length; i++) {
-                    Move cand = sky[(start + i) % sky.length];
-                    if (cand != last && cand.tier() <= phase)
-                        return cand;
+                if (m == recent)
+                    score -= 17;
+                if ((m == Move.DASH || m == Move.LANCE)
+                        && (last == Move.DASH || last == Move.LANCE || recent == Move.DASH || recent == Move.LANCE))
+                    score -= 45;
+                score += Math.floorMod(Integer.rotateLeft((turn + 31 * m.ordinal()) * 0x9e3779b9, 13), 17);
+                if (turn == 0 && m == Move.FROST && range >= 6 && range <= 16)
+                    score += 18;
+                if (score > high) {
+                    high = score;
+                    best = m;
                 }
-                return Move.HAIL;
             }
-            Move[] pattern = switch (phase) {
-            case 3 -> new Move[] { Move.ECLIPSE, Move.STAR, Move.PETAL, Move.THUNDER, Move.FROST, Move.TAIL,
-                    Move.WAVE, Move.LANCE };
-            case 2 -> new Move[] { Move.THUNDER, Move.STAR, Move.FROST, Move.WAVE, Move.TAIL, Move.HAIL, Move.RING,
-                    Move.LANCE };
-            default -> new Move[] { Move.FROST, Move.HAIL, Move.WAVE, Move.TAIL, Move.RING, Move.FROST, Move.HAIL,
-                    Move.DASH };
-            };
-            Move learned = pattern[Math.floorMod(turn, pattern.length)];
-            if (suitable(learned) && !(party > 1 && turn % 3 == 1))
-                return learned;
-            if ((party >= 2 || blocking || phase > 1 && speed < 12) && last != Move.HAIL && turn % 3 != 0)
-                return Move.HAIL;
-            if (range >= 4 && range <= 10 && last != Move.RING && (incoming > 8 || turn % 3 == 1))
-                return Move.RING;
-            if (speed > 42 && last != Move.THUNDER && phase >= 2)
-                return Move.THUNDER;
-            if (speed > 42 && last != Move.HAIL)
-                return Move.HAIL;
-            if (last == Move.FROST)
-                return range <= 11 ? Move.RING : Move.HAIL;
-            return Move.FROST;
+            return best;
         }
 
         boolean suitable(Move m) {
@@ -164,15 +170,31 @@ final class Battle {
     static final double FROST_EDGE = 37, FROST_REACH = 17.5;
     private static final double SIN_60 = Math.sqrt(3) * .5;
 
+    // The eye stays calm, and the last half-second before the first strike is always free of wind.
+    static double gale(double clock, double radius) {
+        if (clock <= -32 || clock >= -10 || radius <= 5 || radius >= 24)
+            return 0;
+        return .18 * Math.sin(Math.PI * (clock + 32) / 22) * Math.min(1., (radius - 5) / 4);
+    }
+
     static boolean exposed(Move move, double age) {
         return move == Move.LANCE && age >= RETURN_LOCK && age < RETURN_BITE;
     }
 
+    // Only the muzzle contact widens. Spells, wakes and the lanes between sigils stay dodgeable.
+    static double rushWidth(Move move, float scale) {
+        return (move == Move.DASH ? 2.45 : BITE_RADIUS) + .85 * (scale - 1);
+    }
+
     static boolean inBiteLane(double dx, double dz, double x, double z) {
+        return inBiteLane(dx, dz, x, z, BITE_RADIUS);
+    }
+
+    static boolean inBiteLane(double dx, double dz, double x, double z, double radius) {
         double lengthSq = dx * dx + dz * dz;
         double along = x * dx + z * dz;
         double cross = x * dz - z * dx;
-        return lengthSq > 0 && along >= 0 && along <= lengthSq && cross * cross <= BITE_RADIUS * BITE_RADIUS * lengthSq;
+        return lengthSq > 0 && along >= 0 && along <= lengthSq && cross * cross <= radius * radius * lengthSq;
     }
 
     static boolean breaksReturn(Move move, int age, boolean weakpoint, float dealt) {
@@ -216,160 +238,157 @@ final class Battle {
         return ascended ? Math.max(14, (int) Math.round(base * 0.85)) : base;
     }
 
-    /** One chain per dragon. Recheck counters between casts without extending the chain. */
+    enum Link { OPEN, PRESS, FENCE, STRIKE, INTERCEPT, LANDING, RETURN, FUNNEL, STORM, SWEEP, HEAVY }
+
+    /** Decide on contact, then check range and cover again before committing the next cast. */
     static final class Chain {
-        private int phase, openers, remaining;
-        private Move current;
-        private boolean assisted, extended;
+        private Move current, lastOpener;
+        private Link step = Link.OPEN, queued = Link.OPEN;
+        private boolean assisted, punished;
+        private int depth, phase;
 
         void reset() {
-            phase = openers = remaining = 0;
-            current = null;
-            assisted = extended = false;
+            current = lastOpener = null;
+            depth = phase = 0;
+            step = queued = Link.OPEN;
+            assisted = punished = false;
         }
 
-        boolean pending() {
-            return remaining > 0;
-        }
+        boolean assisted() { return assisted; }
+        boolean pending() { return queued != Link.OPEN; }
+        Link step() { return step; }
 
-        boolean assisted() {
-            return assisted;
-        }
-
-        int rest() {
-            if (current == null || pending())
-                return 0;
-            return switch (current) {
-            case DASH, LANCE, TAIL, ECLIPSE -> 50 - 6 * (phase - 1);
-            default -> 0;
+        void finish(boolean hit, boolean countered, boolean frosted, boolean escaped, boolean openLane) {
+            punished = countered;
+            queued = Link.OPEN;
+            if (countered || depth >= 3 || current == null || step == Link.PRESS || step == Link.HEAVY)
+                return;
+            queued = switch (current) {
+            case FROST -> hit && frosted ? Link.FENCE : Link.OPEN;
+            case HAIL -> step == Link.FENCE
+                    ? (escaped ? Link.INTERCEPT : phase >= 2 ? Link.STRIKE : Link.SWEEP)
+                    : hit && phase >= 2 ? Link.STRIKE : Link.OPEN;
+            case TAIL -> hit ? Link.LANDING : Link.OPEN;
+            // Two claw waves count as the first two beats. Never extend a tail → wave chain.
+            case WAVE -> phase >= 2 && depth == 1 && hit && !escaped ? Link.HEAVY : Link.OPEN;
+            case DASH -> step == Link.INTERCEPT ? Link.OPEN : hit ? Link.SWEEP : Link.RETURN;
+            case RING -> phase >= 2 && hit ? Link.STRIKE : Link.OPEN;
+            case STAR -> phase == 3 && !escaped ? Link.FUNNEL : Link.OPEN;
+            case PETAL -> phase == 3 && !escaped && (step == Link.FUNNEL || hit) ? Link.STORM : Link.OPEN;
+            case THUNDER -> hit && depth == 1 ? Link.SWEEP : Link.OPEN;
+            default -> Link.OPEN;
             };
+            // A visible opponent who holds the lane after a miss can be chased once.
+            // Heavy commitments and successful escapes still concede the initiative.
+            if (!pending() && !hit && !escaped && openLane && depth == 1
+                    && (current == Move.FROST || current == Move.RING
+                        || phase >= 2 && (current == Move.TAIL || current == Move.HAIL)))
+                queued = Link.PRESS;
+        }
+
+        private int followThrough() {
+            int last = current.duration() - 1;
+            while (last > 0 && !StrikeZone.resolves(current, last))
+                last--;
+            return current.duration() - 1 - last;
         }
 
         int rest(boolean ascended) {
-            int base = rest();
-            if (base == 0)
+            if (current == null || pending())
                 return 0;
-            return Math.max(20, (int) Math.round(base * (ascended ? 0.68 : 0.84)));
+            if (punished)
+                return 35;
+            if (step == Link.HEAVY)
+                return ascended ? 35 : 40;
+            int base = switch (current) {
+            case ECLIPSE -> 52;
+            case DASH, LANCE, TAIL, WAVE -> 33;
+            default -> depth >= 2 ? 29 : 0;
+            };
+            int recovery = Math.max(0, base - (ascended ? 6 : 0) - (phase - 1) * 2);
+            return current == Move.TAIL ? Math.max(12, recovery - followThrough()) : recovery;
         }
 
-        int gap(boolean landed) {
-            if (current == null || rest() > 0)
+        int gap(boolean ascended) {
+            if (current == null || rest(ascended) > 0)
                 return 0;
-            int delay = 20 - 4 * (phase - 1);
-            return pending() && landed ? Math.max(8, delay - 6) : delay;
+            if (pending())
+                return 2;
+            // Count the quiet frames after the last pulse towards the turn, not on top of it.
+            return Math.max(3, 16 - phase * 2 - (ascended ? 3 : 0) - followThrough());
         }
 
-        int gap(boolean landed, boolean ascended) {
-            int base = gap(landed);
-            if (base == 0)
-                return 0;
-            return Math.max(6, ascended ? base - 4 : base - 2);
+        int windup(boolean ascended) {
+            int base = windupTicks(current, phase, ascended);
+            return switch (step) {
+            case OPEN, STORM -> base;
+            case PRESS -> Math.min(base, 24 - phase - (ascended ? 2 : 0));
+            case FENCE, STRIKE -> Math.min(base, ascended ? 13 : 16);
+            case FUNNEL -> Math.min(base, 19);
+            case LANDING -> 16;
+            case HEAVY -> Math.max(base, ascended ? 26 : 30);
+            default -> Math.min(base, current == Move.TAIL ? 25 : 20);
+            };
         }
 
-        /** Extends combo pressure once per opener in Ascended mode or when exploiting Frost Mark in Phase 2+. */
-        void pressAdvantage(boolean ascended, boolean targetFrosted) {
-            if (current == null || current == Move.ECLIPSE || extended || remaining > 0 || phase < 2)
-                return;
-            if ((ascended && (openers & 1) == 0) || targetFrosted) {
-                remaining = 1;
-                extended = true;
-            }
-        }
-
-        Move next(State s, int turn, Move suggestion, boolean transition,
-                boolean obstacle, boolean pillar, boolean shielding, boolean far) {
+        Move next(State s, int turn, Move suggestion, boolean transition, boolean obstacle, boolean pillar,
+                boolean shielding, boolean circling, boolean fleeing) {
             if (transition || s.phase != phase)
                 reset();
             phase = s.phase;
-            assisted = false;
-            Move counter = null;
+            assisted = punished = false;
+            step = queued;
+            if (step == Link.PRESS && !s.openLane(!obstacle, circling, fleeing))
+                step = Link.OPEN;
+            queued = Link.OPEN;
+            Move pick = null;
             if (obstacle || pillar) {
-                if (s.range < 4)
-                    counter = phase == 3 && remaining == 1 ? Move.ECLIPSE : Move.WAVE;
-                else
-                    counter = phase >= 2 && s.last == Move.DASH ? Move.LANCE : Move.DASH;
-            } else if (far) {
-                counter = switch (phase) {
-                case 3 -> s.last == Move.THUNDER ? Move.STAR : (s.last == Move.STAR ? Move.PETAL : Move.THUNDER);
-                case 2 -> s.last == Move.THUNDER ? Move.STAR : (s.last == Move.STAR ? Move.HAIL : Move.THUNDER);
-                default -> s.last == Move.HAIL ? Move.FROST : Move.HAIL;
-                };
+                step = Link.OPEN;
+                pick = s.range < 4 ? Move.WAVE : phase >= 2 && s.last == Move.DASH ? Move.LANCE : Move.DASH;
+            } else if (step == Link.HEAVY) {
+                // Decide once, before showing the attack's regular ground markings.
+                pick = shielding || s.range < 3 ? Move.THUNDER
+                        : !fleeing && (circling || s.range < 7) && s.suitable(Move.TAIL) ? Move.TAIL : Move.DASH;
+                if (!s.suitable(pick)) {
+                    step = Link.OPEN;
+                    pick = null;
+                }
             } else if (shielding) {
-                if (s.suitable(Move.TAIL) && (pending() || s.last == Move.RING))
-                    counter = Move.TAIL;
-                else
-                    counter = s.suitable(Move.RING) ? Move.RING : Move.WAVE;
+                step = Link.OPEN;
+                pick = s.suitable(Move.WAVE) ? Move.WAVE : phase >= 2 ? Move.THUNDER : Move.HAIL;
+            } else if (step != Link.OPEN) {
+                pick = switch (step) {
+                case PRESS -> (current == Move.RING || current == Move.HAIL) && s.range >= 5 && s.range <= 17
+                        ? Move.FROST : current == Move.HAIL ? Move.THUNDER : Move.HAIL;
+                case FENCE -> Move.HAIL;
+                case STRIKE -> Move.THUNDER;
+                case INTERCEPT -> Move.DASH;
+                case LANDING -> Move.WAVE;
+                case RETURN -> phase >= 2 ? Move.LANCE : Move.TAIL;
+                case FUNNEL -> Move.PETAL;
+                case STORM -> Move.ECLIPSE;
+                case SWEEP -> s.suitable(Move.TAIL) ? Move.TAIL : Move.WAVE;
+                default -> null;
+                };
+                if (!s.suitable(pick)) {
+                    pick = null;
+                    step = Link.OPEN;
+                }
             }
-            if (pending()) {
-                remaining--;
-                current = counter != null ? counter : follow(s);
-                return current;
+            if (pick == null) {
+                if (transition && phase >= 2)
+                    pick = phase == 2 ? Move.THUNDER : Move.STAR;
+                else if (s.suitable(suggestion) && suggestion != Move.ECLIPSE) {
+                    assisted = true;
+                    pick = suggestion;
+                } else
+                    pick = s.choose(turn, lastOpener, circling, fleeing);
             }
-            openers++;
-            extended = false;
-            if (transition && phase >= 2)
-                current = phase == 2 ? Move.THUNDER : Move.STAR;
-            else if (counter != null)
-                current = counter;
-            else if (s.suitable(suggestion) && suggestion != Move.ECLIPSE) {
-                assisted = true;
-                current = suggestion;
-            } else if (phase == 1 && openers % 4 == 0 && s.suitable(Move.HAIL)) {
-                current = Move.HAIL;
-            } else {
-                current = s.local(turn);
-                if (current == Move.ECLIPSE)
-                    current = s.suitable(Move.STAR) ? Move.STAR : Move.THUNDER;
+            if (step == Link.OPEN) {
+                lastOpener = pick;
             }
-            remaining = switch (phase) {
-            case 1 -> openers % 4 == 0 ? 1 : 0;
-            case 2 -> 1;
-            default -> current == Move.STAR ? 2 : 1;
-            };
-            return current;
-        }
-
-        private Move follow(State s) {
-            // Alternate the arena finisher with regal aerial sorcery & dragon martial arts.
-            if (phase == 3 && remaining == 0 && (openers & 1) != 0 && current != Move.ECLIPSE)
-                return Move.ECLIPSE;
-            if (phase == 3 && current == Move.STAR) {
-                if ((openers & 1) == 0 && s.suitable(Move.LANCE))
-                    return Move.LANCE;
-                return s.suitable(Move.PETAL) ? Move.PETAL : Move.THUNDER;
-            }
-            if (phase >= 2 && s.lastHit) {
-                if (s.range <= 9 && s.suitable(Move.WAVE))
-                    return Move.WAVE;
-                if (s.suitable(Move.THUNDER))
-                    return Move.THUNDER;
-                if (s.suitable(Move.FROST))
-                    return Move.FROST;
-            }
-            if (current == Move.LANCE || current == Move.DASH) {
-                if (s.suitable(Move.TAIL))
-                    return Move.TAIL;
-                return s.suitable(Move.RING) ? Move.RING : Move.WAVE;
-            }
-            if (phase == 1 && current == Move.HAIL) {
-                if (s.suitable(Move.FROST))
-                    return Move.FROST;
-                return s.suitable(Move.WAVE) ? Move.WAVE : Move.TAIL;
-            }
-            if (phase >= 2 && current == Move.THUNDER) {
-                if (s.suitable(Move.STAR))
-                    return Move.STAR;
-                return s.suitable(Move.WAVE) ? Move.WAVE : Move.FROST;
-            }
-            if (s.suitable(Move.TAIL))
-                return Move.TAIL;
-            if (s.suitable(Move.WAVE))
-                return Move.WAVE;
-            if (s.suitable(Move.FROST))
-                return Move.FROST;
-            if (s.suitable(Move.RING))
-                return Move.RING;
-            return Move.HAIL;
+            depth = step == Link.OPEN ? 1 : depth + 1;
+            return current = pick;
         }
     }
 

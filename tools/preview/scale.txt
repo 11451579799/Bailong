@@ -1,0 +1,57 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing true
+gamerule minecraft:advance_time false
+time set 1000
+gamemode creative @a
+tp @a 0 112 22
+WAIT 1500
+fill -54 98 -32 54 99 76 minecraft:stone
+fill -51 100 -29 51 100 73 minecraft:snow_block
+fill -22 101 0 22 104 44 minecraft:stone
+fill -19 105 3 19 106 41 minecraft:snow_block
+fill -14 107 8 14 108 36 minecraft:stone
+setblock 0 109 0 minecraft:stone
+tp @a 0.5 110 0.5 0 0
+WAIT 800
+execute as @p at @s run jixue sanctum
+WAIT 800
+# Keep both runs in the same light and at the same camera distance.
+weather clear
+gamemode spectator @a
+tp @a -14.5 152 -21.5 -20 35
+TOGGLE_HUD
+WAIT 1300
+item replace entity @p weapon.mainhand with jixue:seal
+CIRCUIT normal
+tp @a 0.5 114 20.5 0 -15
+execute as @p at @s run jixue dismiss
+WAIT 11500
+tp @a -14.5 152 -21.5 -20 35
+WAIT 950
+item replace entity @p weapon.mainhand with jixue:eclipse_edict
+CIRCUIT ascended
+tp @a 35 184 -9 48 48
+WAIT 850
+PIC court
+tp @a -18.5 111 22.5 -90 -25
+item replace entity @p weapon.mainhand with minecraft:air
+effect give @a minecraft:resistance 120 4 true
+effect give @a minecraft:regeneration 120 4 true
+attribute @p minecraft:knockback_resistance base set 1
+gamemode survival @a
+WAIT 500
+PIC chained
+BREACH fracture
+PIC broken
+EYE_TRIAL
+HORN_TRIAL
+WAIT 650
+PIC eyes
+gamemode spectator @a
+tp @a 27 181 -48 20 34
+WAIT 1400
+PIC remains
+tp @a 0.5 114 20.5 0 -15
+execute as @p at @s run jixue dismiss
+TOGGLE_HUD
+WAIT 15000

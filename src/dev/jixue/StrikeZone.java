@@ -1,0 +1,109 @@
+package dev.jixue;
+
+import dev.jixue.Battle.Move;
+import java.util.List;
+import net.minecraft.world.phys.Vec3;
+
+/** Geometry shared by all targets of one server frame. No world queries or damage side effects. */
+record StrikeZone(Move move, int age, Vec3 origin, Vec3 axis, Vec3 head, List<Vec3> marks, Rush rush) {
+    enum Contact { MISS, JUMP_WINDOW, HIT, FIRST_BITE }
+
+    record Rush(Vec3 snout, Vec3 skull, double width, double length, Vec3 returnStart, Vec3 returnEnd) {
+        boolean inReturnLane(Vec3 pos) {
+            return Battle.inBiteLane(returnEnd.x - returnStart.x, returnEnd.z - returnStart.z,
+                    pos.x - returnStart.x, pos.z - returnStart.z, width);
+        }
+    }
+
+    private static final double FROST_COS = Math.cos(Math.toRadians(11));
+
+    StrikeZone {
+        // Both the rendered sweep and the hit cone follow this frame's direction.
+        if (move == Move.FROST)
+            axis = axis.yRot((float) Battle.breathAngle(age));
+    }
+
+    static boolean wave(Move move, int age) {
+        return move == Move.WAVE || move == Move.ECLIPSE && age >= Battle.SLAM && age < Battle.SLAM + 20;
+    }
+
+    static boolean resolves(Move move, int age) {
+        return move.pulse(age) || wave(move, age) || move == Move.FROST || move == Move.LANCE || move == Move.DASH;
+    }
+
+    Contact contact(Vec3 pos) {
+        double dx = pos.x - origin.x, dz = pos.z - origin.z;
+        double dy = pos.y - origin.y;
+        double radius = Math.sqrt(dx * dx + dz * dz);
+        double across = dx * axis.z - dz * axis.x, along = dx * axis.x + dz * axis.z;
+        double height = Math.min(Math.abs(dy), Math.abs(pos.y - head.y));
+        return switch (move) {
+        case TAIL -> ground(Battle.tail(radius, along, dy), Battle.tail(radius, along, 0));
+        case WAVE -> shockwave(radius, Battle.waveTick(age), dy, .88, 1.10);
+        case STAR -> hit(Battle.crossing(across, along, age >= 24) && height < 4.2);
+        case LANCE -> lance(pos, dy);
+        case THUNDER -> hit(height < 6.5 && horizontalSq(marks.getFirst(), pos) <= 2.62 * 2.62);
+        case PETAL, ECLIPSE -> {
+            if (age == Battle.AFTERSHOCK)
+                yield ground(Battle.faultHit(dx, dz, dy), Battle.faultHit(dx, dz, 0));
+            if (wave(move, age))
+                yield shockwave(radius, age - Battle.SLAM, dy, .94, 1.15);
+            double d2 = horizontalSq(marks.getFirst(), pos);
+            yield hit((age == 0 ? d2 <= 3.95 * 3.95 : d2 > 3.95 * 3.95 && d2 < 11.3 * 11.3) && height < 4.5);
+        }
+        case DASH -> hit(along >= 0 && along <= rush.length &&
+                (Math.abs(across) <= rush.width && Math.abs(pos.y - head.y) < 3.6 && nearHead(pos, rush.width + .2)
+                || age == 10 && Math.abs(across) <= 2.2 && height < 3.5));
+        case RING -> hit(Battle.ring(radius) && height < 3.4);
+        case FROST -> hit(radius >= 1.5 && radius <= Battle.FROST_REACH && height < 4.0
+                && axis.dot(new Vec3(dx, 0, dz).normalize()) >= FROST_COS);
+        case HAIL -> hit(hail(pos));
+        };
+    }
+
+    private Contact lance(Vec3 pos, double dy) {
+        if ((age < 14 || age >= Battle.RETURN_BITE) && Math.abs(pos.y - head.y) < 3.4 && nearHead(pos, rush.width)) {
+            if (age < 14)
+                return Contact.FIRST_BITE;
+            if (rush.inReturnLane(pos))
+                return Contact.HIT;
+        }
+        for (int i = 0; i < marks.size(); i++)
+            if (Battle.lanceWakeTick(i) == age
+                    && Battle.lanceWakeHits(i, age, Math.sqrt(horizontalSq(marks.get(i), pos)), dy))
+                return Contact.HIT;
+        return Contact.MISS;
+    }
+
+    private boolean nearHead(Vec3 pos, double width) {
+        double distance = Math.min(horizontalSq(head, pos),
+                Math.min(horizontalSq(rush.snout, pos), horizontalSq(rush.skull, pos)));
+        return Math.sqrt(distance) <= width;
+    }
+
+    private boolean hail(Vec3 pos) {
+        for (Vec3 mark : marks)
+            if (Math.min(Math.abs(pos.y - mark.y), Math.abs(pos.y - head.y)) < 4.5
+                    && horizontalSq(mark, pos) <= 2.85 * 2.85)
+                return true;
+        return false;
+    }
+
+    private static Contact shockwave(double radius, double step, double dy, double width, double jumpWidth) {
+        double distance = Math.abs(radius - Battle.wave(step));
+        return ground(distance < width && Math.abs(dy) < .65, distance < jumpWidth);
+    }
+
+    private static Contact ground(boolean hit, boolean horizontalThreat) {
+        return hit ? Contact.HIT : horizontalThreat ? Contact.JUMP_WINDOW : Contact.MISS;
+    }
+
+    private static Contact hit(boolean hit) {
+        return hit ? Contact.HIT : Contact.MISS;
+    }
+
+    static double horizontalSq(Vec3 a, Vec3 b) {
+        double dx = a.x - b.x, dz = a.z - b.z;
+        return dx * dx + dz * dz;
+    }
+}

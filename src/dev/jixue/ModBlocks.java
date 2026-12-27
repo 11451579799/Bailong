@@ -1,6 +1,7 @@
 package dev.jixue;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -64,7 +65,50 @@ import net.minecraft.world.phys.Vec3;
 public final class ModBlocks {
     public static final BooleanProperty LIT = BlockStateProperties.LIT;
 
-    private static final Map<Level, Set<BlockPos>> LOADED_PYLONS = new WeakHashMap<>();
+    private static final Map<Level, PylonIndex> LOADED_PYLONS = new WeakHashMap<>();
+
+    // A scheduled tick survives a chunk unload. No item, drops, water or movable permanent walls.
+    private static final ResourceKey<Block> ICE_KEY = ResourceKey.create(Registries.BLOCK, Jixue.id("rime_bank"));
+    static final Block RIME_BANK = Registry.register(BuiltInRegistries.BLOCK, ICE_KEY,
+            new Block(BlockBehaviour.Properties.ofFullCopy(Blocks.PACKED_ICE).setId(ICE_KEY)
+                    .noLootTable().strength(.18F).pushReaction(net.minecraft.world.level.material.PushReaction.POPPED)) {
+                @Override
+                protected void tick(BlockState state, ServerLevel level, BlockPos pos, net.minecraft.util.RandomSource rng) {
+                    level.removeBlock(pos, false);
+                }
+            });
+
+    // One ordinary terrain block. Its carving selects the masonry or a live lightning seal.
+    static final net.minecraft.world.level.block.state.properties.IntegerProperty CARVING =
+            net.minecraft.world.level.block.state.properties.IntegerProperty.create("carving", 0, 15);
+    private static final ResourceKey<Block> RUIN_KEY = ResourceKey.create(Registries.BLOCK, Jixue.id("seal_masonry"));
+    static final Block SEAL_MASONRY = Registry.register(BuiltInRegistries.BLOCK, RUIN_KEY,
+            new Block(BlockBehaviour.Properties.ofFullCopy(Blocks.DEEPSLATE_TILES).setId(RUIN_KEY)
+                    .noLootTable().strength(2.5F, 120F).pushReaction(net.minecraft.world.level.material.PushReaction.IMMOVEABLE)
+                    .lightLevel(s -> switch (s.getValue(CARVING)) {
+                        case RuinLayout.SEAL -> 15;
+                        case RuinLayout.LAMP -> 13;
+                        case RuinLayout.STUD -> 10;
+                        default -> 0;
+                    })) {
+                @Override
+                protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+                    builder.add(CARVING);
+                }
+
+                @Override
+                protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
+                        Player player, BlockHitResult hit) {
+                    if (state.getValue(CARVING) != RuinLayout.SEAL)
+                        return InteractionResult.PASS;
+                    if (level instanceof ServerLevel server && player instanceof ServerPlayer sp && !sp.isSpectator()) {
+                        WhiteDragon dragon = Jixue.find(server, Vec3.atCenterOf(pos));
+                        if (dragon != null)
+                            dragon.invokeSeal(server, pos, sp);
+                    }
+                    return InteractionResult.SUCCESS;
+                }
+            });
 
     public static final Block FROST_ALTAR = registerBlock("frost_altar", Blocks.DEEPSLATE_BRICKS,
             props -> new FrostAltarBlock(props.strength(12.0F, 1200.0F)
@@ -111,33 +155,81 @@ public final class ModBlocks {
         return Registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE, Jixue.id(name), type);
     }
 
+    // Project each pylon into the four 128-block cells whose queries can reach it.
+    // Build in set order so a simultaneous snare still consumes the same first pair.
+    static final class PylonIndex {
+        private final Set<BlockPos> all = ConcurrentHashMap.newKeySet();
+        private Map<Long, List<BlockPos>> cells;
+
+        void add(BlockPos pos) {
+            if (all.add(pos.immutable()))
+                cells = null;
+        }
+
+        void remove(BlockPos pos) {
+            if (all.remove(pos))
+                cells = null;
+        }
+
+        private static long key(int x, int z) {
+            return ((long) x << 32) | (z & 0xffffffffL);
+        }
+
+        Iterable<BlockPos> candidates(Vec3 center, double radius) {
+            if (all.size() <= 16 || radius > 64)
+                return all;
+            if (cells == null) {
+                cells = new HashMap<>();
+                for (BlockPos pos : all) {
+                    int x = (pos.getX() - 64) >> 7, z = (pos.getZ() - 64) >> 7;
+                    for (int dx = 0; dx <= 1; dx++)
+                        for (int dz = 0; dz <= 1; dz++)
+                            cells.computeIfAbsent(key(x + dx, z + dz), k -> new ArrayList<>()).add(pos);
+                }
+            }
+            return cells.getOrDefault(key((int) Math.floor(center.x) >> 7, (int) Math.floor(center.z) >> 7), List.of());
+        }
+    }
+
     static synchronized void trackPylon(Level level, BlockPos pos) {
-        LOADED_PYLONS.computeIfAbsent(level, k -> ConcurrentHashMap.newKeySet()).add(pos.immutable());
+        LOADED_PYLONS.computeIfAbsent(level, k -> new PylonIndex()).add(pos);
     }
 
     static synchronized void untrackPylon(Level level, BlockPos pos) {
-        Set<BlockPos> set = LOADED_PYLONS.get(level);
-        if (set != null)
-            set.remove(pos);
+        PylonIndex index = LOADED_PYLONS.get(level);
+        if (index != null)
+            index.remove(pos);
     }
 
-    /** Returns loaded Storm Pylons within {@code radius} blocks of {@code center}. */
     static List<PylonEntity> nearbyPylons(ServerLevel level, Vec3 center, double radius) {
-        Set<BlockPos> set;
+        return nearbyPylons(level, center, radius, false);
+    }
+
+    static List<PylonEntity> chargedPylons(ServerLevel level, Vec3 center, double radius) {
+        return nearbyPylons(level, center, radius, true);
+    }
+
+    private static List<PylonEntity> nearbyPylons(ServerLevel level, Vec3 center, double radius, boolean chargedOnly) {
+        Iterable<BlockPos> candidates;
         synchronized (ModBlocks.class) {
-            set = LOADED_PYLONS.get(level);
+            PylonIndex index = LOADED_PYLONS.get(level);
+            if (index == null)
+                return List.of();
+            candidates = index.candidates(center, radius);
         }
-        if (set == null || set.isEmpty())
-            return List.of();
         double r2 = radius * radius;
-        List<PylonEntity> out = new ArrayList<>();
+        List<PylonEntity> out = List.of();
         List<BlockPos> stale = null;
-        for (BlockPos pos : set) {
+        for (BlockPos pos : candidates) {
             if (center.distanceToSqr(pos.getX() + 0.5, pos.getY() + 0.5, pos.getZ() + 0.5) > r2)
                 continue;
             if (!level.isLoaded(pos))
                 continue;
             if (level.getBlockEntity(pos) instanceof PylonEntity pe && !pe.isRemoved()) {
+                if (chargedOnly && !pe.isCharged())
+                    continue;
+                if (out.isEmpty())
+                    out = new ArrayList<>(4);
                 out.add(pe);
             } else {
                 if (stale == null)
@@ -231,11 +323,30 @@ public final class ModBlocks {
     public static final class AltarEntity extends BlockEntity {
         int ritualTicks;
         boolean ascendedRitual;
+        long raisedAt = -1;
         private ItemStack offering = ItemStack.EMPTY;
         int bestTicks;
         int bestParries;
         boolean clearedNoHit;
         int totalClears;
+        private boolean sanctum, indexed;
+
+        void markSanctum() {
+            sanctum = true;
+            setChanged();
+        }
+
+        // Resolve the original four-pylon layout too, including sanctums generated by older saves.
+        private boolean hasCourt(ServerLevel server) {
+            if (sanctum)
+                return true;
+            for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                BlockPos pin = worldPosition.relative(dir, 11).above();
+                if (!server.isLoaded(pin) || !server.getBlockState(pin).is(STORM_PYLON))
+                    return false;
+            }
+            return true;
+        }
 
         public AltarEntity(BlockPos pos, BlockState state) {
             super(ALTAR_ENTITY, pos, state);
@@ -257,6 +368,10 @@ public final class ModBlocks {
             boolean ascended = stack.is(ModItems.ECLIPSE_EDICT);
             if (level.getDifficulty() == Difficulty.PEACEFUL) {
                 player.sendSystemMessage(Component.literal("§7和平难度下白龙不会应战。"));
+                return false;
+            }
+            if (RuinCourt.occupied(level, worldPosition)) {
+                player.sendSystemMessage(Component.literal("§7镇龙遗址尚未沉降，请稍候。"));
                 return false;
             }
             if (ritualTicks > 0) {
@@ -311,11 +426,27 @@ public final class ModBlocks {
         }
 
         void serverTick(ServerLevel level, BlockPos pos, BlockState state) {
+            if (!indexed && (sanctum || (level.getGameTime() % 40 == 0 && hasCourt(level)))) {
+                CloudseaSanctum.remember(level, pos);
+                indexed = true;
+            }
             if (ritualTicks <= 0)
                 return;
             Vec3 c = Vec3.atCenterOf(pos);
             int elapsed = 100 - ritualTicks;
             double progress = elapsed / 100.0;
+            // The four cardinal seals answer in sequence, winding towards the offering.
+            if (elapsed < 64 && elapsed % 16 == 0) {
+                int i = elapsed / 16;
+                BlockPos source = pos.offset(i == 0 ? 11 : i == 2 ? -11 : 0, 1, i == 1 ? 11 : i == 3 ? -11 : 0);
+                if (level.isLoaded(source) && level.getBlockEntity(source) instanceof PylonEntity pylon) {
+                    pylon.charge(level, ritualTicks);
+                    Vec3 tip = Vec3.atCenterOf(source).add(0, .7, 0);
+                    LightningBeam.send(level, tip, c.add(0, 1 + progress * 3, 0));
+                    level.playSound(null, source, SoundEvents.AMETHYST_BLOCK_RESONATE, SoundSource.BLOCKS,
+                            1.15F, .60F + i * .16F);
+                }
+            }
             // Spiral convergence particles rising above the altar
             if (ritualTicks % 2 == 0) {
                 double r = 4.6 * (1.0 - 0.65 * progress);
@@ -348,6 +479,7 @@ public final class ModBlocks {
                     refund(level, pos);
                 setChanged();
                 level.setBlock(pos, state.setValue(LIT, false), 3);
+                level.sendBlockUpdated(pos, getBlockState(), getBlockState(), 3);
             }
         }
 
@@ -358,16 +490,27 @@ public final class ModBlocks {
             WhiteDragon dragon = ModEntities.DRAGON.create(level, EntitySpawnReason.TRIGGERED);
             if (dragon == null)
                 return false;
-            Vec3 at = center.add(0, 11, 0);
-            dragon.snapTo(at, 180F, 0F);
-            dragon.face(180F);
+            dragon.configureEncounter(ascendedRitual, pos);
+            boolean court = hasCourt(level);
+            boolean high = court && pos.getY() + 57 <= level.getMaxY();
+            Vec3 at = center.add(0, high ? 48 : 11, 0);
+            dragon.snapTo(at, high ? -109F : 180F, 0F);
+            if (high && !level.noCollision(dragon)) {
+                high = false;
+                at = center.add(0, 11, 0);
+                dragon.snapTo(at, 180F, 0F);
+            }
+            dragon.face(high ? -109F : 180F);
             if (!level.isInWorldBounds(dragon.blockPosition())
                     || !level.getWorldBorder().isWithinBounds(dragon.getBoundingBox())
-                    || !level.noCollision(dragon))
+                    || !level.noCollision(dragon) || !level.addFreshEntity(dragon))
                 return false;
-            dragon.configureEncounter(ascendedRitual, pos);
-            if (!level.addFreshEntity(dragon))
-                return false;
+            if (court) {
+                raisedAt = level.getGameTime();
+                RuinCourt.raise(level, pos, dragon.getUUID());
+                if (high)
+                    dragon.enterCourt(level);
+            }
             spawnVisualBolt(level, center);
             level.playSound(null, center.x, center.y, center.z, SoundEvents.LIGHTNING_BOLT_THUNDER,
                     SoundSource.HOSTILE, 1.4F, .66F);
@@ -404,6 +547,9 @@ public final class ModBlocks {
         @Override
         protected void saveAdditional(ValueOutput out) {
             super.saveAdditional(out);
+            out.putBoolean("Sanctum", sanctum);
+            if (raisedAt >= 0)
+                out.putLong("CourtStart", raisedAt);
             out.putInt("RitualTicks", ritualTicks);
             if (!offering.isEmpty())
                 out.store("Offering", ItemStack.CODEC, offering);
@@ -417,6 +563,8 @@ public final class ModBlocks {
         @Override
         protected void loadAdditional(ValueInput in) {
             super.loadAdditional(in);
+            sanctum = in.getBooleanOr("Sanctum", false);
+            raisedAt = in.getLongOr("CourtStart", -1L);
             ritualTicks = in.getIntOr("RitualTicks", 0);
             offering = ritualTicks > 0 ? in.read("Offering", ItemStack.CODEC).orElse(ItemStack.EMPTY) : ItemStack.EMPTY;
             ascendedRitual = in.getBooleanOr("AscendedRitual", false);
@@ -491,8 +639,15 @@ public final class ModBlocks {
     public static final class PylonEntity extends BlockEntity {
         int chargeTicks;
 
+        private final Vec3 tetherTip;
+
         public PylonEntity(BlockPos pos, BlockState state) {
             super(PYLON_ENTITY, pos, state);
+            tetherTip = Vec3.atCenterOf(pos).add(0, .8, 0);
+        }
+
+        Vec3 tetherTip() {
+            return tetherTip;
         }
 
         @Override
@@ -518,22 +673,22 @@ public final class ModBlocks {
         }
 
         public void charge(ServerLevel level, int ticks) {
+            if (chargeTicks >= ticks)
+                return;
             boolean wasOff = chargeTicks <= 0;
-            chargeTicks = Math.max(chargeTicks, ticks);
+            chargeTicks = ticks;
             if (wasOff && getBlockState().hasProperty(LIT) && !getBlockState().getValue(LIT)) {
                 level.setBlock(worldPosition, getBlockState().setValue(LIT, true), 3);
             }
             setChanged();
             level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
+            if (!wasOff)
+                return;
             Vec3 c = Vec3.atCenterOf(worldPosition);
             level.sendParticles(ParticleTypes.ELECTRIC_SPARK, c.x, c.y + 1.1, c.z, 28, 0.35, 0.9, 0.35, 0.16);
             level.sendParticles(ParticleTypes.END_ROD, c.x, c.y + 1.5, c.z, 14, 0.25, 1.2, 0.25, 0.08);
-            if (wasOff) {
-                level.playSound(null, c.x, c.y, c.z, SoundEvents.AMETHYST_BLOCK_RESONATE, SoundSource.BLOCKS, 1.4F,
-                        1.25F);
-                level.playSound(null, c.x, c.y, c.z, SoundEvents.LIGHTNING_BOLT_IMPACT, SoundSource.BLOCKS, 0.85F,
-                        1.35F);
-            }
+            level.playSound(null, c.x, c.y, c.z, SoundEvents.AMETHYST_BLOCK_RESONATE, SoundSource.BLOCKS, 1.4F, 1.25F);
+            level.playSound(null, c.x, c.y, c.z, SoundEvents.LIGHTNING_BOLT_IMPACT, SoundSource.BLOCKS, 0.85F, 1.35F);
         }
 
         public void discharge(ServerLevel level) {

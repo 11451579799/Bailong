@@ -42,11 +42,11 @@ public final class Course {
                 if (i < 0)
                     continue;
                 var render = rig.interpolateClient(head, 1);
-                Flight.Pose pose = render.pose();
+                var pose = render.pose();
                 head = head.add(render.ox(), render.oy(), render.oz());
                 for (int k = 0; k < Flight.PARTS; k++) {
-                    var o = pose.p()[k];
-                    var q = pose.r()[k];
+                    var o = pose.position(k);
+                    var q = pose.rotation(k);
                     f.writeFloat((float) head.x + o.x);
                     f.writeFloat((float) head.y + o.y);
                     f.writeFloat((float) head.z + o.z);

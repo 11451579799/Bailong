@@ -89,7 +89,8 @@ public final class ModItems {
         public InteractionResult use(Level world, Player player, InteractionHand hand) {
             if (world instanceof ServerLevel && player instanceof ServerPlayer sp) {
                 ItemStack stack = sp.getItemInHand(hand);
-                if (!Jixue.call(sp, hostile))
+                boolean summoned = hostile ? Jixue.summonDragon(sp, false) : Jixue.summonMaiden(sp);
+                if (!summoned)
                     return InteractionResult.FAIL;
                 sp.getCooldowns().addCooldown(stack, 20);
                 stack.consume(1, sp);

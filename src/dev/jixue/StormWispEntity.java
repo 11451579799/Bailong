@@ -134,7 +134,7 @@ public final class StormWispEntity extends Monster {
         List<LivingEntity> list = level.getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(42),
                 e -> e.isAlive() && !e.isSpectator() && e.isAttackable()
                         && !(e instanceof WhiteDragon) && !(e instanceof StormWispEntity)
-                        && !(e instanceof ArmorStand) && !Regent.isMaiden(e)
+                        && !(e instanceof ArmorStand) && !Setsu.isMaiden(e)
                         && !(e instanceof Player p && (p.isCreative() || p.isSpectator())));
         if (list.isEmpty())
             return null;

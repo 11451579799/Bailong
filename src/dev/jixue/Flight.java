@@ -25,7 +25,8 @@ final class Flight {
     private static final int CHUNK_SIZE = 8;
     private static final int CHUNKS;
     private static final float[] CHUNK_MAX_RAD;
-    static final Keys[] tracks;
+    private static final MotionTrack tracks;
+    private static final Quaternionf NEUTRAL_HEAD;
     private static final Vector3f[] localPivot;
     private static final Vector3f[] shoulder = new Vector3f[4];
     private static final Quaternionf[] palmInverse = new Quaternionf[4];
@@ -41,10 +42,76 @@ final class Flight {
     static final int ROARING = 3;
     static final float HEAD_SIZE, CROWN_HEIGHT;
 
-    record Keys(Vector3f[] pivots, Vector3f[] offsets, Quaternionf[] rotations) {
+    // The authored rig solves in its own units. Convert once at the world and mesh boundaries.
+    static final float STANDARD = 1.25f, ASCENDED = 1.55f, HEAD_FACTOR = 1.08f;
+    final float scale;
+
+    Flight() {
+        this(1);
     }
 
-    record Pose(Vector3f[] p, Quaternionf[] r) {
+    Flight(float scale) {
+        this.scale = scale;
+    }
+
+    static float encounterScale(boolean ascended) {
+        return ascended ? ASCENDED : STANDARD;
+    }
+
+    record Pose(Vector3f[] p, Quaternionf[] r, float scale) {
+        Pose(Vector3f[] p, Quaternionf[] r) {
+            this(p, r, 1f);
+        }
+
+        float meshScale(int part) {
+            return Flight.meshScale(scale, part);
+        }
+    }
+
+    private static float meshScale(float scale, int part) {
+        if (scale == 1)
+            return 1;
+        if (part == HEAD || part == 0 || part == PEARL)
+            return scale * HEAD_FACTOR;
+        if (part <= 6 || part >= TRAIN && part <= TIP)
+            return scale * 1.16f;
+        return part < 23 ? scale * 1.04f : scale;
+    }
+
+    /** Deferred draws own a read-only snapshot. Only the solver reuses mutable JOML objects. */
+    static final class RenderPose {
+        private static final int STRIDE = 7;
+        private final float[] data = new float[PARTS * STRIDE];
+        private final float scale;
+
+        private RenderPose(Pose source) {
+            scale = source.scale;
+            for (int i = 0, k = 0; i < PARTS; i++, k += STRIDE) {
+                Vector3f p = source.p[i];
+                Quaternionf r = source.r[i];
+                data[k] = p.x;
+                data[k + 1] = p.y;
+                data[k + 2] = p.z;
+                data[k + 3] = r.x;
+                data[k + 4] = r.y;
+                data[k + 5] = r.z;
+                data[k + 6] = r.w;
+            }
+        }
+
+        float scale() { return scale; }
+        float meshScale(int part) { return Flight.meshScale(scale, part); }
+        float x(int part) { return data[part * STRIDE]; }
+        float y(int part) { return data[part * STRIDE + 1]; }
+        float z(int part) { return data[part * STRIDE + 2]; }
+
+        Quaternionf rotation(int part, Quaternionf out) {
+            int k = part * STRIDE + 3;
+            return out.set(data[k], data[k + 1], data[k + 2], data[k + 3]);
+        }
+
+        Quaternionf rotation(int part) { return rotation(part, new Quaternionf()); }
+        Vector3f position(int part) { return new Vector3f(x(part), y(part), z(part)); }
     }
 
     record PartSpec(String name, int link, float width, float height, float damageScale, float stanceScale,
@@ -85,7 +152,7 @@ final class Flight {
     static final PartSpec[] PART_SPECS;
     static final int PART_COUNT;
 
-    record RenderFrame(Pose pose, float ox, float oy, float oz, float smoothYaw, float smoothClock) {
+    record RenderFrame(RenderPose pose, float ox, float oy, float oz, float smoothYaw, float smoothClock) {
     }
 
     /** Exact analytical C2 critically-damped spring (smooth acceleration & deceleration, zero overshoot). */
@@ -204,8 +271,11 @@ final class Flight {
         private float curR;
         private boolean hitAny;
 
-        LevelCollider(Level level) {
+        private final float scale;
+
+        LevelCollider(Level level, float scale) {
             this.level = level;
+            this.scale = scale;
         }
 
         private double columnTop(int bx, int bz, double refY) {
@@ -232,6 +302,10 @@ final class Flight {
 
         @Override
         public double smoothGroundY(double wx, double wz, double refY) {
+            return worldGround(wx * scale, wz * scale, refY * scale) / scale;
+        }
+
+        private double worldGround(double wx, double wz, double refY) {
             double gx = wx - 0.5, gz = wz - 0.5;
             int x0 = Mth.floor(gx), z0 = Mth.floor(gz);
             double fx = gx - x0, fz = gz - z0;
@@ -340,6 +414,10 @@ final class Flight {
         @Override
         public boolean resolve(double wx, double wy, double wz, float radius, Vector3f out) {
             out.zero();
+            wx *= scale;
+            wy *= scale;
+            wz *= scale;
+            radius *= scale;
             if (wy < level.getMinY() - 4 || wy > level.getMaxY() + 4)
                 return false;
             curX = wx;
@@ -348,7 +426,7 @@ final class Flight {
             curR = radius;
             hitAny = false;
             // Gentle bilinear terrain floor clearance first (no multi-block instant snap)
-            double gy = smoothGroundY(wx, wz, wy);
+            double gy = worldGround(wx, wz, wy);
             if (!Double.isNaN(gy) && curY < gy + radius && gy - curY < 4.0) {
                 curY = gy + radius;
                 hitAny = true;
@@ -388,6 +466,7 @@ final class Flight {
                 return false;
             out.set((float) (curX - wx), (float) (curY - wy), (float) (curZ - wz));
             // Bound single-substep pushout to prevent frame teleports if deeply embedded
+            out.div(scale);
             float maxPush = 0.45f;
             if (out.lengthSquared() > maxPush * maxPush)
                 out.normalize(maxPush);
@@ -404,7 +483,7 @@ final class Flight {
             PARTS = in.readInt();
             LINKS = in.readInt();
             N = in.readInt();
-            if (PARTS > 200 || LINKS != 88 || N != 100)
+            if (PARTS < 24 || PARTS > 200 || LINKS != 88 || N != 100)
                 throw new IOException("Invalid flight rig");
             attach = new int[PARTS];
             for (int i = 0; i < PARTS; i++)
@@ -470,29 +549,18 @@ final class Flight {
                 }
                 MIN_SEP[i] = sep;
             }
-            tracks = new Keys[2 * N];
-            var track = MotionTrack.read(in, 2, N, 3 * LINKS + 12 * PARTS);
-            for (int t = 0; t < tracks.length; t++) {
-                var p = new Vector3f[LINKS];
-                var off = new Vector3f[PARTS];
-                var rot = new Quaternionf[PARTS];
-                for (int i = 0; i < LINKS; i++)
-                    p[i] = read(track).mul(SIZE);
-                for (int i = 0; i < PARTS; i++) {
-                    off[i] = read(track).mul(SIZE);
-                    rot[i] = new Quaternionf().setFromNormalized(new Matrix3f(read(track), read(track), read(track)))
-                            .normalize();
-                }
-                tracks[t] = new Keys(p, off, rot);
-            }
+            tracks = new MotionTrack(in, N, LINKS, PARTS, SIZE);
             localPivot = new Vector3f[PARTS];
             for (int i = 0; i < PARTS; i++)
-                localPivot[i] = new Vector3f(tracks[0].offsets[i]).negate()
-                        .rotate(new Quaternionf(tracks[0].rotations[i]).conjugate());
+                localPivot[i] = tracks.bindPivot(i);
             HEAD = in.readInt();
             int sockets = in.readInt();
             if (HEAD != PARTS - 1 || sockets != 7)
                 throw new IOException("Invalid head rig");
+            var neutral = tracks.new Cursor();
+            neutral.idle(0);
+            NEUTRAL_HEAD = neutral.rotationInto(segment[0], new Quaternionf()).conjugate()
+                    .mul(neutral.rotationInto(HEAD, new Quaternionf()));
             SKULL_FORWARD = read(in);
             SKULL_UP = read(in);
             localPivot[HEAD] = read(in).mul(SIZE);
@@ -607,7 +675,7 @@ final class Flight {
         final Vector3f[] tangents = newVecArr();
         final Quaternionf[] turns = rotations(LINKS);
         final Quaternionf[] smoothed = rotations(LINKS);
-        final Quaternionf[] rings = new Quaternionf[LINKS];
+        final Quaternionf[] rings = rotations(LINKS);
     }
 
     private RingBuffers ringBuffers;
@@ -705,6 +773,7 @@ final class Flight {
     private int simulatedTick = Integer.MIN_VALUE;
     private float sampledPartial = -1;
     private RenderFrame lastRenderResult;
+    private Pose interpolationScratch;
 
     private final Spring1D cadence = new Spring1D();
     private float swimPhase, quietPhase, lastSwimMul = 1f;
@@ -828,8 +897,21 @@ final class Flight {
         return localPivot[PEARL];
     }
 
+    static Vector3f joint(RenderPose pose, int parent, int joint) {
+        return new Vector3f(localPivot[joint]).rotate(pose.rotation(parent)).mul(pose.meshScale(parent))
+                .add(pose.x(parent), pose.y(parent), pose.z(parent));
+    }
+
+    static Vector3f skullForward(RenderPose pose) {
+        return new Vector3f(SKULL_FORWARD).rotate(pose.rotation(HEAD)).normalize();
+    }
+
+    static Vector3f skullUp(RenderPose pose) {
+        return new Vector3f(SKULL_UP).rotate(pose.rotation(HEAD)).normalize();
+    }
+
     static Vector3f joint(Pose pose, int parent, int joint) {
-        return new Vector3f(localPivot[joint]).rotate(pose.r[parent]).add(pose.p[parent]);
+        return new Vector3f(localPivot[joint]).rotate(pose.r[parent]).mul(pose.meshScale(parent)).add(pose.p[parent]);
     }
 
     static Vector3f skullForward(Pose pose) {
@@ -842,6 +924,38 @@ final class Flight {
 
     private static Vector3f v(Vec3 a) {
         return new Vector3f((float) a.x, (float) a.y, (float) a.z);
+    }
+
+    // Reach with the nearer forelimb. Rotate the elbow and shoulder, preserving all bone lengths.
+    private void bracePalm(Vector3f[] p, Quaternionf[] r, double x, double y, double z) {
+        if (footing == null || brace <= 0)
+            return;
+        Vector3f target = new Vector3f((float) (footing.x - x), (float) (footing.y - y) + .56f,
+                (float) (footing.z - z));
+        Vector3f foot = new Vector3f(), hinge = new Vector3f(), goal = new Vector3f();
+        if (plantedLeg < 0) {
+            float a = foot.set(localPivot[8]).rotate(r[8]).add(p[8]).distanceSquared(target);
+            float b = foot.set(localPivot[16]).rotate(r[16]).add(p[16]).distanceSquared(target);
+            plantedLeg = a < b ? 0 : 2;
+        }
+        int root = 7 + 4 * plantedLeg, palm = root + 1;
+        Quaternionf delta = new Quaternionf();
+        for (int step = 0; step < 6; step++) {
+            boolean elbow = (step & 1) == 0;
+            int joint = elbow ? root + 2 : root;
+            hinge.set(elbow ? localPivot[joint] : shoulder[plantedLeg]).rotate(r[joint]).add(p[joint]);
+            foot.set(localPivot[palm]).rotate(r[palm]).add(p[palm]).sub(hinge);
+            goal.set(target).sub(hinge);
+            if (foot.lengthSquared() < 1e-5f || goal.lengthSquared() < 1e-5f)
+                break;
+            float angle = Math.min(foot.angle(goal), elbow ? .23f : .28f);
+            foot.cross(goal);
+            if (foot.lengthSquared() < 1e-6f)
+                continue;
+            delta.rotationAxis(angle * brace, foot.normalize());
+            for (int part = elbow ? palm : root; part <= root + 3; part++)
+                rotatePartAround(p, r, part, hinge, delta);
+        }
     }
 
     private static void rotatePartAround(Vector3f[] pos, Quaternionf[] rot, int idx, Vector3f pivot, Quaternionf q) {
@@ -1128,48 +1242,6 @@ final class Flight {
         dir.normalize();
     }
 
-    private record TrackSample(Keys a, Keys b, float frac) {
-        void pivots(Vector3f[] out) {
-            for (int i = 0; i < LINKS; i++)
-                out[i].set(a.pivots[i]).lerp(b.pivots[i], frac);
-        }
-
-        Vector3f offsetInto(int part, Vector3f out) {
-            return out.set(a.offsets[part]).lerp(b.offsets[part], frac);
-        }
-
-        Quaternionf rotationInto(int part, Quaternionf out) {
-            return out.set(a.rotations[part]).slerp(b.rotations[part], frac);
-        }
-
-        Vector3f offset(int part) {
-            return offsetInto(part, new Vector3f());
-        }
-
-        Quaternionf rotation(int part) {
-            return rotationInto(part, new Quaternionf());
-        }
-    }
-
-    private static TrackSample trackSample(int base, float frame, boolean wrap) {
-        int f0, f1;
-        float frac;
-        if (wrap) {
-            float m = frame % N;
-            if (m < 0)
-                m += N;
-            f0 = (int) Math.floor(m) % N;
-            f1 = (f0 + 1) % N;
-            frac = m - (float) Math.floor(m);
-        } else {
-            float c = Math.clamp(frame, 0f, N - 1f);
-            f0 = (int) Math.floor(c);
-            f1 = Math.min(N - 1, f0 + 1);
-            frac = c - f0;
-        }
-        return new TrackSample(tracks[base + f0], tracks[base + f1], frac);
-    }
-
     float smoothClock(float partial) {
         return prevLocalClock + (localClock - prevLocalClock) * Math.clamp(partial, 0f, 1f);
     }
@@ -1208,14 +1280,29 @@ final class Flight {
         this.ascended = ascended;
     }
 
+    private Vec3 footing;
+    private float riteClock;
+    private boolean mutedThunder;
+    private int plantedLeg = -1;
+    private float brace;
+
     private void updateContext(WhiteDragon d) {
-        expression(Battle.phase(d.getHealth() / d.getMaxHealth()), d.contact() > 0, d.isEngaged(), d.isAscended());
-        floor = (float) (d.floor() - d.getY() - RENDER_Y_OFFSET);
+        mutedThunder = (d.severedHorns() & CombatMechanics.TEMPEST) != 0;
+        BlockPos anchor = d.footing();
+        if (anchor.equals(BlockPos.ZERO)) {
+            footing = null;
+            plantedLeg = -1;
+        } else {
+            footing = Vec3.atBottomCenterOf(anchor.above()).scale(1.0 / scale);
+            brace = smoother((43 - d.clock()) / 14f) * smoother((d.clock() - 13) / 10f);
+        }
+        expression(d.visualPhase(), d.contact() > 0, d.isEngaged(), d.isAscended());
+        floor = (float) ((d.floor() - d.getY()) / scale - RENDER_Y_OFFSET);
         hurtTime(d.hurtTime);
         Level lvl = d.level();
         if (lvl != cachedLevel) {
             cachedLevel = lvl;
-            cachedCollider = lvl == null ? null : new LevelCollider(lvl);
+            cachedCollider = lvl == null ? null : new LevelCollider(lvl, scale);
         }
     }
 
@@ -1237,10 +1324,12 @@ final class Flight {
             return;
         if (collider instanceof LevelCollider level)
             level.beginTick();
-        watchedEye = eye;
+        watchedEye = eye == null ? null : eye.scale(1.0 / scale);
         aimYaw = aim;
+        riteClock = posture == ROARING ? clock : 0;
         if (cast == 0)
             clock = -500;
+        origin = origin.scale(1.0 / scale);
         boolean reset = now == null || tick != serverSimulatedTick + 1 || origin.distanceToSqr(lastServerPos) > 64.0;
         serverSimulatedTick = tick;
         lastServerPos = origin;
@@ -1272,12 +1361,14 @@ final class Flight {
             Vec3 eye) {
         if (shots[3] != null && simulatedTick == tick)
             return;
-        watchedEye = eye;
+        watchedEye = eye == null ? null : eye.scale(1.0 / scale);
         aimYaw = aim;
+        riteClock = posture == ROARING ? clock : 0;
         if (collider instanceof LevelCollider level)
             level.beginTick();
         if (cast == 0)
             clock = -500;
+        raw = raw.scale(1.0 / scale);
         previousLid = restLid;
         // A client can skip updating a nearby entity for several ticks. Resume
         // from its last solved pose; straightening it here whips the tail across
@@ -1325,6 +1416,29 @@ final class Flight {
         return lastRenderResult = interpolateClient(d.getPosition(t), t);
     }
 
+    // Fit the interpolated mesh about each real attachment, never about the entity origin.
+    private static void fitFrame(Pose frame, Vector3f tmp) {
+        seat(frame, segment[0], HEAD, tmp);
+        for (int child = 0; child <= 6; child++)
+            seat(frame, HEAD, child, tmp);
+        for (int i = TRAIN; i <= TIP; i++)
+            seat(frame, i == TIP ? TRAIN : segment[LINKS - 1], i, tmp);
+        for (int leg = 0; leg < 4; leg++) {
+            int root = 7 + 4 * leg;
+            Vector3f socket = tmp.set(shoulder[leg]).rotate(frame.r[root]).mul(frame.scale).add(frame.p[root]);
+            float ratio = frame.meshScale(root) / frame.scale;
+            for (int i = root; i < root + 4; i++)
+                frame.p[i].sub(socket).mul(ratio).add(socket);
+        }
+        // Keep the pearl centered as it moves between palm and chin.
+        frame.p[PEARL].fma(frame.scale - frame.meshScale(PEARL), tmp.set(localPivot[PEARL]).rotate(frame.r[PEARL]));
+    }
+
+    private static void seat(Pose frame, int parent, int child, Vector3f tmp) {
+        frame.p[child].set(localPivot[child]).rotate(frame.r[parent]).mul(frame.meshScale(parent))
+                .add(frame.p[parent]).fma(-frame.meshScale(child), tmp.set(localPivot[child]).rotate(frame.r[child]));
+    }
+
     private static float monotone(float prior, float delta) {
         return prior * delta <= 0 ? 0 : 2 * prior * delta / (prior + delta);
     }
@@ -1348,31 +1462,38 @@ final class Flight {
         float start = f * (1 - f) * (1 - f), end = -f * f * (1 - f);
         Vec3 pivot = a.origin.lerp(b.origin, u).add(start * a.vx + end * b.vx,
                 start * a.vy + end * b.vy, start * a.vz + end * b.vz);
-        var p = new Vector3f[PARTS];
-        var r = new Quaternionf[PARTS];
+        if (interpolationScratch == null)
+            interpolationScratch = new Pose(vectors(PARTS), rotations(PARTS), scale);
+        Pose frame = interpolationScratch;
+        var p = frame.p;
+        var r = frame.r;
         var rotatedPivot = new Vector3f();
         for (int i = 0; i < PARTS; i++) {
             Quaternionf from = a.rotations[i], to = b.rotations[i];
-            r[i] = new Quaternionf(from);
             // Tiny substep rotations are nearly collinear. Preserve spherical timing on larger turns.
+            Quaternionf rotation = r[i];
             if (Math.abs(from.dot(to)) > .999f)
-                r[i].nlerp(to, f);
+                from.nlerp(to, f, rotation);
             else
-                r[i].slerp(to, f);
+                from.slerp(to, f, rotation);
             if (i <= 6 || i == HEAD || i >= TRAIN && i <= TIP) {
                 // Reattached below at the interpolated parent's socket.
-                p[i] = new Vector3f();
                 continue;
             }
-            p[i] = new Vector3f(a.centers[i]).lerp(b.centers[i], u)
+            a.centers[i].lerp(b.centers[i], u, p[i])
                     .fma(start, a.tangent[i]).fma(end, b.tangent[i])
-                    .sub(rotatedPivot.set(localPivot[i]).rotate(r[i]));
+                    .sub(localPivot[i].rotate(rotation, rotatedPivot)).mul(scale);
         }
-        bindHead(p, r, rotatedPivot);
-        bindTrain(p, r, rotatedPivot);
+        // Scaled sockets are seated directly. An unscaled bind here would just be overwritten.
+        if (scale == 1) {
+            bindHead(p, r, rotatedPivot);
+            bindTrain(p, r, rotatedPivot);
+        } else {
+            fitFrame(frame, rotatedPivot);
+        }
         float clk = Math.abs(a.clock - b.clock) > 4 ? b.clock : a.clock + (b.clock - a.clock) * f;
-        return new RenderFrame(new Pose(p, r), (float) (pivot.x - raw.x), (float) (pivot.y - raw.y),
-                (float) (pivot.z - raw.z),
+        return new RenderFrame(new RenderPose(frame), (float) (pivot.x * scale - raw.x), (float) (pivot.y * scale - raw.y),
+                (float) (pivot.z * scale - raw.z),
                 a.yaw + (b.yaw - a.yaw) * f, clk);
     }
 
@@ -1567,14 +1688,17 @@ final class Flight {
         private Vec3 priorOrigin;
         private Vector3f travel, headFwd, headUp, headRight;
         private float invDt, clk, castBlend, ceremony, stagger, aimRad, action, reach, roll, whipFrame, coil;
+        private float mantle;
         private float windup, chest, claw, recovery, movePitch, moveYaw, moveRoll, moveStreamline, spineRipple;
         private float roar, moveDashActive, specialTuck, flying, speed3d, longAccel, yawRateRad, bankAngle, room;
         private float thrustEffort, diveStreamline, activeCastBlend, cruise, follow, nearGroundHead, free, watch;
         private float gestureDt, nod, highGlide, combat, battleEnergy, lastLook;
         private Move move;
         private boolean isTail, lungeCast, isCastRoar;
-        private Quaternionf root, neckTurn, skull, ring, headCorrection, glance;
-        private TrackSample quiet, whip;
+        private Quaternionf root, neckTurn, glance;
+        private final Quaternionf skull = new Quaternionf(), ring = new Quaternionf(), headCorrection = new Quaternionf();
+        private final MotionTrack.Cursor quiet = tracks.new Cursor(), strike = tracks.new Cursor();
+        private MotionTrack.Cursor whip;
         private Vector3f[] rest, next;
         private double wx, wy, wz;
         // Reusable scratch objects for zero-allocation 60Hz pose composition
@@ -1642,6 +1766,8 @@ final class Flight {
             combat = combatSpring.step(engaged ? 1f : 0f, engaged ? 0.85f : 0.26f, dt);
             battleEnergy = combat * (1f + 0.20f * (tier - 1) + (ascended ? 0.24f : 0f));
             ceremony = ceremonySpring.step(posture == ROARING ? 1f : 0f, .53f, dt);
+            mantle = tier < 2 ? 0 : ceremony * smoother((tier == 3 ? 68f : 56f) / 22f - riteClock / 22f)
+                    * smoother((riteClock - 8f) / 19f);
             float targetStagger = posture == 2 ? 1.0f : (posture == 1 ? 0.35f : 0f);
             stagger = staggerSpring.step(targetStagger, targetStagger > staggerSpring.val ? 0.55f : 0.32f, dt);
 
@@ -1756,9 +1882,9 @@ final class Flight {
                 }
                 case THUNDER -> {
                     float b = Math.max(pulseBell(clk, 2f, 4f, 10f),
-                            Math.max(pulseBell(clk, 17f, 4f, 10f), pulseBell(clk, 32f, 4f, 12f)));
+                            Math.max(mutedThunder ? 0f : pulseBell(clk, 17f, 4f, 10f), pulseBell(clk, 32f, 4f, 12f)));
                     movePitch = (0.34f + 0.10f * combat) * b
-                            - (0.18f + 0.08f * combat) * pulseBell(clk, 11f, 4f, 4f)
+                            - (mutedThunder ? 0f : (0.18f + 0.08f * combat) * pulseBell(clk, 11f, 4f, 4f))
                             - (0.18f + 0.08f * combat) * pulseBell(clk, 26f, 4f, 4f);
                     spineRipple = b * (1.25f + 0.35f * combat);
                 }
@@ -1798,7 +1924,8 @@ final class Flight {
                             : move == Move.LANCE
                                     ? (((clk >= -2f && clk <= 13f) || (clk >= 18f && clk <= 31f)) ? castBlend * 0.70f : 0f)
                                     : (move == Move.DASH && clk >= -2f && clk <= 14f ? castBlend * 0.65f : 0f);
-            roar = roarSpring.step(Math.max(ceremony, targetRoar), 0.75f, dt);
+            float call = ceremony * (tier >= 2 ? .16f + .84f * smooth((32f - riteClock) / 8f) : 1f);
+            roar = roarSpring.step(Math.max(call, targetRoar), 0.75f, dt);
         }
 
         private void solve(Vec3 origin, float heading, float age, float dt, Collider collider, boolean renderParts) {
@@ -1887,13 +2014,14 @@ final class Flight {
             root.normalize();
 
             Vector3f[] quietPivots = bufQuiet;
-            quiet = trackSample(N, quietPhase, true);
+            quiet.idle(quietPhase);
             quiet.pivots(quietPivots);
             Vector3f[] whipPivots = null;
             whip = null;
             if (action > 0.001f) {
                 whipPivots = bufWhip;
-                whip = trackSample(0, whipFrame, false);
+                strike.strike(whipFrame);
+                whip = strike;
                 whip.pivots(whipPivots);
             }
 
@@ -1903,6 +2031,13 @@ final class Flight {
                 Vector3f base = whipPivots != null ? rest[i].set(quietPivots[i]).lerp(whipPivots[i], action)
                         : rest[i].set(quietPivots[i]);
                 base.rotate(root);
+            }
+            // Fold the neck down with the fall. Ordinary recovery only reaches .35.
+            float settle = smooth((stagger - .35f) / .65f);
+            if (settle > 0) {
+                float drop = Math.max(0f, rest[0].y + RENDER_Y_OFFSET - WORLD_RAD[0]) * settle;
+                for (int i = 0; i < 16; i++)
+                    rest[i].y -= drop * smooth(1f - i / 16f);
             }
             Vector3f neckExit = diff(rest[1], rest[0]);
             if (neckExit.lengthSquared() < 1e-7f)
@@ -2102,6 +2237,22 @@ final class Flight {
                         stepDir.normalize();
                     }
                 }
+                // Reorient tangents, never individual meshes. The same constrained chain drives
+                // hitboxes and rendering, and clearance fades the downward curl against terrain.
+                if (mantle > .001f) {
+                    float bend = mantle * smooth(u / .13f) * (1f - nearGround);
+                    float angle = tier == 3 ? 5.4f * u : 1.04f * (float) Math.sin(6.28f * u);
+                    float x = (float) Math.sin(angle), z = (float) Math.cos(angle);
+                    float sink = tier == 3 ? -.95f + 1.3f * smooth((u - .58f) / .31f)
+                            : -.34f * (float) Math.sin(8f * u);
+                    Vector3f tangent = courseTarget.set(fwdZ * x - fwdX * z, sink, -fwdX * x - fwdZ * z).normalize();
+                    if (stepDir.dot(tangent) < -.9f)
+                        stepDir.y -= .25f * bend;
+                    stepDir.lerp(tangent, bend);
+                    if (stepDir.lengthSquared() < 1e-5f)
+                        stepDir.set(tangent);
+                    stepDir.normalize();
+                }
                 // Feed the new action in from the neck. Finish well before the
                 // authored tail strike, even on the shortest wind-ups.
                 if (transitionAge < 26f) {
@@ -2203,24 +2354,41 @@ final class Flight {
 
             }
 
+            aimHead(dt, kick, pitchLead, departure, gamma - pitchAngle, settle);
+            float floorBound = isTail ? smooth((clk + 45f) / 10f) * smooth((32f - clk) / 13f) : 1f;
+            if (serverDragon != null && now != null && serverDragon.clearMovingSpine(serverDragon.position(), next, now, travel)) {
+                if (collider instanceof LevelCollider levelCollider)
+                    levelCollider.beginTick();
+            }
+            solveContacts(next, rest, wx, wy, wz, collider, neckExit, headFwd, headUp, headRight, action, floorBound, dt,
+                    renderParts);
+            updateVelocities(dt, swimming);
+            if (!renderParts) {
+                now = next;
+                oldOrigin = poseOrigin == null ? origin : poseOrigin;
+                poseOrigin = origin;
+                updateWorldBounds(origin);
+            }
+        }
+
+        private void aimHead(float dt, float kick, float pitchLead, float departure, float pitchDelta,
+                float settle) {
             // Look into a turn, then settle onto the telegraphed bearing. Keep the
             // neck tangent for trail history, but point the shields with the skull.
-            skull = quiet.rotation(HEAD);
+            quiet.rotationInto(HEAD, skull);
             // The Blender idle track includes a repeated left/right head scan.
             // Fade that local gesture out in flight, leaving the actual neck
             // movement and the steering/attack poses in control of the head.
-            ring = quiet.rotation(segment[0]);
-            TrackSample neutralTrack = trackSample(N, 0f, true);
-            Quaternionf neutralHead = neutralTrack.rotation(segment[0]).conjugate()
-                    .mul(neutralTrack.rotation(HEAD)).premul(ring);
-            Quaternionf authored = new Quaternionf(skull);
+            quiet.rotationInto(segment[0], ring);
+            Quaternionf neutralHead = scQ1.set(NEUTRAL_HEAD).premul(ring);
+            Quaternionf authored = scQ2.set(skull);
             skull.slerp(neutralHead, (.24f + .68f * flying) * (1f - activeCastBlend));
             if (whip != null) {
-                Quaternionf strikeHead = whip.rotation(HEAD);
+                Quaternionf strikeHead = whip.rotationInto(HEAD, scQ3);
                 authored.slerp(strikeHead, action);
                 skull.slerp(strikeHead, action);
             }
-            headCorrection = new Quaternionf(skull).mul(authored.conjugate()).normalize();
+            headCorrection.set(skull).mul(authored.conjugate()).normalize();
             skull.premul(root).premul(neckTurn).normalize();
             headFwd.set(SKULL_FORWARD).rotate(skull);
             headUp = new Vector3f(SKULL_UP).rotate(skull);
@@ -2245,11 +2413,18 @@ final class Flight {
                     + .20f * stagger - .09f * Math.clamp(-longAccel * 3f, 0f, 1f) * flying;
             dip += free * fixation * body.sightDip(headUp) + pitchLead;
             dip -= .045f * highGlide * (1f - fixation);
-            dip += departure * (1f - fixation) * Math.clamp(.65f * (gamma - pitchAngle), -.30f, .30f);
+            dip += departure * (1f - fixation) * Math.clamp(.65f * pitchDelta, -.30f, .30f);
             dip -= free * chest * (.17f - .03f * flying) + .14f * ceremony * free;
+            dip += mantle * (tier == 3 ? .78f : .56f) * smooth((riteClock - 23f) / 9f);
+            dip -= nearGroundHead * Math.max(0f, dip + .09f);
+            if (settle > 0) {
+                // The long muzzle extends well past the neck contact. Rest the jaw nearly level
+                // even when the authored skull and the diving body both point down.
+                float restingDip = (float) Math.atan2(headFwd.y, headUp.y) + .14f;
+                dip += settle * (Math.clamp(restingDip, -.95f, .95f) - dip);
+            }
             gestureDt = contact ? dt * .72f : dt;
-            nod = nodSpring.step(dip - nearGroundHead * Math.max(0f, dip + .09f), .48f + .18f * activeCastBlend,
-                    gestureDt);
+            nod = nodSpring.step(dip, .48f + .18f * activeCastBlend, gestureDt);
             float tilt = tiltSpring.step(-.24f * bankAngle * free, (.48f - .09f * restLid), gestureDt);
             look += kick * (1f - .65f * focus);
             lastLook = look;
@@ -2262,21 +2437,6 @@ final class Flight {
             headRight.rotate(glance);
             lastHeadFwd.set(headFwd);
             lastHeadUp.set(headUp);
-
-            float floorBound = isTail ? smooth((clk + 45f) / 10f) * smooth((32f - clk) / 13f) : 1f;
-            if (serverDragon != null && now != null && serverDragon.clearMovingSpine(origin, next, now, travel)) {
-                if (collider instanceof LevelCollider levelCollider)
-                    levelCollider.beginTick();
-            }
-            solveContacts(next, rest, wx, wy, wz, collider, neckExit, headFwd, headUp, headRight, action, floorBound, dt,
-                    renderParts);
-            updateVelocities(dt, swimming);
-            if (!renderParts) {
-                now = next;
-                oldOrigin = poseOrigin == null ? origin : poseOrigin;
-                poseOrigin = origin;
-                updateWorldBounds(origin);
-            }
         }
 
         private void updateVelocities(float dt, float swimming) {
@@ -2321,12 +2481,13 @@ final class Flight {
                     actual.normalize();
                 else
                     actual.set(neutral);
-                ringRotations[i] = i == 0 ? ring : quiet.rotation(segment[i]);
                 Quaternionf q = turns[i];
                 if (i == 0) {
+                    ringRotations[0].set(ring);
                     q.set(neckTurn);
                     continue;
                 }
+                quiet.rotationInto(segment[i], ringRotations[i]);
                 aim.rotationTo(neutral, actual);
                 if (bend != null) {
                     rotated.set(neutral).rotate(bend[i]);
@@ -2541,8 +2702,11 @@ final class Flight {
                     float sweep = paddle * (.09f + .13f * flying) * stroke * (1f - .55f * diveStreamline);
                     float press = front ? (.13f + .17f * side) * hoverPress : 0f;
                     float stalkPoise = front ? .15f * combat * paddle * (1f - activeCastBlend) * (1f - diveStreamline) : 0f;
+                    // Alternate the lead palm. The other claw stays braced until the rebound.
+                    float leadPalm = move == Move.WAVE ? side * (1f - 2f * smooth((clk - 6f) / 8f)) : 0f;
                     float reachTarget = front
-                            ? (.32f * chest + clawReach * castBlend + conjuring + stalkPoise)
+                            ? (.32f * chest + clawReach * (1f + .32f * leadPalm) * castBlend + conjuring + stalkPoise
+                                    + (tier == 2 ? .40f : -.24f) * mantle)
                                     * (1f - .85f * specialTuck * (1f - Math.max(0f, claw)))
                                     + .29f * side * rake + press
                             : .12f * claw - .12f * chest;
@@ -2632,6 +2796,7 @@ final class Flight {
                     flexPalm(pos, rot, gi, limbBack, right, side, pitch - .35f * cruise * brake + .18f * tuck,
                             1f - action, scV4, scV5, scV6, scV7, scV8, scMat, scQ3);
                 }
+                bracePalm(pos, rot, wx, wy, wz);
                 // The shaft takes the turn first. Drag the two shorter locks
                 // separately in a bank and let the flexible tip follow last.
                 int last = LINKS - 1;
@@ -3116,6 +3281,7 @@ final class Flight {
     }
 
     private void updateWorldBounds(Vec3 origin) {
+        origin = origin.scale(scale);
         if (now == null) {
             cachedBounds = new AABB(origin.x - 3, origin.y, origin.z - 3, origin.x + 3, origin.y + 4, origin.z + 3);
             return;
@@ -3123,7 +3289,8 @@ final class Flight {
         double minX = Double.POSITIVE_INFINITY, minY = Double.POSITIVE_INFINITY, minZ = Double.POSITIVE_INFINITY;
         double maxX = Double.NEGATIVE_INFINITY, maxY = Double.NEGATIVE_INFINITY, maxZ = Double.NEGATIVE_INFINITY;
         for (int i = 0; i < LINKS; i++) {
-            double x = origin.x + now[i].x, y = origin.y + RENDER_Y_OFFSET + now[i].y, z = origin.z + now[i].z;
+            double x = origin.x + now[i].x * scale, y = origin.y + (RENDER_Y_OFFSET + now[i].y) * scale,
+                    z = origin.z + now[i].z * scale;
             if (x < minX)
                 minX = x;
             if (x > maxX)
@@ -3144,7 +3311,7 @@ final class Flight {
         maxY = Math.max(maxY, snout.y);
         minZ = Math.min(minZ, snout.z);
         maxZ = Math.max(maxZ, snout.z);
-        cachedBounds = new AABB(minX - 2.2, minY - 2.2, minZ - 2.2, maxX + 2.2, maxY + 2.2, maxZ + 2.2);
+        cachedBounds = new AABB(minX, minY, minZ, maxX, maxY, maxZ).inflate(2.5 * scale);
     }
 
     boolean hasPose() {
@@ -3153,30 +3320,64 @@ final class Flight {
 
     Vec3 worldLink(Vec3 origin, int link) {
         if (now == null)
-            return origin.add(0, RENDER_Y_OFFSET, 0);
+            return origin.add(0, RENDER_Y_OFFSET * scale, 0);
         int idx = Math.clamp(link, 0, LINKS - 1);
-        return new Vec3(origin.x + now[idx].x, origin.y + RENDER_Y_OFFSET + now[idx].y, origin.z + now[idx].z);
+        return origin.add(now[idx].x * scale, (RENDER_Y_OFFSET + now[idx].y) * scale, now[idx].z * scale);
+    }
+
+    private Vec3 headPoint(Vec3 origin, double forward, double up) {
+        float size = HEAD_SIZE * scale * (scale == 1 ? 1 : HEAD_FACTOR);
+        return worldLink(origin, 0).add(
+                size * (forward * lastHeadFwd.x + up * lastHeadUp.x),
+                size * (forward * lastHeadFwd.y + up * lastHeadUp.y),
+                size * (forward * lastHeadFwd.z + up * lastHeadUp.z));
     }
 
     Vec3 worldSnout(Vec3 origin) {
-        Vec3 p = worldLink(origin, 0);
-        return p.add(
-                1.35 * HEAD_SIZE * lastHeadFwd.x - 0.22 * HEAD_SIZE * lastHeadUp.x,
-                1.35 * HEAD_SIZE * lastHeadFwd.y - 0.22 * HEAD_SIZE * lastHeadUp.y,
-                1.35 * HEAD_SIZE * lastHeadFwd.z - 0.22 * HEAD_SIZE * lastHeadUp.z);
+        return headPoint(origin, 1.35, -.22);
     }
 
     Vec3 worldSkull(Vec3 origin) {
-        Vec3 p = worldLink(origin, 0);
-        return p.add(
-                0.45 * HEAD_SIZE * lastHeadFwd.x + 0.10 * HEAD_SIZE * lastHeadUp.x,
-                0.45 * HEAD_SIZE * lastHeadFwd.y + 0.10 * HEAD_SIZE * lastHeadUp.y,
-                0.45 * HEAD_SIZE * lastHeadFwd.z + 0.10 * HEAD_SIZE * lastHeadUp.z);
+        // Centre the existing box between brow and cheeks, including both pupils at diagonal yaw.
+        return headPoint(origin, .84, .16);
+    }
+
+    // long.py: eye_socket(±1) pupil (-1.33, .1, ±2.53), relative to ring_space(0)
+    // after head_point and the item export transform, expressed in HEAD_SIZE units.
+    static Vec3 pupil(Vec3 socket, Vec3 forward, Vec3 up, float scale, int side) {
+        double size = HEAD_SIZE * scale * (scale == 1 ? 1 : HEAD_FACTOR);
+        return socket.add(forward.scale(size * 1.07849)).add(up.scale(size * .24440))
+                .add(up.cross(forward).scale(size * (side < 0 ? -.72546 : .73018)));
+    }
+
+    Vec3 worldEye(Vec3 origin, int side) {
+        return pupil(worldLink(origin, 0), new Vec3(lastHeadFwd.x, lastHeadFwd.y, lastHeadFwd.z),
+                new Vec3(lastHeadUp.x, lastHeadUp.y, lastHeadUp.z), scale, side);
+    }
+
+    Vec3 eyeHit(Vec3 origin, Vec3 from, Vec3 direction, double reach, boolean broken) {
+        Vec3 ray = direction.normalize();
+        if (ray.lengthSqr() < .99)
+            return null;
+        Vec3 forward = new Vec3(lastHeadFwd.x, lastHeadFwd.y, lastHeadFwd.z);
+        Vec3 lateral = new Vec3(lastHeadUp.x, lastHeadUp.y, lastHeadUp.z).cross(forward);
+        double radius = (broken ? .42 : .31) * scale;
+        for (int side = -1; side <= 1; side += 2) {
+            // The sockets turn 29 degrees towards the nose. Reject shots through the opposite cheek.
+            if (.485 * ray.dot(forward) + .875 * side * ray.dot(lateral) >= 0)
+                continue;
+            Vec3 eye = worldEye(origin, side);
+            Vec3 to = eye.subtract(from);
+            double distance = ray.dot(to);
+            if (distance > 0 && to.distanceToSqr(ray.scale(Math.min(distance, reach))) <= radius * radius)
+                return eye;
+        }
+        return null;
     }
 
     Vec3 partCenter(Vec3 origin, int slot) {
         if (now == null)
-            return origin.add(0, RENDER_Y_OFFSET, 0);
+            return origin.add(0, RENDER_Y_OFFSET * scale, 0);
         int link = PART_SPECS[Math.clamp(slot, 0, PART_COUNT - 1)].link();
         if (link == -1)
             return worldSnout(origin);
@@ -3190,7 +3391,7 @@ final class Flight {
     }
 
     Vector3f headTerrainPush() {
-        return new Vector3f(lastHeadPush);
+        return new Vector3f(lastHeadPush).mul(scale);
     }
 
     Vector3f vertebra(int i) {

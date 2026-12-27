@@ -15,6 +15,35 @@ import java.util.function.Predicate;
  * Zero Minecraft bootstrap dependencies so every mechanic is thoroughly unit-tested in {@code SelfTest}.
  */
 final class CombatMechanics {
+    // The two sides match Flight.HORNS and the detached branches in dragon_colors.py.
+    static final int TEMPEST = 1, GALE = 2, BOTH_HORNS = TEMPEST | GALE;
+    static final int HORN_HITS = 3;
+
+    static int exposedHorn(int severed, boolean left) {
+        int preferred = left ? TEMPEST : GALE;
+        return (severed & preferred) == 0 ? preferred : BOTH_HORNS & ~severed;
+    }
+
+    static double galeStrength(int severed) {
+        return (severed & GALE) == 0 ? 1.0 : .50;
+    }
+
+    static boolean missingBolt(int severed, Move move, int age) {
+        return move == Move.THUNDER && (severed & TEMPEST) != 0 && age >= 1 && age <= 15;
+    }
+
+    static float armorMultiplier(int phase, boolean head, boolean eye) {
+        return phase < 3 || eye ? 1F : head ? .45F : .25F;
+    }
+
+    static float hitMultiplier(boolean head, boolean eye, boolean broken, boolean resting) {
+        if (eye)
+            return broken ? 4.5F : resting ? 2.4F : 1.8F;
+        if (head)
+            return broken ? 1.8F : resting ? 1.35F : 1F;
+        return broken ? 1.35F : resting ? 1.15F : 1F;
+    }
+
     // 1. Consecutive Perfect Shield Deflect (照返反噬)
     static final int PARRY_CHAIN_WINDOW_TICKS = 160;
     static final float PARRY_RIPOSTE_BASE_DAMAGE = 6.0F;
@@ -58,17 +87,20 @@ final class CombatMechanics {
     static final double UPDRAFT_HEIGHT = 16.0;
 
     // 8. Sovereign Combat Difficulty: Posture Recovery, Passive Shield Break, Elemental Pierce & Predictive Lead
-    static final int POSTURE_DECAY_DELAY_TICKS = 90;
-
     static int postureDecayPerSecond(int phase, boolean ascended) {
         return 4 + 2 * Math.max(0, phase - 1) + (ascended ? 3 : 0);
     }
 
     static int applyPostureDecay(int stance, int ticksSincePressure, int phase, boolean ascended,
-            boolean staggered, boolean exposed) {
-        if (stance <= 0 || staggered || exposed || ticksSincePressure < POSTURE_DECAY_DELAY_TICKS)
+            boolean resting, boolean exposed) {
+        // A short disengagement is free. Longer retreats cost balance in small, visible steps.
+        int elapsed = ticksSincePressure - (64 - 8 * (phase - 1));
+        if (stance <= 0 || resting || exposed || elapsed < 0 || elapsed % 5 != 0)
             return stance;
-        return Math.max(0, stance - postureDecayPerSecond(phase, ascended));
+        int quarter = elapsed / 5 % 4;
+        int rate = postureDecayPerSecond(phase, ascended);
+        int loss = (quarter + 1) * rate / 4 - quarter * rate / 4;
+        return Math.max(0, stance - loss);
     }
 
     /** Heavy slams and storms shatter a passively held shield (Perfect Deflect & Reversal remain completely safe). */
@@ -291,26 +323,23 @@ final class CombatMechanics {
     }
 
     /** True when the dragon is channeling storm energy through its Pearl (破珠断法 window). */
-    static boolean isPearlChanneling(Move move, int wind, int active, int age) {
-        if (move == null)
-            return false;
-        if (wind > 0)
-            return isStormCast(move);
-        return active > 0 && move == Move.ECLIPSE && age >= 0 && age < 31;
+    static boolean isPearlChanneling(Move move, int clock) {
+        return clock < 0 ? isStormCast(move) : move == Move.ECLIPSE && clock < 31;
     }
 
-    static boolean triggersPearlDisruption(Move move, int wind, int active, int age, boolean disruptedAlready,
+    static boolean triggersPearlDisruption(Move move, int clock, boolean disruptedAlready,
             boolean weakpointOrPearl, float dealtDamage) {
         return !disruptedAlready && weakpointOrPearl && dealtDamage >= PEARL_DISRUPT_MIN_DAMAGE
-                && isPearlChanneling(move, wind, active, age);
+                && isPearlChanneling(move, clock);
     }
 
     static boolean isAerialPlungeCrit(boolean weakpoint, boolean onGround, double verticalVel, float fallDistance) {
         return weakpoint && !onGround && verticalVel < -0.08 && fallDistance > 0.45F;
     }
 
-    static boolean isPerfectWaveJump(boolean horizontalThreat, boolean onGround, double dyAboveGround) {
-        return horizontalThreat && !onGround && dyAboveGround >= EVADE_MIN_DY && dyAboveGround <= EVADE_MAX_DY;
+    // StrikeZone has already established horizontal overlap with a jumpable attack.
+    static boolean isPerfectWaveJump(boolean onGround, double dyAboveGround) {
+        return !onGround && dyAboveGround >= EVADE_MIN_DY && dyAboveGround <= EVADE_MAX_DY;
     }
 
     /** True when an airborne player can catch an incoming lightning move for Mid-Air Lightning Reversal. */
@@ -320,6 +349,16 @@ final class CombatMechanics {
 
     static boolean isStormCast(Move move) {
         return move == Move.THUNDER || move == Move.STAR || move == Move.PETAL || move == Move.ECLIPSE;
+    }
+
+    // During the vertical dive the four conductors feed the ground fractures instead of a cross-line.
+    static boolean tetherAvailable(Move move, int age) {
+        return move != Move.ECLIPSE || age < 36 || age > Battle.AFTERSHOCK;
+    }
+
+    // The seal can catch a committed run, including the turn before the second bite.
+    static boolean sealWindow(Move move) {
+        return move == Move.DASH || move == Move.LANCE;
     }
 
     static boolean validTetherSpan(double dx, double dz) {

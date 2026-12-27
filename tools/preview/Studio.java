@@ -58,20 +58,63 @@ public final class Studio implements ClientModInitializer {
             waitForLoad(deadline);
         Thread.sleep(750);
         var server = mc.getSingleplayerServer();
+        int firstEye = 0;
         for (String line : Files.readAllLines(Path.of("plan.txt"))) {
             if (line.startsWith("WAIT ")) {
                 Thread.sleep(Integer.parseInt(line.substring(5)));
+            } else if (line.equals("TOGGLE_HUD")) {
+                mc.submit(() -> mc.gui.hud.toggle()).get();
+            } else if (line.startsWith("RUINS ")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalStateException("RUINS requires --fresh");
+                server.submit(() -> dev.jixue.DuelTrace.checkRuins(server.overworld(), Duel.ALTAR,
+                        line.substring(6))).get();
+            } else if (line.equals("EYE_TRIAL")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalArgumentException("EYE_TRIAL requires --fresh");
+                var player = server.getPlayerList().getPlayers().getFirst();
+                server.submit(() -> dev.jixue.DuelTrace.breakStance(player, Duel.ALTAR)).get();
+                Thread.sleep(1800);
+                firstEye = server.submit(() -> dev.jixue.DuelTrace.strikeEye(player, Duel.ALTAR)).get();
+            } else if (line.equals("HORN_TRIAL")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalArgumentException("HORN_TRIAL requires --fresh");
+                var player = server.getPlayerList().getPlayers().getFirst();
+                if (firstEye == 0)
+                    throw new IllegalArgumentException("HORN_TRIAL follows EYE_TRIAL");
+                // A moving skull can expose a different cheek on the next swing. Track the
+                // actual side chosen by the terrain/reach test, not a fixed number per fall.
+                int left = firstEye > 0 ? 1 : 0, right = 1 - left;
+                for (int hit = 2; hit <= 6; hit++) {
+                    if (hit == 4) {
+                        Thread.sleep(1100);
+                        server.submit(() -> dev.jixue.DuelTrace.breakStance(player, Duel.ALTAR)).get();
+                        Thread.sleep(1550);
+                    } else {
+                        Thread.sleep(600);
+                    }
+                    int side = server.submit(() -> dev.jixue.DuelTrace.strikeEye(player, Duel.ALTAR)).get();
+                    if (right == 3 || side > 0 && left < 3)
+                        left++;
+                    else
+                        right++;
+                    int expected = (left == 3 ? 1 : 0) | (right == 3 ? 2 : 0);
+                    server.submit(() -> dev.jixue.DuelTrace.checkHorns(player, Duel.ALTAR, expected)).get();
+                }
+                firstEye = 0;
             } else if (line.equals("RELIC_TRIAL")) {
                 if (!Boolean.getBoolean("jixue.preview.fresh"))
                     throw new IllegalArgumentException("RELIC_TRIAL requires --fresh");
                 server.submit(() -> RelicTrial.run(server.getPlayerList().getPlayers().getFirst())).get();
-            } else if (line.startsWith("DUEL ")) {
-                new Duel().record(mc, line.substring(5));
-                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+            } else if (line.startsWith("DUEL ") || line.startsWith("REVEAL ")
+                    || line.startsWith("CIRCUIT ") || line.startsWith("BREACH ")) {
+                int split = line.indexOf(' ');
+                new Duel().record(mc, line.substring(split + 1), Duel.Shot.valueOf(line.substring(0, split)));
             } else if (line.startsWith("PIC ")) {
                 String name = line.substring(4) + ".png";
                 mc.submit(() -> Screenshot.grab(mc.gameDirectory, name, mc.gameRenderer.mainRenderTarget(), 1,
                         msg -> System.out.println(msg.getString()))).get();
+                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
                 while (!Files.isRegularFile(Path.of("screenshots", name)))
                     waitForLoad(deadline);
             } else {

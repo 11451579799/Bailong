@@ -4,8 +4,7 @@
   "compatibilityLevel": "JAVA_25",
   "client": [
     "CameraMixin",
-    "BossHealthOverlayMixin",
-    "FogRendererMixin"
+    "BossHealthOverlayMixin"
   ],
   "injectors": {
     "defaultRequire": 1

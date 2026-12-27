@@ -1,7 +1,7 @@
 {
   "schemaVersion": 1,
   "id": "jixue",
-  "version": "1.0.0+26.4",
+  "version": "2.0.0+26.4",
   "name": "霁雪 · 白龙降世 | Jixue",
   "description": "A three-phase white dragon with breakable terrain, optional Setsu integration, and optional local Sign in with ChatGPT for tactics.",
   "license": "All-Rights-Reserved",

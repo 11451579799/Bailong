@@ -33,6 +33,8 @@ import net.minecraft.client.renderer.texture.UvMapping;
 import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.client.resources.model.geometry.ItemQuads;
 import net.minecraft.core.Registry;
+import net.minecraft.core.particles.ParticleOptions;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.Component;
 import net.minecraft.util.FormattedCharSequence;
@@ -47,6 +49,7 @@ import net.minecraft.world.item.component.CustomModelData;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
+import com.mojang.blaze3d.vertex.VertexConsumer;
 import org.joml.Matrix4f;
 import org.joml.Quaternionf;
 import java.io.IOException;
@@ -122,7 +125,6 @@ public final class JixueClient implements ClientModInitializer {
             System.getLogger("jixue").log(System.Logger.Level.WARNING, "Using auto for " + SKIN_FILE, e);
         }
         renderer(ModEntities.DRAGON, Portrait::new);
-        renderer(ModEntities.MAIDEN, NoopRenderer::new);
         renderer(ModEntities.PART, NoopRenderer::new);
         renderer(ModEntities.SKY_PEARL, ctx -> new JixueRenderers.OrbRenderer<>(ctx, false));
         renderer(ModEntities.STORM_WISP, ctx -> new JixueRenderers.OrbRenderer<>(ctx, true));
@@ -144,6 +146,21 @@ public final class JixueClient implements ClientModInitializer {
         });
         BossHud.init();
         HudElementRegistry.attachElementAfter(VanillaHudElements.BOSS_BAR, Jixue.id("boss_hud"), BossHud.ELEMENT);
+        ClientPlayNetworking.registerGlobalReceiver(FrostPattern.TYPE, (pattern, context) -> {
+            var player = context.player();
+            var level = player.level();
+            var random = level.getRandom();
+            pattern.draw(player.blockPosition(), (style, point) -> {
+                ParticleOptions particle = switch (style) {
+                case FROST -> StrikeEffects.FROST_SPARK;
+                case SPARK -> ParticleTypes.ELECTRIC_SPARK;
+                case ICE -> StrikeEffects.BLUE_ICE_SHARD;
+                case GUST -> ParticleTypes.SMALL_GUST;
+                case SNOW -> ParticleTypes.SNOWFLAKE;
+                };
+                level.addParticle(particle, point.x, point.y + random.nextGaussian() * .012f, point.z, 0, 0, 0);
+            });
+        });
         ClientPlayNetworking.registerGlobalReceiver(LightningBeam.TYPE, (beam, context) -> {
             var player = context.player();
             var level = player.level();
@@ -168,7 +185,7 @@ public final class JixueClient implements ClientModInitializer {
                 lines.add(Component.literal("§d对霜天祭坛右键，唤醒「天劫真龙」。"));
             } else if (stack.is(ModItems.ASTROLABE)) {
                 lines.add(Component.literal("§7观星测脉，循霜赴阙。"));
-                lines.add(Component.literal("§3右键放出星芒，指引最近的「云海霜天台」。"));
+                lines.add(Component.literal("§3右键寻台，手持持续导航，收起停止。"));
             } else if (stack.is(ModItems.FROST_SCALE)) {
                 lines.add(Component.literal("§7白龙逆鳞寒片，锻造霜雷神兵之基。"));
             } else if (stack.is(ModItems.THUNDER_HORN)) {
@@ -205,10 +222,57 @@ public final class JixueClient implements ClientModInitializer {
         return LightCoordsUtil.pack(block, sky);
     }
 
-    private record PartQuads(BakedQuad[] quads, Matrix4f localTransform) {
+    // Closed voxel solids only. Cache the actual rotated face planes, not the nearest cardinal normal.
+    private static final boolean CULL_SOLIDS = !Boolean.getBoolean("jixue.disableFaceCulling");
+
+    private record PartQuads(BakedQuad[] quads, Matrix4f localTransform, float[] planes) {
+        PartQuads(BakedQuad[] quads, Matrix4f transform) {
+            this(quads, transform, new float[quads.length * 4]);
+            var u = new org.joml.Vector3f();
+            var v = new org.joml.Vector3f();
+            for (int i = 0; i < quads.length; i++) {
+                BakedQuad q = quads[i];
+                var a = q.position0();
+                u.set(q.position1()).sub(a).cross(v.set(q.position3()).sub(a));
+                if (u.lengthSquared() < 1e-16f)
+                    continue;
+                u.normalize();
+                planes[i * 4] = u.x;
+                planes[i * 4 + 1] = u.y;
+                planes[i * 4 + 2] = u.z;
+                planes[i * 4 + 3] = u.dot(a) - .0001f;
+            }
+        }
+
+        // Move the eye to part space once. Reject before Iris expands attributes into the upload buffer.
+        void emit(PoseStack.Pose pose, VertexConsumer out, QuadInstance instance, Matrix4f inverse) {
+            if (inverse == null) {
+                for (BakedQuad q : quads)
+                    out.putBakedQuad(pose, q, instance);
+                return;
+            }
+            pose.pose().invertAffine(inverse);
+            float x = inverse.m30(), y = inverse.m31(), z = inverse.m32();
+            for (int i = 0, k = 0; i < quads.length; i++, k += 4) {
+                if (planes[k] * x + planes[k + 1] * y + planes[k + 2] * z < planes[k + 3])
+                    continue;
+                out.putBakedQuad(pose, quads[i], instance);
+            }
+        }
     }
 
-    private record BakedBatch(RenderType[] renderTypes, PartQuads[][] partQuads) {
+    private record BakedLayer(RenderType type, PartQuads[] parts, int[] main, int[] shadow) {
+        BakedLayer(RenderType type, PartQuads[] parts) {
+            this(type, parts, indices(parts, false), indices(parts, true));
+        }
+
+        // Preserve submission order, including layers containing only the eyelids.
+        private static int[] indices(PartQuads[] parts, boolean shadow) {
+            return java.util.stream.IntStream.range(0, Flight.PARTS)
+                    .filter(i -> parts[i] != null || i == Flight.HEAD && (!shadow && parts[Flight.PARTS] != null
+                            || parts[Flight.PARTS + 1] != null || parts[Flight.PARTS + 2] != null))
+                    .filter(i -> !shadow || IrisCompat.shouldDrawPartInShadow(i)).toArray();
+        }
     }
 
     /** Captures baked item quads and local transforms once on resource reload for single-batch submission. */
@@ -342,38 +406,37 @@ public final class JixueClient implements ClientModInitializer {
         }
     }
 
-    private static BakedBatch buildBatch(ItemStackRenderState[] parts, ItemStackRenderState lids) {
+    private static BakedLayer[] buildBatch(ItemStackRenderState[] parts, ItemStackRenderState lids,
+            ItemStackRenderState[] horns) {
         QuadCapture capture = new QuadCapture();
         PoseStack identity = new PoseStack();
-        // Each layer stores the body parts followed by the lids in the last slot.
+        // Rigid accessories share the skull transform and the existing draw per render type.
         Map<RenderType, PartQuads[]> layers = new IdentityHashMap<>();
-        for (int i = 0; i <= parts.length; i++) {
+        for (int i = 0; i < parts.length + 3; i++) {
             capture.reset();
             identity.setIdentity();
-            var part = i == parts.length ? lids : parts[i];
+            var part = i < parts.length ? parts[i] : i == parts.length ? lids : horns[i - parts.length - 1];
             part.submit(identity, capture, LightCoordsUtil.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, 0);
             if (capture.unsupported)
                 return null;
             for (var entry : capture.byType.entrySet()) {
-                var layer = layers.computeIfAbsent(entry.getKey(), rt -> new PartQuads[parts.length + 1]);
+                var layer = layers.computeIfAbsent(entry.getKey(), rt -> new PartQuads[parts.length + 3]);
                 layer[i] = new PartQuads(entry.getValue().toArray(BakedQuad[]::new), capture.transform);
             }
         }
         if (layers.isEmpty())
             return null;
-        RenderType[] types = capture.order.toArray(RenderType[]::new);
-        PartQuads[][] quads = new PartQuads[types.length][];
-        for (int i = 0; i < types.length; i++)
-            quads[i] = layers.get(types[i]);
-        return new BakedBatch(types, quads);
+        return capture.order.stream().map(type -> new BakedLayer(type, layers.get(type))).toArray(BakedLayer[]::new);
     }
 
     static final class Frame extends EntityRenderState {
-        Flight.Pose spine;
+        Flight.RenderPose spine;
         float[] partReach;
         ItemStackRenderState[] parts;
         ItemStackRenderState lids;
-        BakedBatch batch;
+        ItemStackRenderState[] horns;
+        int severed;
+        BakedLayer[] batch;
         float lid, fade, ox, oy, oz, pearlScale;
         int bodyLight, faceLight;
 
@@ -418,7 +481,8 @@ public final class JixueClient implements ClientModInitializer {
         // submeshes. Light, damage overlay and transforms remain per draw.
         private ItemStackRenderState[] cachedParts;
         private ItemStackRenderState cachedLids;
-        private BakedBatch cachedBatch;
+        private ItemStackRenderState[] cachedHorns;
+        private BakedLayer[] cachedBatch;
         private float[] cachedReach;
         private DragonPalette pack, rendered;
         // Reusable per-frame scratch buffers for coarse 8-bucket frustum culling
@@ -445,12 +509,18 @@ public final class JixueClient implements ClientModInitializer {
             skin.set(DataComponents.ITEM_MODEL, Jixue.id("dragon_lids" + suffix));
             cachedLids = new ItemStackRenderState();
             items.updateForNonLiving(cachedLids, skin, ItemDisplayContext.NONE, dragon);
+            cachedHorns = new ItemStackRenderState[2];
+            for (int side = 0; side < 2; side++) {
+                skin.set(DataComponents.ITEM_MODEL, Jixue.id("dragon_horn_" + side + suffix));
+                cachedHorns[side] = new ItemStackRenderState();
+                items.updateForNonLiving(cachedHorns[side], skin, ItemDisplayContext.NONE, dragon);
+            }
             rendered = selected;
             activeJade = selected == DragonPalette.JADE;
             cachedReach = new float[parts.length];
             for (int i = 0; i < parts.length; i++)
                 cachedReach[i] = partReachOf(parts[i]);
-            cachedBatch = buildBatch(parts, cachedLids);
+            cachedBatch = buildBatch(parts, cachedLids, cachedHorns);
             cachedParts = parts;
             return parts;
         }
@@ -467,7 +537,7 @@ public final class JixueClient implements ClientModInitializer {
 
         @Override
         protected AABB getBoundingBoxForCulling(WhiteDragon dragon, float tick) {
-            return dragon.getBoundingBox().inflate(29 * Flight.SIZE);
+            return dragon.getBoundingBox().inflate(31 * Flight.SIZE * dragon.bodyScale());
         }
 
         @Override
@@ -477,13 +547,15 @@ public final class JixueClient implements ClientModInitializer {
             f.partReach = cachedReach;
             f.batch = cachedBatch;
             if (dragon.flight == null)
-                dragon.flight = new Flight();
+                dragon.flight = new Flight(dragon.bodyScale());
             Flight.RenderFrame rf = dragon.flight.renderFrame(dragon, tick);
             f.spine = rf.pose();
             f.ox = rf.ox();
             f.oy = rf.oy();
             f.oz = rf.oz();
             f.lids = cachedLids;
+            f.horns = cachedHorns;
+            f.severed = dragon.severedHorns();
             f.lid = dragon.flight.lid(tick);
             boolean engaged = dragon.isEngaged();
             boolean ascended = dragon.isAscended();
@@ -507,7 +579,7 @@ public final class JixueClient implements ClientModInitializer {
         public void submit(Frame f, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
             boolean shadowPass = IrisCompat.isRenderingShadowPass();
             pose.pushPose();
-            pose.translate(f.ox, Flight.RENDER_Y_OFFSET + f.oy, f.oz);
+            pose.translate(f.ox, Flight.RENDER_Y_OFFSET * f.spine.scale() + f.oy, f.oz);
             pose.scale(f.fade, f.fade, f.fade);
             int overlay = f.hurt ? OverlayTexture.pack(0, true) : OverlayTexture.NO_OVERLAY;
             if (f.spine != null) {
@@ -519,15 +591,13 @@ public final class JixueClient implements ClientModInitializer {
                         bMinX[b] = bMinY[b] = bMinZ[b] = Float.POSITIVE_INFINITY;
                         bMaxX[b] = bMaxY[b] = bMaxZ[b] = Float.NEGATIVE_INFINITY;
                     }
-                    double baseX = f.x + f.ox, baseY = f.y + f.oy + Flight.RENDER_Y_OFFSET, baseZ = f.z + f.oz;
-                    var posArr = f.spine.p();
+                    double baseX = f.x + f.ox, baseY = f.y + f.oy + Flight.RENDER_Y_OFFSET * f.spine.scale(), baseZ = f.z + f.oz;
                     for (int i = 0; i < f.parts.length; i++) {
                         if (i == Flight.HEAD || i == Flight.PEARL)
                             continue;
                         int b = cullBucket(i);
-                        var p = posArr[i];
-                        float r = f.partReach[i] * f.fade;
-                        float cx = p.x * f.fade, cy = p.y * f.fade, cz = p.z * f.fade;
+                        float r = f.partReach[i] * f.spine.meshScale(i) * f.fade;
+                        float cx = f.spine.x(i) * f.fade, cy = f.spine.y(i) * f.fade, cz = f.spine.z(i) * f.fade;
                         if (cx - r < bMinX[b])
                             bMinX[b] = cx - r;
                         if (cx + r > bMaxX[b])
@@ -552,30 +622,34 @@ public final class JixueClient implements ClientModInitializer {
                 } else {
                     visible = -1;
                 }
-                var posArr = f.spine.p();
-                var rotArr = f.spine.r();
-                boolean farOrnaments = !shadowPass && f.distanceToCameraSq > 46.0 * 46.0;
-                boolean drawLids = !shadowPass && f.lid > .015f && f.distanceToCameraSq < 46.0 * 46.0;
+                double detailRange = 46 * f.spine.scale();
+                boolean farOrnaments = !shadowPass && f.distanceToCameraSq > detailRange * detailRange;
+                boolean drawLids = !shadowPass && f.lid > .015f && f.distanceToCameraSq < detailRange * detailRange;
                 if (f.outlineColor == 0 && f.batch != null) {
                     // Single-batch baked quad submission: 117 parts -> 1 submitCustomGeometry per RenderType
-                    for (int rtIdx = 0; rtIdx < f.batch.renderTypes.length; rtIdx++) {
-                        final PartQuads[] pqs = f.batch.partQuads[rtIdx];
-                        final PartQuads lidPq = pqs[f.parts.length];
-                        collector.submitCustomGeometry(pose, f.batch.renderTypes[rtIdx], (basePose, out) -> {
+                    for (BakedLayer layer : f.batch) {
+                        int[] indices = shadowPass ? layer.shadow : layer.main;
+                        if (indices.length == 0)
+                            continue;
+                        PartQuads lidPq = layer.parts[Flight.PARTS];
+                        collector.submitCustomGeometry(pose, layer.type, (basePose, out) -> {
+                            Quaternionf rotation = new Quaternionf();
                             PoseStack.Pose partPose = new PoseStack.Pose();
+                            Matrix4f inverse = CULL_SOLIDS && !shadowPass && f.fx.shaderMode() ? new Matrix4f() : null;
                             QuadInstance qi = new QuadInstance();
                             qi.setOverlayCoords(overlay);
-                            for (int i = 0; i < f.parts.length; i++) {
-                                if (!drawPart(i, visible, shadowPass, farOrnaments))
+                            for (int i : indices) {
+                                if (!shadowPass && !drawPart(i, visible, false, farOrnaments))
                                     continue;
-                                PartQuads pq = pqs[i];
-                                if (pq == null && !(i == Flight.HEAD && drawLids && lidPq != null))
+                                PartQuads pq = layer.parts[i];
+                                if (pq == null && i != Flight.HEAD)
                                     continue;
-                                var p = posArr[i];
                                 qi.setLightCoords(f.lightFor(i));
                                 partPose.set(basePose);
-                                partPose.translate(p.x, p.y, p.z);
-                                partPose.rotate(rotArr[i]);
+                                partPose.translate(f.spine.x(i), f.spine.y(i), f.spine.z(i));
+                                partPose.rotate(f.spine.rotation(i, rotation));
+                                float size = f.spine.meshScale(i);
+                                partPose.scale(size, size, size);
                                 if (i == Flight.PEARL) {
                                     var pivot = Flight.pearlPivotRef();
                                     partPose.translate(pivot.x, pivot.y, pivot.z);
@@ -583,34 +657,50 @@ public final class JixueClient implements ClientModInitializer {
                                     partPose.translate(-pivot.x, -pivot.y, -pivot.z);
                                 }
                                 if (i == Flight.HEAD && drawLids && lidPq != null) {
-                                    Flight.lidShiftInto(f.lid, lidScratch);
+                                    var shift = new org.joml.Vector3f();
+                                    Flight.lidShiftInto(f.lid, shift);
                                     PoseStack.Pose lidPose = new PoseStack.Pose();
                                     lidPose.set(partPose);
-                                    lidPose.translate(lidScratch.x, lidScratch.y, lidScratch.z);
+                                    lidPose.translate(shift.x, shift.y, shift.z);
                                     lidPose.scale(Flight.ITEM_SCALE, Flight.ITEM_SCALE, Flight.ITEM_SCALE);
                                     if (lidPq.localTransform != null)
                                         lidPose.mulPose(lidPq.localTransform);
                                     for (BakedQuad q : lidPq.quads)
                                         out.putBakedQuad(lidPose, q, qi);
                                 }
+                                partPose.scale(Flight.ITEM_SCALE, Flight.ITEM_SCALE, Flight.ITEM_SCALE);
+                                if (i == Flight.HEAD) {
+                                    for (int side = 0; side < 2; side++) {
+                                        PartQuads branch = layer.parts[Flight.PARTS + 1 + side];
+                                        if (branch == null || (f.severed & (1 << side)) != 0)
+                                            continue;
+                                        PoseStack.Pose joint = partPose;
+                                        if (branch.localTransform != null) {
+                                            joint = new PoseStack.Pose();
+                                            joint.set(partPose);
+                                            joint.mulPose(branch.localTransform);
+                                        }
+                                        branch.emit(joint, out, qi, inverse);
+                                    }
+                                }
                                 if (pq != null) {
-                                    partPose.scale(Flight.ITEM_SCALE, Flight.ITEM_SCALE, Flight.ITEM_SCALE);
                                     if (pq.localTransform != null)
                                         partPose.mulPose(pq.localTransform);
-                                    for (BakedQuad q : pq.quads)
-                                        out.putBakedQuad(partPose, q, qi);
+                                    pq.emit(partPose, out, qi, inverse);
                                 }
                             }
                         });
                     }
                 } else {
+                    Quaternionf rotation = new Quaternionf();
                     for (int i = 0; i < f.parts.length; i++) {
                         if (!drawPart(i, visible, shadowPass, farOrnaments))
                             continue;
                         pose.pushPose();
-                        var p = posArr[i];
-                        pose.translate(p.x, p.y, p.z);
-                        pose.rotate(rotArr[i]);
+                        pose.translate(f.spine.x(i), f.spine.y(i), f.spine.z(i));
+                        pose.rotate(f.spine.rotation(i, rotation));
+                        float size = f.spine.meshScale(i);
+                        pose.scale(size, size, size);
                         if (i == Flight.PEARL) {
                             var pivot = Flight.pearlPivotRef();
                             pose.translate(pivot.x, pivot.y, pivot.z);
@@ -628,6 +718,10 @@ public final class JixueClient implements ClientModInitializer {
                         }
                         pose.scale(Flight.ITEM_SCALE, Flight.ITEM_SCALE, Flight.ITEM_SCALE);
                         f.parts[i].submit(pose, collector, partLight, overlay, f.outlineColor);
+                        if (i == Flight.HEAD)
+                            for (int side = 0; side < 2; side++)
+                                if ((f.severed & (1 << side)) == 0)
+                                    f.horns[side].submit(pose, collector, partLight, overlay, f.outlineColor);
                         pose.popPose();
                     }
                 }

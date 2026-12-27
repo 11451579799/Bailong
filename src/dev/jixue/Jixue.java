@@ -3,7 +3,7 @@ package dev.jixue;
 import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerChunkEvents;
+
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
@@ -18,7 +18,6 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.world.*;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.*;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.AABB;
 import static net.minecraft.commands.Commands.literal;
@@ -30,17 +29,10 @@ public final class Jixue implements ModInitializer {
         return Identifier.fromNamespaceAndPath(MOD_ID, path);
     }
 
-    // Preserve existing field references for integrations without registering a second time.
-    public static final EntityType<WhiteDragon> DRAGON = ModEntities.DRAGON;
-    public static final EntityType<DragonPart> PART = ModEntities.PART;
-    public static final EntityType<Mob> MAIDEN = ModEntities.MAIDEN;
-    static final Item SEAL = ModItems.SEAL;
-    static final Item HEART = ModItems.HEART;
-
     static WhiteDragon find(ServerLevel level, Vec3 pos) {
         WhiteDragon nearest = null;
         double best = 96 * 96;
-        for (WhiteDragon d : level.getEntities(DRAGON, AABB.ofRadius(pos, 96, 96, 96), WhiteDragon::isAlive)) {
+        for (WhiteDragon d : level.getEntities(ModEntities.DRAGON, AABB.ofRadius(pos, 96, 96, 96), WhiteDragon::isAlive)) {
             double distance = d.distanceToSqr(pos);
             if (distance < best) {
                 best = distance;
@@ -50,51 +42,53 @@ public final class Jixue implements ModInitializer {
         return nearest;
     }
 
-    static boolean call(ServerPlayer p, boolean hostile) {
-        return call(p, hostile, false);
+    static boolean summonDragon(ServerPlayer player, boolean ascended) {
+        ServerLevel level = player.level();
+        if (level.getDifficulty() == Difficulty.PEACEFUL)
+            return fail(player, "和平难度下白龙不会应战。");
+        if (find(level, player.position()) != null)
+            return fail(player, "附近已有一条白龙。");
+        WhiteDragon dragon = ModEntities.DRAGON.create(level, EntitySpawnReason.TRIGGERED);
+        if (dragon == null)
+            return fail(player, "白龙暂时无法应战。");
+        Vec3 pos = player.position().add(Vec3.directionFromRotation(0, player.getYRot()).scale(15)).add(0, 4, 0);
+        dragon.snapTo(pos, player.getYRot() + 180, 0);
+        dragon.face(player.getYRot() + 180);
+        dragon.configureEncounter(ascended, null);
+        if (!place(player, dragon))
+            return false;
+        StrikeEffects.skyBolt(level, pos.add(0, -3.5, 0));
+        dragon.playSound(DragonVoice.ALOFT, 1.2F, .94F);
+        level.playSound(null, pos.x, pos.y, pos.z, SoundEvents.BREEZE_WIND_CHARGE_BURST.value(),
+                dragon.getSoundSource(), 1.05F, .58F);
+        level.playSound(null, pos.x, pos.y, pos.z, SoundEvents.LIGHTNING_BOLT_THUNDER,
+                dragon.getSoundSource(), .78F, .72F);
+        level.sendParticles(ParticleTypes.SNOWFLAKE, pos.x, pos.y + 2.5, pos.z, 84, 3.4, 2.2, 3.4, .16);
+        level.sendParticles(ParticleTypes.END_ROD, pos.x, pos.y + 2.8, pos.z, 44, 2.8, 1.8, 2.8, .14);
+        level.sendParticles(ParticleTypes.ELECTRIC_SPARK, pos.x, pos.y + 2.2, pos.z, 36, 2.4, 1.6, 2.4, .18);
+        player.sendSystemMessage(Component.literal("§b霁雪 §8· §f击中龙首。留意地面的霜纹，避开蓄势区。"));
+        return true;
     }
 
-    static boolean call(ServerPlayer p, boolean hostile, boolean ascended) {
-        ServerLevel l = (ServerLevel) p.level();
-        if (hostile && l.getDifficulty() == Difficulty.PEACEFUL)
-            return fail(p, "和平难度下白龙不会应战。");
-        if (hostile && find(l, p.position()) != null)
-            return fail(p, "附近已有一条白龙。");
-        Vec3 look = Vec3.directionFromRotation(0, p.getYRot());
-        Entity e = hostile ? DRAGON.create(l, EntitySpawnReason.TRIGGERED)
-                : Regent.createMaiden(l, EntitySpawnReason.TRIGGERED);
-        if (e == null)
-            return fail(p, hostile ? "白龙暂时无法应战。" : "召唤龙娘需要安装独立模组霁雪（setsu），龙珠不会消耗。");
-        Vec3 pos = p.position().add(look.scale(hostile ? 15 : 3)).add(0, hostile ? 4 : 0, 0);
-        e.snapTo(pos, p.getYRot() + 180, 0);
-        if (e instanceof WhiteDragon d) {
-            d.face(p.getYRot() + 180);
-            d.configureEncounter(ascended, null);
-        }
-        if (!l.getWorldBorder().isWithinBounds(e.blockPosition()) || !l.noCollision(e) ||
-                !l.isInWorldBounds(e.blockPosition()))
-            return fail(p, "前方空间不足，换一处开阔地。");
-        if (!l.addFreshEntity(e))
+    static boolean summonMaiden(ServerPlayer player) {
+        Mob maiden = Setsu.createMaiden(player.level());
+        if (maiden == null)
+            return fail(player, "召唤龙娘需要安装独立模组霁雪（setsu），龙珠不会消耗。");
+        Vec3 pos = player.position().add(Vec3.directionFromRotation(0, player.getYRot()).scale(3));
+        maiden.snapTo(pos, player.getYRot() + 180, 0);
+        if (!place(player, maiden))
             return false;
-        if (hostile) {
-            LightningBolt bolt = new LightningBolt(EntityTypes.LIGHTNING_BOLT, l);
-            bolt.setVisualOnly(true);
-            bolt.setSilent(true);
-            bolt.setPos(pos.x, pos.y - 3.5, pos.z);
-            l.addFreshEntity(bolt);
-            e.playSound(DragonVoice.ALOFT, 1.2F, .94F);
-            l.playSound(null, pos.x, pos.y, pos.z, SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), e.getSoundSource(),
-                    1.05F, .58F);
-            l.playSound(null, pos.x, pos.y, pos.z, SoundEvents.LIGHTNING_BOLT_THUNDER, e.getSoundSource(), .78F, .72F);
-            l.sendParticles(ParticleTypes.SNOWFLAKE, pos.x, pos.y + 2.5, pos.z, 84, 3.4, 2.2, 3.4, .16);
-            l.sendParticles(ParticleTypes.END_ROD, pos.x, pos.y + 2.8, pos.z, 44, 2.8, 1.8, 2.8, .14);
-            l.sendParticles(ParticleTypes.ELECTRIC_SPARK, pos.x, pos.y + 2.2, pos.z, 36, 2.4, 1.6, 2.4, .18);
-        } else {
-            e.playSound(SoundEvents.AMETHYST_BLOCK_CHIME, 1.6F, 1.16F);
-        }
-        p.sendSystemMessage(
-                Component.literal(hostile ? "§b霁雪 §8· §f击中龙首。留意地面的霜纹，避开蓄势区。" : "§b霁雪 §8· §f龙娘已应召。"));
+        maiden.playSound(SoundEvents.AMETHYST_BLOCK_CHIME, 1.6F, 1.16F);
+        player.sendSystemMessage(Component.literal("§b霁雪 §8· §f龙娘已应召。"));
         return true;
+    }
+
+    private static boolean place(ServerPlayer player, Mob mob) {
+        ServerLevel level = player.level();
+        if (!level.getWorldBorder().isWithinBounds(mob.blockPosition()) || !level.isInWorldBounds(mob.blockPosition())
+                || !level.noCollision(mob))
+            return fail(player, "前方空间不足，换一处开阔地。");
+        return level.addFreshEntity(mob);
     }
 
     private static boolean fail(Player p, String reason) {
@@ -111,11 +105,11 @@ public final class Jixue implements ModInitializer {
         ModEntities.registerAttributes();
         ModItems.registerCreativeTab();
         PayloadTypeRegistry.clientboundPlay().register(LightningBeam.TYPE, LightningBeam.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(FrostPattern.TYPE, FrostPattern.CODEC);
         ServerLifecycleEvents.SERVER_STOPPED.register(s -> Tactics.stop(s));
-        ServerChunkEvents.CHUNK_LOAD.register((level, chunk, newlyGenerated) -> {
-            if (newlyGenerated)
-                CloudseaSanctum.maybeGenerate(level, chunk.getPos().x(), chunk.getPos().z());
-        });
+        SanctumStructure.bootstrap();
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_LEVEL_TICK.register(AstrolabeItem::tick);
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_LEVEL_TICK.register(RuinCourt::tick);
         ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) ->
                 !(entity instanceof ServerPlayer sp && MirrorAegisItem.tryPerfectGuard(sp.level(), sp, source, amount)));
         UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
@@ -128,15 +122,13 @@ public final class Jixue implements ModInitializer {
         CommandRegistrationCallback.EVENT.register((dispatcher, ctx, env) -> dispatcher.register(
                 literal("jixue").requires(Commands.hasPermission(CommandPermissionLevels.LEVEL_GAMEMASTERS))
                         .then(literal("boss")
-                                .executes(c -> call(c.getSource().getPlayerOrException(), true, false) ? 1 : 0))
+                                .executes(c -> summonDragon(c.getSource().getPlayerOrException(), false) ? 1 : 0))
                         .then(literal("ascended")
-                                .executes(c -> call(c.getSource().getPlayerOrException(), true, true) ? 1 : 0))
+                                .executes(c -> summonDragon(c.getSource().getPlayerOrException(), true) ? 1 : 0))
                         .then(literal("sanctum").executes(c -> buildSanctum(c.getSource())))
                         .then(literal("reload").executes(c -> reloadConfig(c.getSource())))
                         .then(literal("maiden")
-                                .executes(c -> call(c.getSource().getPlayerOrException(), false, false) ? 1 : 0))
-                        .then(literal("maiden8")
-                                .executes(c -> call(c.getSource().getPlayerOrException(), false, false) ? 1 : 0))
+                                .executes(c -> summonMaiden(c.getSource().getPlayerOrException()) ? 1 : 0))
                         .then(literal("status").executes(c -> manage(c.getSource(), false)))
                         .then(literal("dismiss").executes(c -> manage(c.getSource(), true)))));
     }

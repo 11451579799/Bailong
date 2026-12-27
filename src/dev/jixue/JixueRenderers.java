@@ -168,14 +168,75 @@ final class JixueRenderers {
     // BlockEntity Renderers: Frost Altar, Storm Pylon, Dragon Trophy
     // -------------------------------------------------------------------------
 
+    // One altar update starts the whole sequence. Geometry is local to the altar, even outside the camera frustum.
+    private static void raiseCourt(PoseStack.Pose m, VertexConsumer out, double age) {
+        int gold = 0xffc452, jade = 0x41efdf;
+        if (age < 39) {
+            double fade = Presentation.smooth((39 - age) / 14);
+            float r = (float) (1.5 + age * 1.37);
+            ring(m, out, .5f, 1.18f, .5f, r, .25f, 48, 0, 0, jade, .65 * fade);
+            ring(m, out, .5f, 1.1f, .5f, r * .85f, .09f, 48, 0, 0, gold, .9 * fade);
+        }
+        for (int i = 0; i < CloudseaSanctum.TOWERS; i++) {
+            double u = (age - CloudseaSanctum.delay(i)) / CloudseaSanctum.LIFT;
+            if (u <= 0 || u >= 1.16)
+                continue;
+            double power = Presentation.smooth(6 * u) * Presentation.smooth((1.16 - u) * 5);
+            double a = i * PI / 4, r = CloudseaSanctum.radius(i);
+            float x = (float) (.5 - sin(a) * r), z = (float) (.5 - cos(a) * r);
+            float h = (float) max(.5, min(1, u) * (RuinLayout.towerTop(i) + 14) - 12);
+            pillar(m, out, x, 0, z, h + 42, 2.8f, a, jade, .32 * power);
+            pillar(m, out, x, h, z, 29, .62f, a, gold, .92 * power);
+            ring(m, out, x, h, z, 8, .24f, 8, 0, u * PI, gold, .8 * power);
+            ring(m, out, x, h + 1, z, 8.6f, .1f, 8, 0, -u * PI, jade, .68 * power);
+        }
+
+        double step = (age - RuinLayout.WHEEL_START) / (RuinLayout.WHEEL_CLOSE - RuinLayout.WHEEL_START);
+        if (step <= 0)
+            return;
+        double t = age - RuinLayout.WHEEL_CLOSE, a = min(1, step) * PI;
+        double fade = Presentation.smooth((25 - t) / 23);
+        for (int side : new int[]{-1, 1}) {
+            float z = .5f + side * 46, y = RuinLayout.WHEEL_Y + .5f;
+            for (int hand : new int[]{-1, 1}) {
+                float x = .5f, h = y - RuinLayout.WHEEL_RADIUS;
+                for (int j = 1; j <= 40; j++) {
+                    double angle = a * j / 40;
+                    float nx = .5f + hand * (float) sin(angle) * RuinLayout.WHEEL_RADIUS;
+                    float nh = y - (float) cos(angle) * RuinLayout.WHEEL_RADIUS;
+                    VoxelDraw.bar(m, out, x, h, z, nx, nh, z, .19f, gold, fade, fade);
+                    x = nx;
+                    h = nh;
+                }
+                if (t < 0) {
+                    octahedron(m, out, x, h, z, 1.5f, 3.2f, age * .18, 0xffffdd, jade, .97);
+                    pillar(m, out, x, h, z, 19, .64f, 0, jade, .72);
+                    pillar(m, out, x, h, z, -13, .34f, 0, gold, .82);
+                }
+            }
+            if (t >= 0) {
+                float high = y + RuinLayout.WHEEL_RADIUS;
+                ring(m, out, .5f, high, z, (float) (1 + t * 1.8), .45f, 36, PI/2, 0, jade, fade);
+                pillar(m, out, .5f, high, z, 62, 1.8f, t * .11, gold, fade);
+                pillar(m, out, .5f, high, z, -50, .52f, t * .11, jade, fade);
+            }
+        }
+    }
+
     static final class AltarState extends BlockEntityRenderState {
         int ritualTicks;
         boolean ascended;
-        double time;
+        double time, rise;
     }
 
     static final class AltarRenderer implements BlockEntityRenderer<ModBlocks.AltarEntity, AltarState> {
         AltarRenderer(BlockEntityRendererProvider.Context ctx) {
+        }
+
+        @Override
+        public boolean shouldRenderOffScreen() {
+            // The wheel can fill the player's view with the altar behind them.
+            return true;
         }
 
         @Override
@@ -190,11 +251,18 @@ final class JixueRenderers {
             s.ritualTicks = be.ritualTicks();
             s.ascended = be.isAscendedRitual();
             s.time = (be.getLevel() != null ? be.getLevel().getGameTime() : 0L) + partial;
+            s.rise = be.raisedAt < 0 ? -1 : s.time - be.raisedAt;
         }
 
         @Override
         public void submit(AltarState s, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
-            if (s.ritualTicks <= 0 || IrisCompat.isRenderingShadowPass())
+            if (IrisCompat.isRenderingShadowPass())
+                return;
+            double rise = s.rise;
+            if (rise >= 0 && rise < RuinLayout.WHEEL_CLOSE + 25)
+                collector.submitCustomGeometry(pose, RenderTypes.lightning(),
+                        (matrix, out) -> raiseCourt(matrix, out, rise));
+            if (s.ritualTicks <= 0)
                 return;
             float prog = (float) clamp((100.0 - s.ritualTicks + s.time % 1.) / 100.0, 0., 1.);
             float orbY = 1.35f + prog * 3.8f;

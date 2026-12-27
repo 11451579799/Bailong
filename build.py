@@ -2,7 +2,7 @@
 from BossEnv import *
 import struct
 from art.src import content_pack, dragon_colors, flight_storage
-name='jixue-boss-1.0.0+26.4'
+name='jixue-boss-'+json.loads((root/'resources/fabric.mod.json').read_text('utf8'))['version']
 jar=root/(name+'.jar')
 def compile_java(src,dest,extra=()):
     dest.mkdir(exist_ok=True,parents=True)

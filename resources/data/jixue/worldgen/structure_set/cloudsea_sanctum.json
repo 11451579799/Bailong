@@ -1,0 +1,19 @@
+{
+  "placement": {
+    "type": "minecraft:random_spread",
+    "spacing": 36,
+    "separation": 12,
+    "salt": 1246320725,
+    "locate_offset": [
+      8,
+      0,
+      8
+    ]
+  },
+  "structures": [
+    {
+      "structure": "jixue:cloudsea_sanctum",
+      "weight": 1
+    }
+  ]
+}

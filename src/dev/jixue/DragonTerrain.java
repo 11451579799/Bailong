@@ -41,12 +41,15 @@ final class DragonTerrain {
 
     private final Budget budget = new Budget();
     private final BlockPos.MutableBlockPos cursor = new BlockPos.MutableBlockPos();
+    private record Crack(int due, BlockPos offset) {}
+    private final java.util.PriorityQueue<Crack> cracks =
+            new java.util.PriorityQueue<>(java.util.Comparator.comparingInt(Crack::due));
     private BlockPos epicenter;
     boolean shapedArena;
     private int firstPart, firstLink, rumbleTick = -10;
     private long start;
 
-    boolean allowed(ServerLevel level) {
+    static boolean allowed(ServerLevel level) {
         return BossConfig.get().terrainDestruction && level.getGameRules().get(GameRules.MOB_GRIEFING);
     }
 
@@ -71,6 +74,8 @@ final class DragonTerrain {
 
     private void strike(ServerLevel level, WhiteDragon dragon, int x, int y, int z, boolean strong, boolean impact) {
         budget.probes++;
+        if (dragon.supportsCourt(x, y, z, impact))
+            return;
         cursor.set(x, y, z);
         if (!level.isInsideBuildHeight(y))
             return;
@@ -84,7 +89,13 @@ final class DragonTerrain {
         if (block instanceof LiquidBlock || block == Blocks.BEDROCK || block == Blocks.OBSIDIAN ||
                 block == Blocks.BEACON || block == Blocks.END_PORTAL_FRAME || state.is(BlockTags.PORTALS))
             return;
-        if (!eligible(state.is(BlockTags.DRAGON_IMMUNE), state.hasBlockEntity(),
+        boolean masonry = state.is(ModBlocks.SEAL_MASONRY);
+        if (masonry) {
+            BlockPos altar = dragon.combatAltar();
+            if (strong && altar != null && RuinLayout.fragileWall(x - altar.getX(), y - altar.getY(), z - altar.getZ()))
+                breakMasonry(level, dragon, altar, cursor, state);
+            return;
+        } else if (!eligible(state.is(BlockTags.DRAGON_IMMUNE), state.hasBlockEntity(),
                 state.getDestroySpeed(level, cursor), block.getExplosionResistance()))
             return;
         // Vanilla destruction already emits the matching break particles and updates neighbors.
@@ -97,6 +108,50 @@ final class DragonTerrain {
         if (strong && dragon.tickCount - rumbleTick >= 8) {
             dragon.playSound(SoundEvents.GENERIC_EXPLODE.value(), .75f, .56f);
             rumbleTick = dragon.tickCount;
+        }
+    }
+
+    private void breakMasonry(ServerLevel level, WhiteDragon dragon, BlockPos altar, BlockPos pos,
+            net.minecraft.world.level.block.state.BlockState state) {
+        if (!RuinCourt.owns(level, altar, dragon.getUUID(), pos) || !level.removeBlock(pos.immutable(), false))
+            return;
+        budget.edits++;
+        if (budget.edits % 4 == 1)
+            level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, state), pos.getX()+.5,
+                    pos.getY()+.6, pos.getZ()+.5, 16, .6, .4, .6, .28);
+        if (dragon.tickCount - rumbleTick >= 6) {
+            rumbleTick = dragon.tickCount;
+            level.playSound(null, pos, SoundEvents.GENERIC_EXPLODE.value(), net.minecraft.sounds.SoundSource.BLOCKS,
+                    2.6f, .62f);
+            level.sendParticles(ParticleTypes.CLOUD, pos.getX()+.5, pos.getY()+.5, pos.getZ()+.5,
+                    14, 1.4, .7, 1.4, .12);
+        }
+    }
+
+    // Schedule from the immutable layout. Read the world only as the front reaches each block.
+    private void shock(BlockPos altar, Vec3 impact, int tick, boolean eclipse) {
+        int x = Mth.floor(impact.x) - altar.getX(), y = Mth.floor(impact.y) - altar.getY();
+        int z = Mth.floor(impact.z) - altar.getZ();
+        for (BlockPos offset : RuinLayout.lowerWalls()) {
+            int delay = RuinLayout.shockDelay(offset, x, y, z, eclipse);
+            if (delay >= 0)
+                cracks.add(new Crack(tick + delay, offset));
+        }
+    }
+
+    private void advanceShock(ServerLevel level, WhiteDragon dragon, BlockPos altar) {
+        int limit = Math.min(MAX_EDITS, budget.edits + 14);
+        while (!cracks.isEmpty() && cracks.peek().due <= dragon.tickCount && budget.edits < limit && active()) {
+            Crack crack = cracks.remove();
+            if (dragon.tickCount - crack.due > 30)
+                continue;
+            budget.probes++;
+            BlockPos pos = altar.offset(crack.offset);
+            if (!level.isLoaded(pos))
+                continue;
+            var state = level.getBlockState(pos);
+            if (state.is(ModBlocks.SEAL_MASONRY))
+                breakMasonry(level, dragon, altar, pos, state);
         }
     }
 
@@ -160,17 +215,19 @@ final class DragonTerrain {
             return false;
         budget.begin(dragon.tickCount);
         start = System.nanoTime();
+        float scale = dragon.bodyScale();
         int before = budget.edits;
         for (int n = 0; n < Flight.LINKS && active(.80f); n++) {
             int i = firstLink;
             firstLink = (firstLink + 13) % Flight.LINKS;
             Vector3f p = next[i], old = previous[i];
             float dx = p.x - old.x + travel.x, dy = p.y - old.y + travel.y, dz = p.z - old.z + travel.z;
-            float speed = dx * dx + dy * dy + dz * dz;
+            float speed = (dx * dx + dy * dy + dz * dz) * scale * scale;
             if (speed < .000004f || speed > 64f)
                 continue;
-            double x = origin.x + p.x, y = origin.y + Flight.RENDER_Y_OFFSET + p.y, z = origin.z + p.z;
-            double r = Flight.WORLD_RAD[i], rr = r * r;
+            double x = origin.x + p.x * scale, y = origin.y + (Flight.RENDER_Y_OFFSET + p.y) * scale,
+                    z = origin.z + p.z * scale;
+            double r = Flight.WORLD_RAD[i] * scale, rr = r * r;
             for (int bx = Mth.floor(x - r); bx <= Mth.floor(x + r) && budget.available(.80f); bx++) {
                 for (int by = Mth.floor(y - r); by <= Mth.floor(y + r) && budget.available(.80f); by++) {
                     for (int bz = Mth.floor(z - r); bz <= Mth.floor(z + r) && budget.available(.80f); bz++) {
@@ -292,6 +349,73 @@ final class DragonTerrain {
         }
     }
 
+    // A sparse wake behind the head. Use vanilla thaw scheduling, never replace flowing water or structures.
+    void frostWake(ServerLevel level, WhiteDragon dragon) {
+        if (!allowed(level))
+            return;
+        budget.begin(dragon.tickCount);
+        start = System.nanoTime();
+        int x = dragon.getBlockX(), z = dragon.getBlockZ();
+        for (int i = -1; i <= 1 && active(); i++) {
+            int bx = x + 2 * i, bz = z + ((dragon.tickCount / 4 + i) % 3) - 1;
+            var chunk = level.getChunkSource().getChunkNow(bx >> 4, bz >> 4);
+            if (chunk == null)
+                continue;
+            int y = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, bx, bz);
+            if (y < dragon.getY() - 25 || y > dragon.getY() + 1 || !level.isInsideBuildHeight(y))
+                continue;
+            BlockPos top = new BlockPos(bx, y, bz);
+            BlockPos below = top.below();
+            var floor = chunk.getBlockState(below);
+            budget.probes += 2;
+            if (!chunk.getBlockState(top).isAir() || floor.hasBlockEntity())
+                continue;
+            if (floor.is(Blocks.WATER) && floor.getFluidState().isSource()
+                    && level.getEntities((net.minecraft.world.entity.Entity) null, new AABB(below)).isEmpty()) {
+                if (level.setBlockAndUpdate(below, Blocks.FROSTED_ICE.defaultBlockState())) {
+                    level.scheduleTick(below, Blocks.FROSTED_ICE, 90 + dragon.tickCount % 60);
+                    budget.edits++;
+                }
+            } else if ((floor.is(BlockTags.LEAVES) || floor.is(BlockTags.DIRT)
+                    || floor.is(BlockTags.BASE_STONE_OVERWORLD) || floor.is(Blocks.POLISHED_DEEPSLATE))
+                    && Blocks.SNOW.defaultBlockState().canSurvive(level, top)
+                    && level.setBlockAndUpdate(top, Blocks.SNOW.defaultBlockState()))
+                budget.edits++;
+        }
+    }
+
+    // Grow one opposing pair per tick from the middle out. A slow chunk update cannot starve both ends.
+    void iceBanks(ServerLevel level, WhiteDragon dragon, Vec3 left, Vec3 right, int age) {
+        if (!allowed(level))
+            return;
+        budget.begin(dragon.tickCount);
+        start = System.nanoTime();
+        Vec3 across = left.subtract(right).normalize();
+        Vec3 along = new Vec3(across.z, 0, -across.x);
+        int i = (age & 1) == 0 ? age / 2 : -(age + 1) / 2;
+        for (int sign = -1; sign <= 1; sign += 2) {
+            Vec3 bank = sign == 1 ? left : right;
+            if (!active() || budget.probes + 4 > MAX_PROBES)
+                return;
+            BlockPos foot = BlockPos.containing(bank.add(along.scale(i)).subtract(across.scale(
+                    sign * Math.abs(i) * .35)));
+            budget.probes += 4;
+            if (!level.isLoaded(foot) || !level.isInWorldBounds(foot.above()) || !level.canSeeSky(foot)
+                    || !level.getBlockState(foot.below()).isCollisionShapeFullBlock(level, foot.below())
+                    || !level.isEmptyBlock(foot) || !level.isEmptyBlock(foot.above())
+                    || !level.getEntities((net.minecraft.world.entity.Entity) null,
+                            new AABB(foot).expandTowards(0, 1, 0).inflate(.12)).isEmpty())
+                continue;
+            for (int y = 0; y < (Math.abs(i) == 2 ? 1 : 2) && active(); y++) {
+                BlockPos pos = foot.above(y);
+                if (!level.isEmptyBlock(pos) || !level.setBlockAndUpdate(pos, ModBlocks.RIME_BANK.defaultBlockState()))
+                    break;
+                level.scheduleTick(pos, ModBlocks.RIME_BANK, 60 - y * 4 - age);
+                budget.edits++;
+            }
+        }
+    }
+
     private void uplift(ServerLevel level, int radius) {
         int x = epicenter.getX(), y = epicenter.getY(), z = epicenter.getZ();
         for (int ray = 0; ray < 6 && active(); ray += 2) {
@@ -321,8 +445,14 @@ final class DragonTerrain {
     void tick(ServerLevel level, WhiteDragon dragon, DragonPart[] parts, boolean heavy, Vec3 impact, int eclipseTick) {
         if (!allowed(level)) {
             epicenter = null;
+            cracks.clear();
             return;
         }
+        BlockPos altar = dragon.combatAltar();
+        if (altar == null)
+            cracks.clear();
+        else if (impact != null)
+            shock(altar, impact, dragon.tickCount, eclipseTick == 0);
         if (eclipseTick <= 0 || eclipseTick > 14)
             epicenter = null;
         budget.begin(dragon.tickCount);
@@ -351,6 +481,8 @@ final class DragonTerrain {
             if (shelf >= 6)
                 uplift(level, shelf);
         }
+        if (!cracks.isEmpty())
+            advanceShock(level, dragon, altar);
         for (int n = 0; n < parts.length && active(); n++) {
             DragonPart part = parts[firstPart];
             firstPart = (firstPart + 1) % parts.length;

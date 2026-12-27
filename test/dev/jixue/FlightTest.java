@@ -10,6 +10,8 @@ import org.joml.Vector3f;
 
 final class FlightTest {
     static void run() {
+        testEncounterScales();
+        testEyeHits();
         testClientTimeline();
         testSnapshotIsolation();
         testWindupContinuity();
@@ -38,10 +40,96 @@ final class FlightTest {
         testCruise();
         testGlideAndSweep();
         testRoarAndHit();
+        testRites();
         testCrown();
         testBodyFollowsHead();
         testCombatPresenceAndPosture();
         testClientRenderThroughput();
+    }
+
+    private static void testEyeHits() {
+        Vec3 at = new Vec3(16432.5, 64.52, -32768.5);
+        for (float scale : new float[] { Flight.STANDARD, Flight.ASCENDED }) {
+            Flight rig = new Flight(scale), view = new Flight(scale);
+            for (int i = 0; i < 35; i++) {
+                rig.stepServerOnly(at, 45, i, 0, -500, null, 2, 45, null);
+                view.advanceClient(at, 45, i, 0, -500, null, 2, 45, null);
+            }
+            var pose = view.interpolateClient(at, 1).pose();
+            var p = Flight.joint(pose, Flight.HEAD, Flight.HEAD);
+            Vec3 socket = at.add(p.x, p.y + Flight.RENDER_Y_OFFSET * scale, p.z);
+            Vector3f front = Flight.skullForward(pose), top = Flight.skullUp(pose);
+            Vector3f f = rig.headForward(), u = rig.headUp();
+            Vec3 forward = new Vec3(f.x, f.y, f.z);
+            Vec3 lateral = new Vec3(u.x, u.y, u.z).cross(forward);
+            for (int side = 0; side < 2; side++) {
+                var tip = new Vector3f(Flight.HORNS[side][4]).mul(pose.meshScale(Flight.HEAD))
+                        .rotate(pose.rotation(Flight.HEAD));
+                Vec3 rendered = at.add(pose.x(Flight.HEAD) + tip.x,
+                        Flight.RENDER_Y_OFFSET * scale + pose.y(Flight.HEAD) + tip.y, pose.z(Flight.HEAD) + tip.z);
+                if ((side == 0 ? 1 : -1) * rendered.subtract(socket).dot(lateral) < .1)
+                    throw new AssertionError("Horn model and pupil side disagree " + side);
+            }
+            Vec3 skull = rig.worldSkull(at);
+            double muzzleHeight = rig.worldSnout(at).y - 64;
+            if (muzzleHeight < 1 || muzzleHeight > 2.5)
+                throw new AssertionError("Staggered muzzle clearance at " + scale + ": " + muzzleHeight);
+            for (int side : new int[] {-1, 1}) {
+                Vec3 eye = rig.worldEye(at, side);
+                Vec3 visible = Flight.pupil(socket, new Vec3(front.x, front.y, front.z),
+                        new Vec3(top.x, top.y, top.z), scale, side);
+                if (visible.distanceTo(eye) > .35 * scale)
+                    throw new AssertionError("Pupil marker off target at " + scale + ": " + visible.subtract(eye));
+                Vec3 delta = eye.subtract(skull);
+                Flight.PartSpec box = Flight.PART_SPECS[1];
+                double half = .5 * scale * Flight.HEAD_FACTOR;
+                if (Math.max(Math.abs(delta.x), Math.abs(delta.z)) > box.width() * half
+                        || Math.abs(delta.y) > box.height() * half)
+                    throw new AssertionError("Pupil outside skull box " + delta);
+                Vec3 melee = eye.add(lateral.scale(1.5 * side)).with(net.minecraft.core.Direction.Axis.Y, 65.62);
+                Vec3 aim = visible.subtract(melee);
+                if (aim.length() > 3 || !eye.equals(rig.eyeHit(at, melee, aim, 3, true))
+                        || !eye.equals(rig.eyeHit(at, eye.add(forward.scale(12)), forward.scale(-1), 13, false))
+                        || rig.eyeHit(at, melee, aim, .5, true) != null
+                        || rig.eyeHit(at, skull.add(forward.scale(5)), forward.scale(-1), 8, true) != null
+                        || rig.eyeHit(at, eye.subtract(forward.scale(5)), forward, 8, true) != null)
+                    throw new AssertionError("Eye ray mismatch at scale " + scale + ", side " + side + ", aim " + aim);
+            }
+        }
+    }
+
+    private static void testEncounterScales() {
+        Vec3 start = new Vec3(16432.5, 131, -32768.5);
+        for (float scale : new float[] {Flight.STANDARD, Flight.ASCENDED}) {
+            Flight client = new Flight(scale), server = new Flight(scale);
+            Vec3 prev = null;
+            for (int i = 0; i <= PursuitPath.ENTRY_TICKS; i++) {
+                Vec3 at = start.add(PursuitPath.entrance(i));
+                Vec3 v = at.subtract(prev == null ? at : prev);
+                if (!Double.isFinite(at.y) || v.lengthSqr() > 6 || at.y < start.y + 8)
+                    throw new AssertionError("Discontinuous entrance at " + i);
+                float yaw = i == 0 ? -109 : (float) Math.toDegrees(Math.atan2(-v.x, v.z));
+                client.advanceClient(at, yaw, i, 0, -500, null, 0);
+                server.stepServerOnly(at, yaw, i, 0, -500, null, 0, yaw, null);
+                var frame = client.interpolateClient(at, 1);
+                var pose = frame.pose();
+                if (Math.abs(frame.ox()) > 5 || Math.abs(frame.oy()) > 5 || Math.abs(frame.oz()) > 5)
+                    throw new AssertionError("Scaled interpolation lost world origin");
+                for (int slot = 0; slot < Flight.PART_COUNT; slot++)
+                    if (!server.worldBounds().contains(server.partCenter(at, slot)))
+                        throw new AssertionError("Scaled contact outside broad phase");
+                for (int child : new int[]{Flight.HEAD, 0, 3, 6, Flight.TRAIN, Flight.TIP}) {
+                    int parent = child == Flight.HEAD ? Flight.segment[0] : child == Flight.TIP ? Flight.TRAIN
+                            : child == Flight.TRAIN ? Flight.segment[Flight.LINKS-1] : Flight.HEAD;
+                    if (!(Flight.joint(pose, parent, child).distance(Flight.joint(pose, child, child)) < .001f))
+                        throw new AssertionError("Detached scaled socket " + child);
+                }
+                var gap = server.worldLink(at, 0).distanceTo(server.worldSnout(at));
+                if (Math.abs(gap - Math.hypot(1.35, .22) * Flight.HEAD_SIZE * scale * Flight.HEAD_FACTOR) > .01)
+                    throw new AssertionError("Incorrect muzzle at " + scale);
+                prev = at;
+            }
+        }
     }
 
     private static void testSnapshotIsolation() {
@@ -49,8 +137,10 @@ final class FlightTest {
         Vec3 origin = new Vec3(0, 80, 0);
         rig.advanceClient(origin, 0, 0, 0, -500, null, 0);
         var initial = rig.interpolateClient(origin, .5f).pose();
-        var savedPosition = new Vector3f(initial.p()[Flight.TIP]);
-        var savedRotation = new Quaternionf(initial.r()[Flight.TIP]);
+        var savedPosition = initial.position(Flight.TIP);
+        var savedRotation = initial.rotation(Flight.TIP);
+        initial.position(Flight.TIP).zero();
+        initial.rotation(Flight.TIP).set(0, 0, 0, 0);
         for (int tick = 1; tick <= 12; tick++) {
             Vec3 here = origin.add(tick * .32, 0, tick * .18);
             rig.advanceClient(here, tick * 12, tick, 0, -500, null, 0);
@@ -61,11 +151,53 @@ final class FlightTest {
         var first = rig.interpolateClient(warp, 0).pose();
         var last = rig.interpolateClient(warp, 1).pose();
         for (int i = 0; i < Flight.PARTS; i++) {
-            if (first.p()[i].distance(last.p()[i]) > 1e-5f || !first.r()[i].equals(last.r()[i], 1e-5f))
+            if (first.position(i).distance(last.position(i)) > 1e-5f || !first.rotation(i).equals(last.rotation(i), 1e-5f))
                 throw new AssertionError("Stale interpolation data after teleport: " + i);
         }
-        if (!initial.p()[Flight.TIP].equals(savedPosition) || !initial.r()[Flight.TIP].equals(savedRotation))
+        if (!initial.position(Flight.TIP).equals(savedPosition) || !initial.rotation(Flight.TIP).equals(savedRotation))
             throw new AssertionError("Renderer pose overwritten by subsequent ticks");
+    }
+
+    private static void testRites() {
+        for (int phase = 2; phase <= 3; phase++) {
+            int length = phase == 2 ? PursuitPath.BREAK_FREE_TICKS : PursuitPath.ASCENT_TICKS;
+            Flight rig = new Flight(Flight.STANDARD);
+            rig.expression(phase, false, true, false);
+            Vec3 last = null;
+            double maxDrop = 0;
+            for (int age = 0; age < length; age++) {
+                int clock = length - age;
+                Vec3 p = PursuitPath.riteOffset(phase, clock, 0, 1).add(0, 90, 0);
+                if (last != null && p.distanceTo(last) > 1.65)
+                    throw new AssertionError("Transition target discontinuity " + clock);
+                last = p;
+                rig.stepServerOnly(p, 0, age, 0, clock, null, Flight.ROARING, 0, null);
+                Vec3 neck = rig.worldLink(p, 0);
+                for (int i = 1; i < Flight.LINKS; i++) {
+                    Vec3 v = rig.worldLink(p, i);
+                    if (!Double.isFinite(v.lengthSqr()))
+                        throw new AssertionError("Invalid coil " + i);
+                    if (clock >= 24 && clock <= 36)
+                        maxDrop = Math.max(maxDrop, neck.y - v.y);
+                }
+                if (clock == 30 && (phase == 2 ? p.y > 96 : p.y < 118))
+                    throw new AssertionError("Missing change of altitude");
+            }
+            if (phase == 3 && maxDrop < 7)
+                throw new AssertionError("Vertical pose too shallow " + maxDrop);
+        }
+        for (String suffix : new String[] {"", "_jade"}) {
+            for (int i = 0; i < 2; i++) {
+                String file = "/assets/jixue/models/item/dragon_horn_" + i + suffix + ".json";
+                try (var stream = Flight.class.getResourceAsStream(file)) {
+                    if (stream == null || JsonParser.parseReader(new InputStreamReader(stream, StandardCharsets.UTF_8))
+                            .getAsJsonObject().getAsJsonArray("elements").size() != 14)
+                        throw new AssertionError("Broken antler model " + file);
+                } catch (IOException err) {
+                    throw new AssertionError(err);
+                }
+            }
+        }
     }
 
     private static void testCrown() {
@@ -520,11 +652,11 @@ final class FlightTest {
                     trainGap = Math.max(trainGap,
                             Flight.joint(pose, parent, child).distance(Flight.joint(pose, child, child)));
                 }
-                Quaternionf shaft = pose.r()[Flight.TRAIN];
-                tipFlex = Math.max(tipFlex, 1f - Math.abs(shaft.dot(pose.r()[Flight.TIP])));
-                sideFlex = Math.max(sideFlex, 1f - Math.abs(shaft.dot(pose.r()[Flight.TRAIN + 1])));
+                Quaternionf shaft = pose.rotation(Flight.TRAIN);
+                tipFlex = Math.max(tipFlex, 1f - Math.abs(shaft.dot(pose.rotation(Flight.TIP))));
+                sideFlex = Math.max(sideFlex, 1f - Math.abs(shaft.dot(pose.rotation(Flight.TRAIN + 1))));
                 if (j == 8 && cast == 0) {
-                    Quaternionf local = new Quaternionf(pose.r()[neck]).conjugate().mul(pose.r()[head]);
+                    Quaternionf local = new Quaternionf(pose.rotation(neck)).conjugate().mul(pose.rotation(head));
                     if (first == null)
                         first = local;
                     scan = Math.max(scan, (float) (2 * Math.acos(Math.min(1f, Math.abs(first.dot(local))))));
@@ -633,14 +765,14 @@ final class FlightTest {
             for (int j = 0; j < 9; j++) {
                 float a = j / 9f;
                 var f = visible.interpolateClient(last.lerp(pos, a), a);
-                if (!Float.isFinite(f.ox()) || !f.pose().r()[0].isFinite())
+                if (!Float.isFinite(f.ox()) || !f.pose().rotation(0).isFinite())
                     throw new AssertionError("nonfinite render");
             }
             if (i % 19 == 0 || i == 119) {
                 var a = visible.interpolateClient(pos, 1);
                 var b = hidden.interpolateClient(pos, 1);
                 for (int k = 0; k < Flight.PARTS; k++)
-                    if (a.pose().p()[k].distance(b.pose().p()[k]) > 1e-5)
+                    if (a.pose().position(k).distance(b.pose().position(k)) > 1e-5)
                         throw new AssertionError("Render cadence changed simulation");
                 if (Math.abs(a.ox() - b.ox()) > 1e-6 || a.smoothClock() != b.smoothClock())
                     throw new AssertionError("Clock mismatch");
@@ -1211,7 +1343,7 @@ final class FlightTest {
             phase = PursuitPath.nextPatrolPhase(phase);
             Vec3 point = PursuitPath.patrolOffset(phase, PursuitPath.ENTRY_ANGLE);
             if (Math.abs(point.distanceTo(previous) - PursuitPath.PATROL_SPEED) >= .001
-                    || point.y < 17 || point.y > 25 || point.horizontalDistance() > 24)
+                    || point.y < 24 || point.y > 32 || point.horizontalDistance() > 24)
                 throw new AssertionError("Patrol envelope " + point);
             previous = point;
         }
@@ -1227,7 +1359,7 @@ final class FlightTest {
             entryPos = entryPos.add(0, 0, 0.32);
             int clk = t - 20;
             entryRig.advanceClient(entryPos, 0f, t, frostId, clk, null, 0, 0f, entryPos.add(4, -6, 12));
-            Quaternionf hr = new Quaternionf(entryRig.interpolateClient(entryPos, 1f).pose().r()[Flight.HEAD]);
+            Quaternionf hr = entryRig.interpolateClient(entryPos, 1f).pose().rotation(Flight.HEAD);
             if (clk >= -3 && clk <= 4 && prevHeadRot != null) {
                 float dot = Math.min(1f, Math.abs(prevHeadRot.dot(hr)));
                 float step = (float) Math.toDegrees(2.0 * Math.acos(dot));
@@ -1868,9 +2000,9 @@ final class FlightTest {
                     pos.add(6, -5, 6));
             rig.interpolateClient(pos, 0.5f);
         }
-        Flight.Pose saved = rig.interpolateClient(pos, 0.4f).pose();
-        Vector3f savedHead = new Vector3f(saved.p()[Flight.HEAD]);
-        Quaternionf savedTipRot = new Quaternionf(saved.r()[Flight.TIP]);
+        var saved = rig.interpolateClient(pos, 0.4f).pose();
+        Vector3f savedHead = saved.position(Flight.HEAD);
+        Quaternionf savedTipRot = saved.rotation(Flight.TIP);
 
         long t0 = System.nanoTime();
         for (int i = 120; i < 620; i++) {
@@ -1878,12 +2010,12 @@ final class FlightTest {
             rig.advanceClient(pos, i * 3.5f, i, Battle.Move.ECLIPSE.ordinal() + 1, (i % 70) - 20, null, 0, i * 3.5f,
                     pos.add(6, -5, 6));
             var rf = rig.interpolateClient(pos, 0.5f);
-            if (!rf.pose().p()[Flight.TIP].isFinite() || !rf.pose().r()[Flight.HEAD].isFinite())
+            if (!rf.pose().position(Flight.TIP).isFinite() || !rf.pose().rotation(Flight.HEAD).isFinite())
                 throw new AssertionError("Non-finite interpolated client pose at tick " + i);
         }
         double msPerTick = (System.nanoTime() - t0) / 1e6 / 500.0;
-        if (saved.p()[Flight.HEAD].distance(savedHead) > 1e-6f
-                || Math.abs(saved.r()[Flight.TIP].dot(savedTipRot)) < 0.999999f)
+        if (saved.position(Flight.HEAD).distance(savedHead) > 1e-6f
+                || Math.abs(saved.rotation(Flight.TIP).dot(savedTipRot)) < 0.999999f)
             throw new AssertionError("Pooled poseRing mutated previously returned RenderFrame snapshot");
         System.out.println("ClientRenderThroughput: clientMsPerTick=" + msPerTick);
     }
