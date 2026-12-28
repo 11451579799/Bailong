@@ -16,6 +16,8 @@ final class AttackCycle {
     private Move move, last;
     private boolean landed, lastHit, countered, disrupted;
     private final Set<UUID> touched = new HashSet<>();
+    // A pulse resets "touched", but the column can only be tapped once per cast.
+    private final Set<UUID> borrowed = new HashSet<>();
 
     Stage stage() { return stage; }
     Move move() { return move; }
@@ -24,6 +26,8 @@ final class AttackCycle {
     boolean countered() { return countered; }
     boolean disrupted() { return disrupted; }
     boolean resting() { return stage == Stage.RECOVERY; }
+    // An HP threshold must not erase an announced strike or its earned recovery.
+    boolean canChangePhase() { return stage == Stage.READY || stage == Stage.GAP; }
     int remaining() { return remaining; }
     int echo() { return echo; }
 
@@ -50,6 +54,11 @@ final class AttackCycle {
         echo = 0;
         landed = countered = disrupted = false;
         touched.clear();
+        borrowed.clear();
+    }
+
+    boolean borrowLightning(UUID player) {
+        return move == Move.ECLIPSE && Battle.columnOpen(clock()) && borrowed.add(player);
     }
 
     void retarget() {
@@ -96,8 +105,15 @@ final class AttackCycle {
     }
 
     void finish(Battle.Chain chain, boolean frosted, boolean escaped, boolean ascended, boolean openLane) {
+        finish(chain, frosted, escaped, ascended, openLane, true);
+    }
+
+    void finish(Battle.Chain chain, boolean frosted, boolean escaped, boolean ascended, boolean openLane,
+            boolean stormReady) {
         assert stage == Stage.ACTIVE;
         chain.finish(landed, countered || disrupted, frosted, escaped, openLane);
+        if (!stormReady)
+            chain.holdStorm();
         last = move;
         lastHit = landed;
         move = null;
@@ -114,6 +130,7 @@ final class AttackCycle {
         echo = 0;
         landed = countered = disrupted = false;
         touched.clear();
+        borrowed.clear();
         stage = Stage.READY;
         remaining = gapAfterRecovery = 0;
     }

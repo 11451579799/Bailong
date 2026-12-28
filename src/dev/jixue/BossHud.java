@@ -10,7 +10,11 @@ import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.LerpingBossEvent;
 import net.minecraft.client.gui.components.toasts.AdvancementToast;
+import net.minecraft.client.gui.components.toasts.RecipeToast;
 import net.minecraft.client.gui.components.toasts.Toast;
+import net.minecraft.network.chat.Component;
+import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
 import java.util.ArrayList;
 import java.util.Collection;
@@ -25,6 +29,15 @@ import java.util.List;
  */
 public final class BossHud {
     private static final List<WhiteDragon> DRAGONS = new ArrayList<>();
+    private static final List<DragonRemains> REMAINS = new ArrayList<>();
+    private static final List<DragonRemains> VISIBLE_BODIES = new ArrayList<>();
+    private static final java.util.Comparator<DragonRemains> NEWEST = java.util.Comparator
+            .comparingLong(DragonRemains::fallenAt).thenComparingInt(DragonRemains::getId).reversed();
+    private static boolean sortBodies;
+    private static DragonRemains offering;
+    private static int offeredStage;
+    private static Component instruction;
+    private static String actionHint;
     private static final Presentation.HudModel MODEL = new Presentation.HudModel();
 
     private static WhiteDragon tracked;
@@ -32,6 +45,7 @@ public final class BossHud {
     private static int activePhase = 1;
     private static int activeStance, activeStagger, activePosture, activeClock;
     private static Battle.Move activeMove;
+    private static Presentation.Response response = Presentation.Response.NONE;
     private static String warning;
     private static int warningTicks;
     private static Vec3 activeBossPos = Vec3.ZERO;
@@ -50,17 +64,25 @@ public final class BossHud {
         ClientEntityEvents.ENTITY_LOAD.register((entity, level) -> {
             if (entity instanceof WhiteDragon d)
                 DRAGONS.add(d);
+            if (entity instanceof DragonRemains body) {
+                REMAINS.add(body);
+                sortBodies = true;
+            }
         });
         ClientEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
             if (entity instanceof WhiteDragon d)
                 DRAGONS.remove(d);
+            if (entity instanceof DragonRemains body)
+                REMAINS.remove(body);
         });
         ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register((mc, level) -> {
             DRAGONS.removeIf(d -> d.level() != level);
+            REMAINS.removeIf(body -> body.level() != level);
             reset();
         });
         ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
             DRAGONS.clear();
+            REMAINS.clear();
             reset();
         });
     }
@@ -72,12 +94,17 @@ public final class BossHud {
     private static void reset() {
         MODEL.reset();
         CameraImpulse.reset();
+        VISIBLE_BODIES.clear();
         BossAtmosphere.reset();
         tracked = null;
+        offering = null;
+        instruction = null;
+        actionHint = null;
         lastCueSeq = -1;
         activePhase = 1;
         activeStance = activeStagger = activePosture = activeClock = 0;
         activeMove = null;
+        response = Presentation.Response.NONE;
         activeBossPos = Vec3.ZERO;
         bossVisible = false;
         otherBars = false;
@@ -99,12 +126,17 @@ public final class BossHud {
     static void tick(Minecraft mc) {
         if (mc.level == null || mc.player == null || mc.isPaused())
             return;
+        selectBodies(mc);
+        trackOffering(mc);
         if (whooshCooldown > 0)
             whooshCooldown--;
-        // Advancement toasts share the top of the screen with the title, stagger cue and damage readout.
+        // Picking up debris can unlock a recipe during the dive. Give both
+        // families of toasts room so they cannot cover the next jump prompt.
         if (tracked != null || !DRAGONS.isEmpty() || MODEL.hasEffects()) {
-            var toast = mc.gui.toastManager().getToast(AdvancementToast.class, Toast.NO_TOKEN);
-            toastWidth = toast == null ? 0 : toast.width();
+            var manager = mc.gui.toastManager();
+            var advancement = manager.getToast(AdvancementToast.class, Toast.NO_TOKEN);
+            var recipe = manager.getToast(RecipeToast.class, Toast.NO_TOKEN);
+            toastWidth = Math.max(advancement == null ? 0 : advancement.width(), recipe == null ? 0 : recipe.width());
         }
         WhiteDragon nearest = null;
         double bestD2 = 64.0 * 64.0;
@@ -113,11 +145,12 @@ public final class BossHud {
             if (d.level() != mc.level || d.isRemoved())
                 continue;
             double d2 = d.distanceToSqr(mc.player);
-            if (d2 < bestD2 && (d.isAlive() || d.deathTime <= 22)) {
+            if (d2 < bestD2 && (d.isAlive() || d.deathTime < Presentation.DEATH_TICKS)) {
                 bestD2 = d2;
                 nearest = d;
             }
         }
+        actionHint = BossConfig.get().customHud && !mc.player.isSpectator() ? actionHint(mc, nearest) : null;
         if (nearest == null) {
             bossVisible = false;
             tracked = null;
@@ -154,7 +187,34 @@ public final class BossHud {
         activePosture = nearest.posture();
         activeMove = Battle.Move.fromCast(nearest.casting());
         activeClock = nearest.clock();
+        response = Presentation.Response.NONE;
+        if (activeMove == Battle.Move.ECLIPSE && activeClock < Battle.AFTERSHOCK) {
+            Vec3 delta = mc.player.position().subtract(nearest.castOrigin());
+            if (activeClock < 24 && !nearest.sigils(0).isEmpty())
+                delta = delta.subtract(nearest.sigils(0).getFirst());
+            response = Presentation.eclipseResponse(activeClock, delta.x, delta.y, delta.z, nearest.cutChannels());
+        } else if (activeMove == Battle.Move.WAVE) {
+            Vec3 delta = mc.player.position().subtract(nearest.castOrigin());
+            response = Presentation.clawResponse(activeClock, delta.horizontalDistance(), delta.y);
+        }
         warningTicks = Presentation.warningTicks(activeMove, activeClock, nearest.severedHorns());
+        if (activeMove == Battle.Move.THUNDER && StormBanks.quiet(nearest.cloudState(), activeClock))
+            warningTicks = 0;
+        // The player often looks up at the dragon. Only direct them across a boundary
+        // when their feet are inside the footprint of the upcoming strike.
+        if (warningTicks > 0 && (activeMove == Battle.Move.RING || activeMove == Battle.Move.PETAL
+                || activeMove == Battle.Move.STAR)) {
+            Vec3 delta = mc.player.position().subtract(nearest.castOrigin());
+            if (activeMove == Battle.Move.STAR) {
+                Vec3 local = delta.yRot((float) Math.toRadians(nearest.aim()));
+                if (!Battle.crossing(local.x, local.z, activeClock >= 0))
+                    response = Presentation.Response.SAFE;
+            } else if (activeMove == Battle.Move.RING || !nearest.sigils(0).isEmpty()) {
+                if (activeMove == Battle.Move.PETAL)
+                    delta = delta.subtract(nearest.sigils(0).getFirst());
+                response = Presentation.ringResponse(activeMove, activeClock, delta.horizontalDistance());
+            }
+        }
         warning = warningTicks > 0 ? activeMove.title + " · " + Presentation.evadeHint(activeMove, activeClock) : null;
         MODEL.syncHealth(health, maxHealth, 0.05);
         MODEL.syncStance(activeStance, activeStagger, 0.05);
@@ -188,9 +248,174 @@ public final class BossHud {
         return (a << 24) | (rgb & 0xFFFFFF);
     }
 
+    // Reserve the full silhouette for a live encounter or the last fall at
+    // this site. A grip always brings that particular saved body into view.
+    private static void selectBodies(Minecraft mc) {
+        VISIBLE_BODIES.clear();
+        if (REMAINS.isEmpty())
+            return;
+        if (sortBodies) {
+            REMAINS.sort(NEWEST);
+            sortBodies = false;
+        }
+        for (int i = 0; i < REMAINS.size(); i++) {
+            DragonRemains r = REMAINS.get(i);
+            boolean interacting = r.holder() >= 0 || r.released();
+            if (interacting)
+                VISIBLE_BODIES.add(r);
+        }
+        for (int i = 0; i < REMAINS.size(); i++) {
+            DragonRemains r = REMAINS.get(i);
+            r.passThrough = r.markerOnly = false;
+            if (r.holder() >= 0 || r.released() || r.waiting())
+                continue;
+            for (int j = 0; j < DRAGONS.size(); j++) {
+                WhiteDragon d = DRAGONS.get(j);
+                if (!d.isRemoved() && (d.isEngaged() ? d.stormCenter().closerToCenterThan(r.position(), 64)
+                        : d.distanceToSqr(r) < 64 * 64)) {
+                    r.markerOnly = true;
+                    break;
+                }
+            }
+            for (int j = 0; j < VISIBLE_BODIES.size() && !r.markerOnly; j++)
+                r.markerOnly = VISIBLE_BODIES.get(j).distanceToSqr(r) < 48 * 48;
+            if (r.markerOnly)
+                r.passThrough = !mc.player.getMainHandItem().isEmpty();
+            else
+                VISIBLE_BODIES.add(r);
+        }
+    }
+
+    private static void trackOffering(Minecraft mc) {
+        DragonRemains previous = offering;
+        offering = null;
+        instruction = null;
+        if (REMAINS.isEmpty() || mc.player.isSpectator())
+            return;
+        int id = mc.player.getId();
+        if (previous != null && previous.released() && previous.holder() == id && previous.pull() == 100)
+            CameraImpulse.addDirect(.70, 14, 6.5, 1.55, .62);
+        for (int i = 0; i < REMAINS.size(); i++) {
+            DragonRemains r = REMAINS.get(i);
+            if (r.holder() == id && !r.released() && !r.isRemoved()) {
+                offering = r;
+                break;
+            }
+        }
+        if (offering == null && mc.hitResult instanceof EntityHitResult hit
+                && hit.getEntity() instanceof DragonRemains r && r.isPickable())
+            offering = r;
+        if (offering == null)
+            return;
+        int holder = offering.holder();
+        if (holder == id) {
+            int pull = offering.pull();
+            if (offering != previous)
+                offeredStage = 0;
+            int stage = Presentation.sinewStage(pull);
+            if (stage > offeredStage) {
+                offeredStage = stage;
+                CameraImpulse.addDirect(.23, 11, 8.5, -.54, .36);
+            }
+            instruction = Component.translatable(pull < 0 ? "tip.jixue.sinew.bow" : "tip.jixue.sinew.draw", Math.abs(pull));
+        } else {
+            offeredStage = 0;
+            String key = holder >= 0 ? "busy" : mc.player.getMainHandItem().isEmpty() ? "grip" : "empty";
+            instruction = Component.translatable("tip.jixue.sinew." + key);
+        }
+        if (!BossConfig.get().customHud && mc.player.tickCount % 5 == 0)
+            mc.player.sendOverlayMessage(instruction);
+    }
+
+    private static String actionHint(Minecraft mc, WhiteDragon dragon) {
+        if (mc.hitResult instanceof BlockHitResult hit && hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK) {
+            var pos = hit.getBlockPos();
+            var state = mc.level.getBlockState(pos);
+            if (state.is(ModBlocks.STORM_PYLON)) {
+                if (dragon == null || !dragon.isAlive()) {
+                    for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                        var altar = mc.level.getBlockState(pos.relative(dir, 11).below());
+                        if (altar.is(ModBlocks.FROST_ALTAR) && altar.getValue(ModBlocks.LIT))
+                            return "右键鸣碑 · 引龙首扑此处";
+                    }
+                    return null;
+                }
+                boolean charged = state.getValue(ModBlocks.LIT);
+                if (Battle.Move.fromCast(dragon.casting()) == Battle.Move.ECLIPSE) {
+                    if (!Battle.eyeOpen(dragon.clock()))
+                        return null;
+                    return charged ? "右键截雷 · 切断一对雷路" : "碑中无雷 · 射击金瞳";
+                }
+                if (charged && !dragon.inRite() && !mc.player.isShiftKeyDown()) {
+                    if (dragon.staggerTicks() > 0 || dragon.getY() < mc.player.getY() + 6)
+                        return "白龙低飞 · 近身右键登背";
+                    return dragon.canVault() ? "右键借雷登龙" : "雷路回稳中";
+                }
+                if (dragon.hasCall())
+                    return "已鸣碑 · 侧移避开白线";
+                if (dragon.canCall())
+                    return charged && mc.player.isShiftKeyDown() ? "潜行空手右键 · 引龙" : "右键鸣碑 · 引龙";
+                return null;
+            }
+        }
+        if (dragon != null && dragon.isAlive() && dragon.isEngaged() && !dragon.lastStand()
+                && dragon.visualPhase() >= 2 && mc.player.getXRot() < -19 && mc.player.distanceToSqr(dragon) < 58 * 58
+                && (mc.player.isHolding(net.minecraft.world.item.Items.BOW)
+                        || mc.player.isHolding(net.minecraft.world.item.Items.CROSSBOW))) {
+            boolean eclipse = Battle.Move.fromCast(dragon.casting()) == Battle.Move.ECLIPSE;
+            var sky = StormBanks.Sky.at(mc.level.getGameTime(), eclipse, dragon.clock());
+            Vec3 origin = Vec3.atCenterOf(dragon.stormCenter());
+            if (eclipse)
+                origin = origin.lerp(dragon.castOrigin(), sky.storm());
+            Vec3 eye = mc.player.getEyePosition().subtract(origin);
+            if (sky.hitTile(eye, eye.add(mc.player.getLookAngle().scale(115)), dragon.cloudState(),
+                    eclipse ? dragon.cutChannels() : 0) >= 0)
+                return eclipse && Battle.eyeOpen(dragon.clock()) ? "射散乌云 · 截断雷路"
+                        : StormBanks.stored(dragon.cloudState()) == 2 ? "射云反劈 · 已抵两雷" : "射云反劈 · 少一道雷";
+        }
+        if (dragon == null || !dragon.isAlive() || !dragon.canCall() || dragon.staggerTicks() > 0
+                || !mc.player.isShiftKeyDown() || !mc.player.onGround() || mc.player.isUsingItem())
+            return null;
+        Vec3 delta = dragon.getEyePosition().subtract(mc.player.getEyePosition());
+        return delta.y >= 7 && delta.lengthSqr() <= 52 * 52 && mc.player.getLookAngle().dot(delta.normalize()) >= .935
+                && mc.player.hasLineOfSight(dragon) ? "挥击叫阵 · 引龙扑向脚下" : null;
+    }
+
+    private static void drawOffering(GuiGraphicsExtractor g, Minecraft mc) {
+        int w = g.guiWidth(), h = g.guiHeight();
+        int cx = w / 2, y = h / 2 + 21;
+        int tw = mc.font.width(instruction);
+        int half = Math.max(59, tw / 2 + 8);
+        int pull = offering.pull(), color = pull < 0 ? 0xFF92EFE8 : 0xFFFFD580;
+        boolean active = offering.holder() == mc.player.getId();
+        g.fill(cx - half, y - 4, cx + half, y + (active ? 16 : 12), 0xDB0C1924);
+        g.fill(cx - half, y - 4, cx - half + 1, y + 12, color);
+        g.fill(cx + half - 1, y - 4, cx + half, y + 12, color);
+        g.text(mc.font, instruction, cx - tw / 2, y, color, true);
+        if (active) {
+            int left = cx - half + 5, span = 2 * half - 10;
+            g.fill(left, y + 11, left + span, y + 13, 0xFF455463);
+            g.fill(left, y + 11, left + span * Math.abs(pull) / 100, y + 13, color);
+            for (int i = 1; i <= 2; i++) {
+                int x = left + span * i / 3;
+                int ink = Presentation.sinewStage(Math.abs(pull)) >= i ? 0xFFFFFEF0 : 0xFF142433;
+                g.fill(x - 1, y + 10, x + 1, y + 14, ink);
+            }
+        }
+    }
+
     private static void render(GuiGraphicsExtractor g) {
         Minecraft mc = Minecraft.getInstance();
-        if ((!bossVisible && !MODEL.hasEffects()) || mc.level == null || mc.player == null || mc.gui.hud.isHidden())
+        if (mc.level == null || mc.player == null || mc.gui.hud.isHidden())
+            return;
+        if (instruction != null && BossConfig.get().customHud)
+            drawOffering(g, mc);
+        else if (actionHint != null) {
+            int cx = g.guiWidth() / 2, y = g.guiHeight() / 2 + 17, span = mc.font.width(actionHint);
+            g.fill(cx - span / 2 - 5, y - 3, cx + span / 2 + 5, y + 11, 0xC50C1924);
+            g.text(mc.font, actionHint, cx - span / 2, y, 0xFFFFDC8A, true);
+        }
+        if (!bossVisible && !MODEL.hasEffects())
             return;
         long now = System.nanoTime();
         double dt = lastFrameNanos == 0L ? 0.016 : Math.clamp((now - lastFrameNanos) * 1e-9, 0.0, 0.10);
@@ -235,7 +460,8 @@ public final class BossHud {
     /** Minimal peripheral chevron when an active aerial cast lies outside the player's front cone. */
     private static void drawOffscreenThreat(GuiGraphicsExtractor g, Minecraft mc, int w, int h, double sec) {
         Battle.Move move = activeMove;
-        if (move == null)
+        if (move == null || activeClock >= move.duration()
+                || move != Battle.Move.ECLIPSE && activeClock < -Presentation.warningLead(move))
             return;
         Camera cam = mc.gameRenderer.mainCamera();
         if (cam == null || !cam.isInitialized())
@@ -304,8 +530,9 @@ public final class BossHud {
         int y = 16;
 
         // Title & Phase Header (drawn cleanly in separate color segments so accent stays vivid)
-        String phaseTitle = WhiteDragon.phaseTitle(activePhase);
-        int accent = activeAscended ? 0xFFE6A4FF
+        boolean duel = tracked != null && tracked.lastStand();
+        String phaseTitle = duel ? "长风止息" : WhiteDragon.phaseTitle(activePhase);
+        int accent = duel ? 0xFFFFDB87 : activeAscended ? 0xFFE6A4FF
                 : activePhase == 3 ? 0xFFD8AEFF : activePhase == 2 ? 0xFF7CE0FF : activeJade ? 0xFF8EF7E6 : 0xFFC5B3FF;
         String namePart = activeAscended && barW >= 196 ? "天 劫 真 龙 · 霁 雪" : "霁 雪";
         String sepPart = "  ·  ";
@@ -316,20 +543,31 @@ public final class BossHud {
         String badge = null;
         int badgeColor = 0xFFFFDF8A;
         if (activeStagger > 0) {
-            badge = "❖ 破势 · 攻眼";
+            badge = tracked != null && tracked.bracingForDuel() ? "收鳞 · 准备迎爪" : "❖ 破势 · 攻眼";
             badgeColor = 0xFFFFE98A;
+        } else if (duel && activePosture == 1) {
+            badge = "近身 · 右键登龙";
+        } else if (duel && move == Battle.Move.DASH && activeClock <= 5 && (activeClock >= 0 || warning != null)) {
+            badge = activeClock < -1 ? "雷爪 · 侧闪或弹反" : "迎爪 · 弹反";
+            badgeColor = activeClock < -1 ? 0xFFFFE5A7 : 0xFFFFA56A;
         } else if (Battle.exposed(move, activeClock)) {
             double pulse = 0.65 + 0.35 * Math.sin(sec * 16.0);
             badge = "✦ 逆鳞显露";
             badgeColor = argb(0xFFE06B, pulse);
-        } else if (move == Battle.Move.ECLIPSE && activeClock < -10) {
-            badge = "卷雪 · 蹲伏避风";
-            badgeColor = 0xFF91E9FF;
-        } else if (move == Battle.Move.ECLIPSE && activeClock >= Battle.FAULT_WARNING
-                && activeClock < Battle.AFTERSHOCK) {
-            badge = "⚡ 裂地回雷";
-            badgeColor = 0xFF8EF4FF;
-        } else if (warning != null) {
+        } else if (response != Presentation.Response.NONE) {
+            badge = response.text;
+            if (move == Battle.Move.RING || move == Battle.Move.PETAL || move == Battle.Move.STAR) {
+                String named = move.title + " · " + badge;
+                if (font.width(namePart) + font.width(named) + 4 <= barW)
+                    badge = named;
+            }
+            badgeColor = response.color;
+        } else if (move == Battle.Move.WAVE && activeClock < 0 && warning != null) {
+            badge = "裂冰爪震 · 留意双波";
+        } else if (move == Battle.Move.THUNDER && StormBanks.quiet(tracked.cloudState(), activeClock)) {
+            badge = "破云 · 此雷已消";
+            badgeColor = 0xFF8CF6D8;
+        } else if (warning != null && move != Battle.Move.ECLIPSE && move != Battle.Move.WAVE) {
             badge = warning;
             if (font.width(namePart) + font.width(badge) + 4 > barW)
                 badge = Presentation.evadeHint(move, activeClock);
@@ -347,10 +585,10 @@ public final class BossHud {
             g.text(font, phaseTitle, phaseX, y - 11, accent, true);
         }
 
-        // Frame & Obsidian Backing (subtle crimson-gold heartbeat pulse in Phase 3 final stand < 15% HP)
-        boolean desperate = activePhase == 3 && MODEL.hpRatio < 0.16 && activeStagger == 0;
+        // Frame & Obsidian Backing (crimson-gold heartbeat during the final stand)
+        boolean desperate = duel && activeStagger == 0;
         int frameCol = activeStagger > 0 ? 0xFFF3D57C
-                : desperate ? argb(0xE89CFF, 0.72 + 0.28 * Math.sin(sec * 8.0))
+                : desperate ? argb(0xFFCA70, 0.80 + 0.20 * Math.sin(sec * 6.0))
                         : activePhase == 3 ? 0xCC9D7BE0 : 0xCCA8BFC8;
         g.fill(x - 2, y - 2, x + barW + 2, y + barH + 2, 0xC8091018);
         g.outline(x - 1, y - 1, barW + 2, barH + 2, frameCol);
@@ -368,7 +606,10 @@ public final class BossHud {
         // Live Health Fill (Phase & Palette Reactive)
         if (hpW > 0) {
             int topCol, botCol;
-            if (activePhase == 3) {
+            if (duel) {
+                topCol = 0xFFFFDC89;
+                botCol = 0xFFBE5326;
+            } else if (activePhase == 3) {
                 topCol = 0xFFD39CFF;
                 botCol = 0xFF6B39B8;
             } else if (activePhase == 2) {

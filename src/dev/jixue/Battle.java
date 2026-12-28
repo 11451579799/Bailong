@@ -19,6 +19,10 @@ final class Battle {
         final String title;
         final int wind, damage;
 
+        boolean lowPass() {
+            return this == DASH || this == LANCE || this == WAVE || this == TAIL;
+        }
+
         int duration() {
             return switch (this) {
             case FROST -> 18;
@@ -48,8 +52,8 @@ final class Battle {
             case HAIL -> age == HAIL_REPEAT;
             case LANCE -> age == 12 || age == RETURN_BITE || age == 28;
             case THUNDER -> age == 15 || age == 30;
-            case STAR, PETAL -> age == 24;
-            case WAVE -> age == 22;
+            case STAR, PETAL -> age == SECOND_BLOOM;
+            case WAVE -> age == SECOND_CLAW;
             case ECLIPSE -> age == 24 || age == SLAM || age == AFTERSHOCK;
             default -> false;
             };
@@ -117,12 +121,12 @@ final class Battle {
             Move best = Move.HAIL;
             int high = Integer.MIN_VALUE;
             for (Move m : Move.BY_ID) {
-                if (!suitable(m) || m == Move.ECLIPSE)
+                if (!suitable(m) || m == Move.ECLIPSE || needsSky() && m.lowPass())
                     continue;
                 int score = switch (m) {
                 case FROST -> circling ? 40 : range <= 17 ? 21 : 17;
                 case TAIL -> range <= 11 ? 22 : 10;
-                case RING -> incoming > 8 || range <= 6 ? 36 : 11;
+                case RING -> incoming > 8 || range <= 6 ? 36 : speed < 12 && range >= 14 ? 17 : 11;
                 case HAIL -> party > 1 || range > 16 ? 24 : 10;
                 case DASH -> fleeing || playerHealth < 28 && range > 12 ? 33 : -2;
                 case WAVE -> range < 6 || blocking ? 31 : phase >= 2 && range <= 13 ? 24 : 13;
@@ -148,16 +152,22 @@ final class Battle {
             return best;
         }
 
+        // A committed follow-up still resolves. After the whole pass, open a
+        // new exchange from altitude instead of rolling into another dive.
+        boolean needsSky() {
+            return last != null && (last.lowPass() || last == Move.ECLIPSE);
+        }
+
         boolean suitable(Move m) {
             return m != null && m != last && m.tier() <= phase && switch (m) {
             case TAIL -> range >= 3 && range <= 15;
-            case RING -> range >= 3 && range <= 13;
+            case RING -> range >= 3 && range <= 23;
             case FROST -> range <= 22;
             case DASH -> range >= 4 && range <= 24;
             case HAIL -> true;
             case THUNDER, PETAL, ECLIPSE -> true;
             case STAR -> range <= 22;
-            case WAVE -> range <= 18;
+            case WAVE -> range <= 22;
             case LANCE -> range >= 5 && range <= 20;
             };
         }
@@ -166,9 +176,62 @@ final class Battle {
     static final int RETURN_LOCK = 10, RETURN_BITE = 19;
     static final int SLAM = 48, FAULT_WARNING = SLAM + 6, AFTERSHOCK = SLAM + 28;
     static final double FAULT_START = 2.5, FAULT_END = 14, FAULT_WIDTH = 1.15;
+    static final double INNER = 3.95, OUTER = 11.3;
+    static final double RING_INNER = 3.25, RING_OUTER = 12, THUNDER_RADIUS = 2.62;
+    static final double STAR_WIDTH = .91, STAR_REACH = 17, WAVE_HALF = .88;
+    static final int SECOND_BLOOM = 24;
     static final double BITE_RADIUS = 2.75;
-    static final double FROST_EDGE = 37, FROST_REACH = 17.5;
+    static final double FROST_HALF = 11, FROST_SWEEP = 26, FROST_EDGE = FROST_SWEEP + FROST_HALF;
+    static final double FROST_INNER = 1.5, FROST_REACH = 17.5, HAIL_RADIUS = 2.85;
     private static final double SIN_60 = Math.sqrt(3) * .5;
+    static final double EYE_HEIGHT = 37.65;
+    // Reaction time + three full draws, two releases and the last arrow's
+    // flight to the cloud must fit after the player can actually see the pupil.
+    static final int OPEN_EYE = -66, CLOSE_EYE = 34, ALL_CHANNELS = 7;
+    static final double SAFE_SLOPE = FAULT_WIDTH / FAULT_START;
+
+    static boolean eyeOpen(int clock) {
+        return clock >= OPEN_EYE && clock < CLOSE_EYE;
+    }
+
+    static boolean columnOpen(double clock) {
+        return clock >= SLAM && clock < AFTERSHOCK;
+    }
+
+    // A stroke feeds two opposite rays. Target the intact pair most nearly
+    // aligned with the shooter (or the pylon used to ground the stroke).
+    static int cutChannel(int cut, double x, double z) {
+        double best = -1;
+        int bit = 0;
+        for (int i = 0; i < 3; i++) {
+            if ((cut & 1 << i) != 0)
+                continue;
+            double along = Math.abs(i == 0 ? z : x * SIN_60 + (i == 1 ? z : -z) * .5);
+            if (along > best) {
+                bit = 1 << i;
+                best = along;
+            }
+        }
+        return cut | bit;
+    }
+
+    static boolean cutRay(int cut, int ray) {
+        return (cut & 1 << (ray % 3)) != 0;
+    }
+
+    static double channelPower(int cut) {
+        return (3 - Integer.bitCount(cut & ALL_CHANNELS)) / 3.;
+    }
+
+    // Shared by the moving wave, ground telegraph, HUD, and physical faults.
+    // The small impact crater itself is never safe.
+    static boolean shelter(int cut, double x, double z) {
+        if (cut == 0 || x * x + z * z < FAULT_START * FAULT_START)
+            return false;
+        return (cut & 1) != 0 && Math.abs(x) <= SAFE_SLOPE * Math.abs(z)
+                || (cut & 2) != 0 && Math.abs(.5 * x - SIN_60 * z) <= SAFE_SLOPE * Math.abs(SIN_60 * x + .5 * z)
+                || (cut & 4) != 0 && Math.abs(.5 * x + SIN_60 * z) <= SAFE_SLOPE * Math.abs(SIN_60 * x - .5 * z);
+    }
 
     // The eye stays calm, and the last half-second before the first strike is always free of wind.
     static double gale(double clock, double radius) {
@@ -231,24 +294,33 @@ final class Battle {
         return ratio > .66F ? 1 : ratio > .33F ? 2 : 3;
     }
 
+    static final int STORM_INTERVAL = 480;
+
+    static boolean lastStand(float ratio) {
+        return ratio > 0 && ratio <= .14F;
+    }
+
     /** Phase- and difficulty-scaled telegraph windup duration (crisper in P2/P3 and Ascended mode). */
     static int windupTicks(Move move, int phase, boolean ascended) {
+        if (move == Move.ECLIPSE)
+            return -OPEN_EYE + (ascended ? 6 : 10);
         int base = move == Move.TAIL ? Math.max(28, move.wind - 5 * (phase - 1))
                 : Math.max(16, move.wind - 4 * (phase - 1));
         return ascended ? Math.max(14, (int) Math.round(base * 0.85)) : base;
     }
 
-    enum Link { OPEN, PRESS, FENCE, STRIKE, INTERCEPT, LANDING, RETURN, FUNNEL, STORM, SWEEP, HEAVY }
+    enum Link { OPEN, PRESS, FENCE, STRIKE, INTERCEPT, LANDING, RETURN, FUNNEL, STORM, SWEEP, HEAVY, DUEL, LURE }
 
     /** Decide on contact, then check range and cover again before committing the next cast. */
     static final class Chain {
-        private Move current, lastOpener;
+        private Move current, lastOpener, lastSpell, lastPass;
         private Link step = Link.OPEN, queued = Link.OPEN;
         private boolean assisted, punished;
-        private int depth, phase;
+        private int depth, phase, spells, passes;
 
         void reset() {
-            current = lastOpener = null;
+            current = lastOpener = lastSpell = lastPass = null;
+            spells = passes = 0;
             depth = phase = 0;
             step = queued = Link.OPEN;
             assisted = punished = false;
@@ -258,10 +330,54 @@ final class Battle {
         boolean pending() { return queued != Link.OPEN; }
         Link step() { return step; }
 
+        Move lure(int tier) {
+            reset();
+            phase = tier;
+            depth = passes = 1;
+            step = Link.LURE;
+            return current = lastPass = lastOpener = Move.DASH;
+        }
+
+        // The first challenge is independent of the optional STAR -> PETAL pursuit.
+        // Once committed, breaking the cast spends it just like a successful dodge.
+        Move challenge() {
+            reset();
+            phase = 3;
+            step = Link.STORM;
+            depth = 1;
+            return current = Move.ECLIPSE;
+        }
+
+        void holdStorm() {
+            if (queued == Link.STORM)
+                queued = Link.OPEN;
+        }
+
+        Move duel(State s, int beat) {
+            reset();
+            phase = 3;
+            step = Link.DUEL;
+            depth = 1;
+            Move desired = switch (beat & 3) {
+            case 0 -> Move.DASH;
+            case 1 -> Move.TAIL;
+            case 2 -> Move.LANCE;
+            default -> Move.WAVE;
+            };
+            if (beat == 0)
+                return current = Move.DASH;
+            if (s.suitable(desired))
+                return current = desired;
+            if (s.range < 5)
+                return current = s.last == Move.WAVE ? Move.TAIL : Move.WAVE;
+            return current = s.last == Move.DASH ? Move.LANCE : Move.DASH;
+        }
+
         void finish(boolean hit, boolean countered, boolean frosted, boolean escaped, boolean openLane) {
-            punished = countered;
+            punished = countered || step == Link.LURE && !hit;
             queued = Link.OPEN;
-            if (countered || depth >= 3 || current == null || step == Link.PRESS || step == Link.HEAVY)
+            if (punished || depth >= 3 || passes >= 2 || current == null
+                    || step == Link.PRESS || step == Link.HEAVY || step == Link.DUEL)
                 return;
             queued = switch (current) {
             case FROST -> hit && frosted ? Link.FENCE : Link.OPEN;
@@ -296,8 +412,12 @@ final class Battle {
         int rest(boolean ascended) {
             if (current == null || pending())
                 return 0;
+            if (step == Link.LURE && punished)
+                return 48;
             if (punished)
                 return 35;
+            if (step == Link.DUEL)
+                return current == Move.DASH ? 38 : 28;
             if (step == Link.HEAVY)
                 return ascended ? 35 : 40;
             int base = switch (current) {
@@ -322,6 +442,8 @@ final class Battle {
             int base = windupTicks(current, phase, ascended);
             return switch (step) {
             case OPEN, STORM -> base;
+            case LURE -> 38;
+            case DUEL -> current == Move.DASH ? 36 : Math.max(base, 26);
             case PRESS -> Math.min(base, 24 - phase - (ascended ? 2 : 0));
             case FENCE, STRIKE -> Math.min(base, ascended ? 13 : 16);
             case FUNNEL -> Math.min(base, 19);
@@ -344,7 +466,12 @@ final class Battle {
             Move pick = null;
             if (obstacle || pillar) {
                 step = Link.OPEN;
-                pick = s.range < 4 ? Move.WAVE : phase >= 2 && s.last == Move.DASH ? Move.LANCE : Move.DASH;
+                // A pillar or an unbreakable wall can stay in the way indefinitely.
+                // Pull up between breach attempts, even when sight never returns.
+                if (s.needsSky())
+                    pick = phase >= 2 ? Move.THUNDER : Move.HAIL;
+                else
+                    pick = s.range < 4 ? Move.WAVE : Move.DASH;
             } else if (step == Link.HEAVY) {
                 // Decide once, before showing the attack's regular ground markings.
                 pick = shielding || s.range < 3 ? Move.THUNDER
@@ -354,8 +481,9 @@ final class Battle {
                     pick = null;
                 }
             } else if (shielding) {
+                boolean counter = step == Link.LANDING || !s.needsSky();
                 step = Link.OPEN;
-                pick = s.suitable(Move.WAVE) ? Move.WAVE : phase >= 2 ? Move.THUNDER : Move.HAIL;
+                pick = counter && s.suitable(Move.WAVE) ? Move.WAVE : phase >= 2 ? Move.THUNDER : Move.HAIL;
             } else if (step != Link.OPEN) {
                 pick = switch (step) {
                 case PRESS -> (current == Move.RING || current == Move.HAIL) && s.range >= 5 && s.range <= 17
@@ -378,14 +506,30 @@ final class Battle {
             if (pick == null) {
                 if (transition && phase >= 2)
                     pick = phase == 2 ? Move.THUNDER : Move.STAR;
-                else if (s.suitable(suggestion) && suggestion != Move.ECLIPSE) {
+                else if (spells >= 3 && s.range <= 24) {
+                    // A player with no bow or pylons should still get a pass.
+                    // Vary the approach, preserving a full windup and escape lane.
+                    pick = s.range < 4 ? Move.WAVE
+                            : s.range <= 15 && lastPass != Move.TAIL && !fleeing ? Move.TAIL
+                            : s.range <= 22 && lastPass != Move.WAVE && !fleeing ? Move.WAVE
+                            : phase >= 2 && lastPass == Move.DASH && s.range <= 20 ? Move.LANCE : Move.DASH;
+                } else if (s.suitable(suggestion) && suggestion != Move.ECLIPSE && !(s.needsSky() && suggestion.lowPass())) {
                     assisted = true;
                     pick = suggestion;
                 } else
-                    pick = s.choose(turn, lastOpener, circling, fleeing);
+                    pick = s.choose(turn, s.needsSky() ? lastSpell : lastOpener, circling, fleeing);
             }
             if (step == Link.OPEN) {
                 lastOpener = pick;
+            }
+            if (pick.lowPass() || pick == Move.ECLIPSE) {
+                if (passes++ == 0)
+                    lastPass = pick;
+                spells = 0;
+            } else {
+                lastSpell = pick;
+                spells++;
+                passes = 0;
             }
             depth = step == Link.OPEN ? 1 : depth + 1;
             return current = pick;
@@ -393,7 +537,11 @@ final class Battle {
     }
 
     static boolean ring(double radius) {
-        return radius >= 3.25 && radius <= 12;
+        return radius >= RING_INNER && radius <= RING_OUTER;
+    }
+
+    static boolean petalHit(double radiusSq, boolean outer) {
+        return outer ? radiusSq > INNER * INNER && radiusSq < OUTER * OUTER : radiusSq <= INNER * INNER;
     }
 
     static final double SWEEP = Math.toRadians(74);
@@ -402,12 +550,16 @@ final class Battle {
         return r >= 3 && r <= 15 && forward >= r * Math.cos(SWEEP) && Math.abs(dy) < .65;
     }
 
+    static final int SECOND_CLAW = 22;
+    static final double WAVE_SPEED = .77;
+    static final double SLAM_EDGE = wave(19) + .94;
+
     static double waveTick(double age) {
-        return age >= 22 ? age - 22 : age;
+        return age >= SECOND_CLAW ? age - SECOND_CLAW : age;
     }
 
     static double wave(double step) {
-        return .8 + step * .77;
+        return .8 + step * WAVE_SPEED;
     }
 
     static double ray(int i, boolean second) {
@@ -418,10 +570,21 @@ final class Battle {
         return i * 4.6;
     }
 
+    // The client also samples this test for the two fixed, pixelated footprints.
+    private static final double[] RAY_X = new double[12], RAY_Z = new double[12];
+    static {
+        for (int i = 0; i < 12; i++) {
+            double a = ray(i % 6, i >= 6);
+            RAY_X[i] = Math.sin(a);
+            RAY_Z[i] = Math.cos(a);
+        }
+    }
+
     static boolean crossing(double x, double z, boolean second) {
         for (int i = 0; i < 6; i++) {
-            double a = ray(i, second), c = Math.cos(a), s = Math.sin(a);
-            if (Math.abs(x * c - z * s) <= .91 && z * c + x * s >= 0 && z * c + x * s <= 17)
+            int idx = second ? i + 6 : i;
+            double c = RAY_Z[idx], s = RAY_X[idx];
+            if (Math.abs(x * c - z * s) <= STAR_WIDTH && z * c + x * s >= 0 && z * c + x * s <= STAR_REACH)
                 return true;
         }
         return false;
@@ -434,7 +597,7 @@ final class Battle {
     static double breathAngle(double age) {
         double u = Math.clamp(age / 17.0, 0.0, 1.0);
         double s = u * u * u * (10.0 - 15.0 * u + 6.0 * u * u);
-        return Math.toRadians(-26.0 + 52.0 * s);
+        return Math.toRadians(FROST_SWEEP * (2 * s - 1));
     }
 
     private Battle() {

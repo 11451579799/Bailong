@@ -1,0 +1,25 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing true
+gamerule minecraft:advance_time false
+time set 1000
+gamemode creative @a
+setblock 0 109 0 minecraft:stone
+tp @a 0.5 110 0.5 0 0
+WAIT 800
+execute as @p at @s run jixue sanctum
+WAIT 800
+gamemode survival @a
+tp @a -4.8 111 11.9 135 -16
+WAIT 850
+RIM_TRIAL
+PIC rim-player
+gamemode spectator @a
+tp @a 17 137 -3 33 40
+WAIT 950
+PIC rim-rest
+kill @e[type=jixue:dragon_remains]
+gamemode survival @a
+tp @a -1.89 111 21.27 137 0
+WAIT 850
+CHIN_TRIAL
+PIC chin-rest

@@ -127,7 +127,7 @@ public final class DragonPart extends Entity {
         if (owner != null && owner.bodyScale() != bodyScale)
             applySlot(slotIndex);
         if (owner != null && owner.isAlive() && owner.flight != null && owner.flight.hasPose()) {
-            syncToCenter(owner.flight.partCenter(owner.position(), slotIndex));
+            syncToCenter(owner.flight.partCenter(owner.flight.solvedOrigin(), slotIndex));
         }
     }
 

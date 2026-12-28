@@ -186,6 +186,13 @@ public final class SelfTest {
         check(Battle.phase(.8F) == 1 && Battle.phase(.5F) == 2 && Battle.phase(.3F) == 3);
         check(Battle.cone(11, .99) && !Battle.cone(11, .1) && !Battle.cone(18, 1));
         check(!Battle.ring(2) && Battle.ring(6) && !Battle.ring(13));
+        check(Presentation.ringResponse(Move.RING, -4, 3.25) == Presentation.Response.CENTRE
+                && Presentation.ringResponse(Move.RING, 5, 12) == Presentation.Response.OUTSIDE
+                && Presentation.ringResponse(Move.RING, -2, 12.01) == Presentation.Response.SAFE);
+        check(Presentation.ringResponse(Move.PETAL, -4, Battle.INNER) == Presentation.Response.EXIT
+                && Presentation.ringResponse(Move.PETAL, 17, Battle.INNER) == Presentation.Response.SAFE
+                && Presentation.ringResponse(Move.PETAL, 17, 6) == Presentation.Response.CENTRE
+                && Presentation.ringResponse(Move.PETAL, 17, 10) == Presentation.Response.OUTSIDE);
         check(!s.suitable(Battle.Move.DASH) && s.local(1) != null);
         chains();
         countersAndFaults();
@@ -200,12 +207,77 @@ public final class SelfTest {
     }
 
     private static void presentationEffects() {
+        check(Presentation.sinewPull(0, 120) == 0 && Presentation.sinewPull(-2, 120) == 0);
+        check(Presentation.sinewPull(9, 35) < 100 && Presentation.sinewPull(3.99, 120) < 100);
+        check(Presentation.sinewPull(4, 36) == 100 && Presentation.sinewPull(7, 90) == 100);
+        check(Presentation.sinewPull(2, 180) == 50 && Presentation.sinewPull(7, 18) == 50);
+        int lastPull = 0;
+        for (int tick = 0; tick <= Presentation.DRAW_TICKS; tick++) {
+            int now = Presentation.sinewPull(6, tick);
+            check(now >= lastPull && now - lastPull <= 5 && Presentation.sinewStage(now) == tick / 12);
+            lastPull = now;
+        }
+        check(Presentation.sinewRecoil(0) == 0 && Presentation.sinewRecoil(Presentation.RECOIL_TICKS) == 1);
         check(Presentation.hudWidth(427, 0) == 427 && Presentation.hudWidth(740, 160) == 740);
         check(Presentation.hudWidth(427, 160) == 267 && Presentation.hudWidth(320, 160) == 160);
         check(Presentation.hudWidth(560, 160) / 2 + 156 <= 560 - 160);
         int packed = Presentation.packCue(42, Presentation.SHATTER);
         check(Presentation.cueSeq(packed) == 42 && Presentation.cueKind(packed) == Presentation.SHATTER);
         check(Presentation.cuePriority(Presentation.DEATH) > Presentation.cuePriority(Presentation.EXECUTION));
+        check(Presentation.cuePriority(Presentation.FALLING) > Presentation.cuePriority(Presentation.EXECUTION));
+        check(Presentation.remnant(87, 88, .21) == 1 && Presentation.remnant(87, 88, .35) == 0);
+        check(Presentation.remnant(0, 88, .63) == 1 && Presentation.remnant(0, 88, .85) == 0);
+        check(Presentation.VICTORY_TICK > 160 && Presentation.VICTORY_TICK < Presentation.DEATH_TICKS - 40);
+        check(Presentation.cyclone(-72) == 0 && Presentation.cyclone(0) == 1
+                && Presentation.cyclone(Battle.SLAM) == 1 && Presentation.cyclone(Battle.SLAM + 30) == 0);
+        check(Presentation.eclipseResponse(-14, 3.95, 0, 0) == Presentation.Response.OUT);
+        check(Presentation.eclipseResponse(-14, 7, 0, 0) == Presentation.Response.GALE);
+        check(Presentation.eclipseResponse(6, 5, 0, 0) == Presentation.Response.IN);
+        check(Presentation.eclipseResponse(6, 9, 0, 0) == Presentation.Response.AWAY);
+        check(Presentation.eclipseResponse(6, 11.3, 0, 0) == Presentation.Response.HOLD);
+        check(Presentation.eclipseResponse(44, 0, 0, 0) == Presentation.Response.JUMP);
+        check(Presentation.eclipseResponse(44, 11, 0, 0) == Presentation.Response.NONE);
+        check(Presentation.eclipseResponse(48, 11, 0, 0) == Presentation.Response.BRACE);
+        check(Presentation.eclipseResponse(58, 0, 0, 12) == Presentation.Response.JUMP);
+        check(Presentation.eclipseResponse(69, 0, 0, 12) == Presentation.Response.STEP);
+        check(Presentation.eclipseResponse(69, 0, 1, 12) == Presentation.Response.CLEAR);
+        check(Presentation.eclipseResponse(76, 0, 0, 12) == Presentation.Response.NONE);
+        check(!Battle.columnOpen(47.9) && Battle.columnOpen(48) && Battle.columnOpen(75.9) && !Battle.columnOpen(76));
+        check(Presentation.eclipseResponse(23, 0, 0, 7, 1) == Presentation.Response.IN);
+        check(Presentation.eclipseResponse(42, 0, 0, 7, 1) == Presentation.Response.SHELTER);
+        check(Presentation.eclipseResponse(56, 0, 0, 2, 1) == Presentation.Response.RISE);
+        check(Presentation.eclipseResponse(56, 0, 1, 3.25, 0) != Presentation.Response.RISE);
+        check(Presentation.eclipseResponse(56, 0, 3, 0, 0) != Presentation.Response.RISE);
+        check(Presentation.eclipseResponse(76, 0, 0, 7, 1) == Presentation.Response.NONE);
+        check(Presentation.clawResponse(0, 10, 0) == Presentation.Response.BRACE);
+        check(Presentation.clawResponse(7, 10, 0) == Presentation.Response.JUMP);
+        check(Presentation.clawResponse(7, 10, .65) == Presentation.Response.NONE);
+        check(Presentation.clawResponse(18, 1, 0) == Presentation.Response.JUMP);
+        check(Presentation.clawResponse(22, 10, 0) == Presentation.Response.BRACE);
+        check(Presentation.clawResponse(29, 10, 0) == Presentation.Response.JUMP);
+        check(Presentation.clawResponse(39, 10, 0) == Presentation.Response.NONE);
+        check(Presentation.clawResponse(20, 20, 0) == Presentation.Response.NONE);
+        // Second claw passes a standing eye from the half-slab beside the altar.
+        check(Presentation.iceScale(.20, -1.05, .22, .56, 1.17, .29) == 0);
+        check(Presentation.iceScale(1.5, -1.05, 0, .56, 1.17, .29) < .15);
+        check(Presentation.iceScale(3, -1.05, 0, .56, 1.17, .29) == 1);
+        check(Presentation.iceScale(0, -5, 0, .56, 1.17, .29) == 1);
+        check(Presentation.iceScale(0, 3, 0, .56, 1.17, .29) == 1);
+        check(Presentation.iceScale(0, -1.05, 1.5, .56, 1.17, -.29)
+                == Presentation.iceScale(1.5, -1.05, 0, .56, 1.17, .29));
+        for (int k = 0; k < 6; k++) {
+            check(Presentation.leader(-39 + k * 4, k) == 1 && Presentation.leader(-35 + k * 4, k) == 0);
+            check(Presentation.leader(30, k) == 0);
+        }
+        for (int i = 0; i < 88; i++) {
+            float prior = 1;
+            for (int j = 0; j <= Presentation.DEATH_TICKS; j++) {
+                float k = Presentation.remnant(i, 88, (double) j / Presentation.DEATH_TICKS);
+                if (k < 0 || k > prior || prior - k > .08f)
+                    throw new AssertionError("Death dissolve discontinuity at link " + i);
+                prior = k;
+            }
+        }
         check(Presentation.cuePriority(Presentation.PYLON_SNARE) > Presentation.cuePriority(Presentation.SHATTER));
         check(Presentation.cuePriority(Presentation.SHATTER) > Presentation.cuePriority(Presentation.CRIT_HEAD));
         check(Presentation.distanceFalloff(0, 48) == 1.0 && Presentation.distanceFalloff(48, 48) == 0.0);
@@ -245,10 +317,16 @@ public final class SelfTest {
 
         hud.syncStance(80, 0, 0.4);
         check(hud.smoothStance > 0.7 && hud.smoothStance <= 0.81);
+        hud.triggerCue(Presentation.FALLING, true);
+        hud.advanceEffects(.1, 3, false, false);
+        check(hud.currentFlashAlpha() > 0 && hud.currentFlashAlpha() < .36 && !hud.bannerVictory);
+        for (int i = 0; i < 12; i++)
+            hud.advanceEffects(.1, 3, false, false);
         hud.triggerCue(Presentation.DEATH, true);
         hud.advanceEffects(0.5, 3, false, false);
         check(hud.bannerVictory && hud.bannerAlpha() > 0.8 && hud.bannerLineExpand() > 0.95);
-        check(hud.currentFlashAlpha() > 0.0 && hud.currentFlashAlpha() < 0.36);
+        check(hud.currentFlashAlpha() == 0 && hud.bannerTitle.equals("长 风 止 息"));
+        check(Presentation.REST_TICK < Presentation.VICTORY_TICK && Presentation.REST_TICK + 45 < Presentation.DEATH_TICKS);
         for (int i = 0; i < 50; i++)
             hud.advanceEffects(0.1, 3, false, false);
         check(hud.bannerAlpha() == 0.0 && hud.currentFlashAlpha() == 0.0);
@@ -289,9 +367,40 @@ public final class SelfTest {
             }
         }
 
+        for (boolean broken : new boolean[]{false, true}) {
+            float arrowEye = CombatMechanics.projectileDamage(8, true, true, broken, true);
+            float arrowHead = CombatMechanics.projectileDamage(8, true, false, broken, true);
+            check(arrowEye > arrowHead && arrowHead > CombatMechanics.projectileDamage(8, false, false, broken, true));
+            check(arrowEye < 8 * CombatMechanics.hitMultiplier(true, true, broken, true));
+        }
+        check(CombatMechanics.projectileDamage(4, true, true, false, false) == 4 * 1.8F);
+        check(CombatMechanics.projectileDamage(8, true, true, true, true) == 18F);
+        // The TAS hit the exposed eye with two Power V criticals for 21 and 23 raw.
+        check(CombatMechanics.projectileDamage(21, true, true, true, true) == 31F);
+        check(CombatMechanics.projectileDamage(23, true, true, true, true) == 33F);
+        check(CombatMechanics.projectileDamage(23, false, false, true, true) == 23F);
+        float followUp = CombatMechanics.hitMultiplier(true, true, true, true, true);
+        check(followUp == 2.75F && 8 * followUp > CombatMechanics.projectileDamage(8, true, true, true, true));
+        check(CombatMechanics.hitMultiplier(true, true, false, true, true) == 2.4F);
+        float normal = CombatMechanics.pressureBonus(12, 2, 3, false, false, 1);
+        float repeat = CombatMechanics.pressureBonus(12, 2, 3, false, true, 1);
+        float eating = CombatMechanics.pressureBonus(12, 2, 3, true, false, 1);
+        check(normal > 0 && normal < repeat && repeat < eating);
+        check(eating == CombatMechanics.pressureBonus(12, 2, 3, true, true, 1));
+        check(eating == 12F * .60F);
+        check(CombatMechanics.pressureBonus(12, 2, 3, true, true, .5F) < eating);
+        check(CombatMechanics.pressureBonus(12, 9, 3, true, true, 1) == 0);
+        check(CombatMechanics.pressureBonus(0, 0, 3, true, true, 0) == 0);
+
         // Creative combat mechanics: chained parry, pearl disruption, aerial plunge, jump-evade
         var tracker = new CombatMechanics.ExchangeTracker();
         UUID player = UUID.randomUUID();
+        check(!tracker.underPressure(player, 5));
+        tracker.struck(player, 5);
+        check(tracker.underPressure(player, 45) && !tracker.underPressure(player, 46));
+        check(!tracker.underPressure(UUID.randomUUID(), 10));
+        tracker.removeAbsentPlayers(player::equals);
+        check(!tracker.underPressure(player, 10));
         var p1 = tracker.recordParry(player, 100);
         check(!p1.chained() && p1.chainCount() == 1 && p1.riposteDamage() == CombatMechanics.PARRY_RIPOSTE_BASE_DAMAGE
                 && p1.bonusStance() == 0);
@@ -324,7 +433,13 @@ public final class SelfTest {
         check(CombatMechanics.isFrostAspect(Move.FROST) && CombatMechanics.isLightningAspect(Move.THUNDER));
 
         check(Presentation.warningTicks(null, -2) == 0);
+        check(Presentation.eclipseResponse(-45, 1, 0, 0) == Presentation.Response.NONE
+                && Battle.eyeOpen(-45) && Presentation.eclipseResponse(-25, 9, 0, 0) == Presentation.Response.GALE);
+        check(Presentation.clawResponse(-18, 3, 0) == Presentation.Response.NONE);
         for (Move move : Move.values()) {
+            int lead = Presentation.warningLead(move);
+            check(lead >= 12 && lead <= 24 && Presentation.warningTicks(move, -lead - 1) == 0
+                    && Presentation.warningTicks(move, -lead) == lead);
             check(Presentation.warningTicks(move, -7) == 7 && !Presentation.evadeHint(move, -7).isBlank());
             for (int t = 0; t < move.duration(); t++) {
                 int ahead = Presentation.warningTicks(move, t);
@@ -387,6 +502,28 @@ public final class SelfTest {
 
         check(!tracker.startSpineRide(player, -1) && !tracker.startSpineRide(player, 10));
         check(tracker.startSpineRide(player, 4) && !tracker.spineRide(player).atSkull());
+        check(tracker.hasRiders() && !tracker.spineRide(player).execute(true, first));
+        var rider = new CombatMechanics.SpineRideState(9);
+        for (int t = 1; t <= 46; t++) {
+            rider.ticks = t;
+            double progress = rider.advance(true, true, false, false);
+            double slot = rider.partSlot - progress;
+            if (Math.abs(slot - (9 - Math.max(0, t - 6) / 5.)) > .001)
+                throw new AssertionError("Uneven climb at tick " + t);
+        }
+        check(rider.atSkull() && !rider.ready());
+        var paused = new CombatMechanics.SpineRideState(6);
+        for (int i = 0; i < 20; i++) {
+            paused.ticks++;
+            check(paused.advance(false, false, true, false) == 0 && paused.partSlot == 6);
+        }
+        check(paused.side == 1);
+        for (int i = 0; i < 3; i++)
+            paused.advance(false, true, false, true);
+        check(paused.side == -1 && paused.advance(false, false, false, false) == .5);
+        check(!rider.execute(true, first) && rider.ready() && !rider.execute(true, first));
+        check(!rider.execute(false, second) && !rider.ready());
+        check(!rider.execute(true, first) && rider.execute(true, second));
         tracker.spineRide(player).partSlot = 1;
         check(tracker.spineRide(player).atSkull() && tracker.endSpineRide(player) != null);
         check(tracker.startSpineRide(player, 9) && tracker.startReversal(player, false, null));
@@ -398,11 +535,32 @@ public final class SelfTest {
         var cols = tracker.tickUpdrafts();
         check(cols.size() == 1 && cols.getFirst().contains(11.5, 68.0, 10.5)
                 && !cols.getFirst().contains(20.0, 68.0, 10.5));
+        var updraft = cols.getFirst();
+        check(updraft.lift(64, false, false, false) == 0 && updraft.lift(64, true, true, false) == 0);
+        check(updraft.lift(64, true, false, true) == .44 && updraft.lift(64, true, false, false) == .56);
+        check(updraft.lift(69, true, false, true) > 0 && updraft.lift(69, true, false, true) < .15);
+        check(updraft.lift(70, true, false, true) == 0 && updraft.lift(70, true, false, false) > 0);
+        tracker.spawnUpdraft(12, 64, 10, true);
+        cols = tracker.tickUpdrafts();
+        check(!cols.getFirst().charged && cols.getLast().charged);
+        for (int i = 1; i < CombatMechanics.STORM_UPDRAFT_TICKS; i++)
+            cols = tracker.tickUpdrafts();
+        check(cols.size() == 1 && cols.getFirst() == updraft);
 
         check(CombatMechanics.frostShatterDamage(6.0F, 1) == 6.0F
                 && CombatMechanics.frostShatterDamage(6.0F, 3) == 11.0F);
 
         // M2: Deterministic Cloudsea Sanctum region chunk placement
+        for (Move m : Move.values()) {
+            check(!CombatMechanics.canSnare(false, false, m, -1));
+            check(!CombatMechanics.canSnare(false, false, m, 0));
+        }
+        check(!CombatMechanics.canSnare(false, false, null, 0));
+        check(!CombatMechanics.canSnare(false, true, Move.DASH, -1));
+        check(!CombatMechanics.canSnare(false, true, Move.WAVE, 0));
+        check(CombatMechanics.canSnare(false, true, Move.DASH, 10));
+        check(CombatMechanics.canSnare(true, false, Move.WAVE, 0));
+        check(!CombatMechanics.canSnare(true, false, Move.ECLIPSE, Battle.SLAM));
         check(CombatMechanics.tetherAvailable(Move.ECLIPSE, 35));
         check(Battle.gale(-21, 10) > .16 && Battle.gale(-21, 5) == 0 && Battle.gale(-21, 24) == 0);
         check(Battle.gale(-32, 10) == 0 && Battle.gale(-10, 10) == 0 && Battle.gale(0, 10) == 0);
@@ -429,7 +587,23 @@ public final class SelfTest {
             check(used.contains(net.minecraft.core.BlockPos.asLong(0, 72, sign * 48)));
             check(used.contains(net.minecraft.core.BlockPos.asLong(23, 38, sign * 48)));
         }
-        check(PursuitPath.orbitHeight(1, false, -1) == 16 && PursuitPath.orbitHeight(3, true, 1) == 32);
+        check(PursuitPath.orbitHeight(1, false, -1) == 22 && PursuitPath.orbitHeight(3, true, 1) == 36);
+        for (int phase = 1; phase <= 3; phase++) {
+            for (double gap : new double[] { 0, 3.5, 12.5, 21 }) {
+                Vec3 p = new Vec3(gap, 112, 0);
+                Vec3 target = new Vec3(0, 111, 0);
+                Vec3 frost = PursuitPath.spellAnchor(p, target, 80, 111, true, phase, false);
+                Vec3 ring = PursuitPath.spellAnchor(p, target, 80, 111, false, phase, true);
+                check(frost.y >= 129 && frost.horizontalDistance() >= 12 && frost.horizontalDistance() <= Battle.FROST_REACH);
+                check(ring.y >= 132 && Battle.ring(ring.horizontalDistance()));
+            }
+            for (Move previous : new Move[] { Move.DASH, Move.WAVE, Move.TAIL, Move.LANCE, Move.ECLIPSE }) {
+                var state = duel(phase, 9, previous);
+                check(!state.local(3).lowPass());
+                check(!new Battle.Chain().next(state, 4, Move.TAIL, false, false, false,
+                        false, false, false).lowPass());
+            }
+        }
         check(PursuitPath.descentSpeed(24, 14) > 1.5 && PursuitPath.descentSpeed(1, 10) == 0);
         var doomed = new HashSet<Long>();
         int order = -1;
@@ -441,6 +615,16 @@ public final class SelfTest {
         }
         check(doomed.contains(net.minecraft.core.BlockPos.asLong(-12, 19, -37)));
         check(doomed.contains(net.minecraft.core.BlockPos.asLong(45, 53, 0)));
+        int top = RuinLayout.TOP;
+        var rim = RuinLayout.brokenRim();
+        check(rim.length > 128 && rim.length < 1500);
+        for (var c : rim) {
+            var p = c.offset();
+            if (p.getY() > top || p.getY() < 44 || Math.abs(p.getZ()) < 47
+                    || !used.contains(p.asLong()) || doomed.contains(p.asLong()))
+                throw new AssertionError("Unsafe celestial wheel fracture " + p);
+            top = p.getY();
+        }
         check(!doomed.contains(net.minecraft.core.BlockPos.asLong(0, 59, -45)));
         check(!RuinLayout.fragileWall(21, 1, 0) && RuinLayout.fragileWall(-14, 1, -38)
                 && !RuinLayout.fragileWall(-14, -1, -38));
@@ -460,8 +644,28 @@ public final class SelfTest {
         check(RuinLayout.shockDelay(parapet, 0, 0, 0, true) > RuinLayout.shockDelay(parapet.below(), 0, 0, 0, true));
         var slide = new net.minecraft.world.phys.Vec3(20, 4, 0);
         var zero = net.minecraft.world.phys.Vec3.ZERO;
-        check(PursuitPath.fallTarget(slide, zero).equals(slide));
-        check(PursuitPath.fallTarget(slide.add(0, 26, 0), zero).x == 7);
+        check(PursuitPath.fallTarget(slide, zero, 0, Flight.ASCENDED).equals(slide));
+        for (float scale : new float[] {Flight.STANDARD, Flight.ASCENDED}) {
+            check(Math.abs(PursuitPath.fallTarget(slide.add(0, 26, 0), zero, 0, scale).x - 5.5 * scale) < .001);
+            check(Math.abs(PursuitPath.fallTarget(zero, zero, 0, scale).horizontalDistance() - 5.5 * scale) < .001);
+            var tower = zero.add(-9.79, 27, 8.09);
+            var west = zero.add(-19, 0, 0);
+            var spot = PursuitPath.courtLanding(tower, zero, west, scale,
+                    p -> Math.abs(p.x) < 7.5 && Math.abs(p.z) < 7.5);
+            check(spot != null && spot.y == 0 && spot.x < 0 && spot.z > 0);
+            check(spot.distanceTo(west) > scale * 5.5 && spot.distanceTo(tower.horizontal()) < 6);
+            check(PursuitPath.courtLanding(spot, zero, west, scale, p -> true).distanceTo(spot) < .001);
+            check(PursuitPath.courtLanding(tower, zero, west, scale, p -> false) == null);
+            var near = PursuitPath.courtLanding(tower, zero, spot, scale, p -> p.lengthSqr() < 64);
+            check(near.distanceTo(spot) >= scale * 5.5);
+        }
+        check(PursuitPath.clawVault(2) == 0 && PursuitPath.clawVault(22) == 0);
+        check(PursuitPath.clawVault(12) > 10);
+        for (int t = 2; t < 22; t++)
+            check(Math.abs(PursuitPath.clawVault(t + 1) - PursuitPath.clawVault(t)) < 1.7);
+        var perch = PursuitPath.duelLanding(new Vec3(22, 6, 0), zero, 1, 111);
+        check(perch.y == 111.62 && perch.x == 3.8 && perch.z == 2.2);
+        check(PursuitPath.duelLanding(zero, zero, -1, 111).x == 2.2);
         var rush = new net.minecraft.world.phys.Vec3(1.6, 0, 0);
         check(PursuitPath.brake(rush, rush.scale(-1), false, 1.4).x
                 > PursuitPath.brake(rush, rush.scale(-1), false, 1.2).x);
@@ -815,6 +1019,28 @@ public final class SelfTest {
         c.finish(true, false, true, false, false);
         check(choose(c, 1, Move.TAIL, null) == Move.WAVE && c.step() == Battle.Link.LANDING);
         c.reset();
+        check(choose(c, 1, null, Move.DASH) == Move.DASH);
+        c.finish(true, false, false, false, false);
+        check(choose(c, 1, Move.DASH, null) == Move.TAIL);
+        c.finish(true, false, false, false, false);
+        check(!c.pending() && c.rest(false) > 0);
+        for (int reason = 0; reason < 3; reason++) {
+            c.reset();
+            check(choose(c, 1, null, Move.DASH) == Move.DASH);
+            c.finish(false, false, false, false, false);
+            check(c.next(duel(1, 9, Move.DASH), 2, null, false, reason == 0, reason == 1, reason == 2,
+                    false, false) == Move.HAIL);
+        }
+        c.reset();
+        Move airborne = null;
+        for (Move spell : new Move[] { Move.FROST, Move.HAIL, Move.RING }) {
+            check(c.next(duel(1, 20, airborne), 3, spell, false, false, false, false, false, false) == spell);
+            c.finish(false, false, false, false, false);
+            airborne = spell;
+        }
+        check(c.next(duel(1, 20, airborne), 4, null, false, false, false, false, false, false) == Move.WAVE);
+        check(c.step() == Battle.Link.OPEN && c.windup(false) == Move.WAVE.wind);
+        c.reset();
         check(c.next(duel(2, 9, null), 1, null, false, true, false, false, false, false) == Move.DASH);
         c.finish(false, false, false, false, false);
         check(choose(c, 2, Move.DASH, null) == Move.LANCE);
@@ -826,6 +1052,29 @@ public final class SelfTest {
         c.finish(true, false, false, false, false);
         check(!c.pending() && c.rest(false) >= 40);
         check(c.next(duel(3, 8, null), 3, null, false, false, false, true, false, false) == Move.WAVE);
+        check(c.challenge() == Move.ECLIPSE && c.windup(true) >= 42);
+        c.finish(false, true, false, false, true);
+        check(!c.pending() && c.rest(true) >= 32);
+        c.reset();
+        choose(c, 3, null, Move.PETAL);
+        c.finish(true, false, false, false, false);
+        check(c.pending());
+        c.holdStorm();
+        check(!c.pending());
+        check(!Battle.lastStand(0) && Battle.lastStand(.14F) && !Battle.lastStand(.141F));
+        check(!CombatMechanics.braceForDuel(3, false, 34, 81.968F / 480));
+        check(CombatMechanics.braceForDuel(3, false, 21, 40.568F / 480));
+        check(CombatMechanics.braceForDuel(3, false, 1, .001F));
+        check(!CombatMechanics.braceForDuel(3, false, 0, .08F));
+        check(!CombatMechanics.braceForDuel(3, true, 68, .08F));
+        check(!CombatMechanics.braceForDuel(2, false, 68, .08F));
+        Move[] duel = {Move.DASH, Move.TAIL, Move.LANCE, Move.WAVE};
+        for (int beat = 0; beat < 8; beat++) {
+            check(c.duel(duel(3, 9, beat == 0 ? null : duel[(beat - 1) & 3]), beat) == duel[beat & 3]);
+            check(c.windup(true) >= 26 && c.step() == Battle.Link.DUEL);
+            c.finish(true, false, false, false, true);
+            check(!c.pending() && c.rest(true) >= 28);
+        }
         c.reset();
         choose(c, 3, null, Move.STAR);
         c.finish(false, false, false, true, false);

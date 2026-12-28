@@ -124,8 +124,10 @@ public final class JixueClient implements ClientModInitializer {
         } catch (IOException | IllegalArgumentException e) {
             System.getLogger("jixue").log(System.Logger.Level.WARNING, "Using auto for " + SKIN_FILE, e);
         }
-        renderer(ModEntities.DRAGON, Portrait::new);
+        renderer(ModEntities.DRAGON, Portrait<WhiteDragon>::new);
+        renderer(ModEntities.REMAINS, Portrait<DragonRemains>::new);
         renderer(ModEntities.PART, NoopRenderer::new);
+        renderer(ModEntities.STORM_EYE, NoopRenderer::new);
         renderer(ModEntities.SKY_PEARL, ctx -> new JixueRenderers.OrbRenderer<>(ctx, false));
         renderer(ModEntities.STORM_WISP, ctx -> new JixueRenderers.OrbRenderer<>(ctx, true));
         blockRenderer(ModBlocks.ALTAR_ENTITY, JixueRenderers.AltarRenderer::new);
@@ -149,6 +151,8 @@ public final class JixueClient implements ClientModInitializer {
         ClientPlayNetworking.registerGlobalReceiver(FrostPattern.TYPE, (pattern, context) -> {
             var player = context.player();
             var level = player.level();
+            if (pattern.shape() == FrostPattern.Shape.BOLT)
+                BossAtmosphere.strike(pattern.center(), level.getGameTime());
             var random = level.getRandom();
             pattern.draw(player.blockPosition(), (style, point) -> {
                 ParticleOptions particle = switch (style) {
@@ -186,6 +190,9 @@ public final class JixueClient implements ClientModInitializer {
             } else if (stack.is(ModItems.ASTROLABE)) {
                 lines.add(Component.literal("§7观星测脉，循霜赴阙。"));
                 lines.add(Component.literal("§3右键寻台，手持持续导航，收起停止。"));
+            } else if (stack.is(ModItems.DRAGON_SINEW)) {
+                lines.add(Component.translatable("tip.jixue.sinew.aim").withStyle(net.minecraft.ChatFormatting.GOLD));
+                lines.add(Component.translatable("tip.jixue.sinew.glide").withStyle(net.minecraft.ChatFormatting.DARK_AQUA));
             } else if (stack.is(ModItems.FROST_SCALE)) {
                 lines.add(Component.literal("§7白龙逆鳞寒片，锻造霜雷神兵之基。"));
             } else if (stack.is(ModItems.THUNDER_HORN)) {
@@ -202,7 +209,7 @@ public final class JixueClient implements ClientModInitializer {
             } else if (stack.is(ModBlocks.FROST_ALTAR.asItem())) {
                 lines.add(Component.literal("§7供奉唤龙玉/天劫玉简的霜天祭坛，铭刻试炼战绩。"));
             } else if (stack.is(ModBlocks.STORM_PYLON.asItem())) {
-                lines.add(Component.literal("§7引白龙落雷劈中以充能，双碑之间拉起「锁龙雷链」。"));
+                lines.add(Component.literal("§7落雷充能。双碑亮起后潜行空手鸣碑，引龙扑入雷链。"));
             } else if (stack.is(ModBlocks.DRAGON_TROPHY.asItem())) {
                 lines.add(Component.literal("§6天劫真龙讨伐印记，置地呈现星盘浮珠奇景。"));
             }
@@ -434,10 +441,11 @@ public final class JixueClient implements ClientModInitializer {
         float[] partReach;
         ItemStackRenderState[] parts;
         ItemStackRenderState lids;
+        final Matrix4f lidTransform = new Matrix4f();
         ItemStackRenderState[] horns;
         int severed;
         BakedLayer[] batch;
-        float lid, fade, ox, oy, oz, pearlScale;
+        float lid, death, ox, oy, oz, pearlScale, whiskerFlex;
         int bodyLight, faceLight;
 
         int lightFor(int part) {
@@ -446,7 +454,35 @@ public final class JixueClient implements ClientModInitializer {
             return part == Flight.HEAD || part <= 6 ? faceLight : bodyLight;
         }
 
-        boolean hurt;
+        private float[] clearance;
+        private boolean closeView;
+
+        void clearView(boolean riding) {
+            if (clearance == null)
+                clearance = new float[Flight.LINKS];
+            var camera = Minecraft.getInstance().gameRenderer.mainCamera().position();
+            spine.clearView(clearance, camera.x - x - ox,
+                    camera.y - y - oy - Flight.RENDER_Y_OFFSET * spine.scale(), camera.z - z - oz, riding);
+            closeView = true;
+        }
+
+        float remaining(int part, boolean shadow) {
+            if (death <= .24f && (!closeView || shadow))
+                return 1;
+            int link = part == Flight.HEAD || part == Flight.PEARL ? 0 : Flight.attach[part];
+            float remnant = Presentation.remnant(link, Flight.LINKS, death);
+            return closeView && !shadow && link >= 0 && link < Flight.LINKS
+                    ? Math.min(remnant, clearance[link]) : remnant;
+        }
+
+        void flexWhisker(PoseStack.Pose pose, int part, Quaternionf rotation) {
+            var root = Flight.pivotRef(part);
+            pose.translate(root.x(), root.y(), root.z());
+            pose.rotate(rotation.rotationXYZ(whiskerFlex, (part == 5 ? 1 : -1) * whiskerFlex * .55f, 0));
+            pose.translate(-root.x(), -root.y(), -root.z());
+        }
+
+        int overlay;
         FrostArt.Cue fx;
     }
 
@@ -475,22 +511,17 @@ public final class JixueClient implements ClientModInitializer {
         return Double.isFinite(reach) ? (float) reach : 6.0f;
     }
 
-    static final class Portrait extends EntityRenderer<WhiteDragon, Frame> {
-        private final ItemModelResolver items;
-        // The renderer is re-created on resource reload. Share only the immutable
-        // submeshes. Light, damage overlay and transforms remain per draw.
+    // The living dragon and its remains share the same immutable geometry for
+    // one resource reload. The hand-off must not rebuild all the quad batches.
+    private static final class DragonMeshes {
         private ItemStackRenderState[] cachedParts;
         private ItemStackRenderState cachedLids;
         private ItemStackRenderState[] cachedHorns;
         private BakedLayer[] cachedBatch;
         private float[] cachedReach;
         private DragonPalette pack, rendered;
-        // Reusable per-frame scratch buffers for coarse 8-bucket frustum culling
-        private final float[] bMinX = new float[CULL_BUCKETS], bMinY = new float[CULL_BUCKETS], bMinZ = new float[CULL_BUCKETS];
-        private final float[] bMaxX = new float[CULL_BUCKETS], bMaxY = new float[CULL_BUCKETS], bMaxZ = new float[CULL_BUCKETS];
-        private final org.joml.Vector3f lidScratch = new org.joml.Vector3f();
 
-        private ItemStackRenderState[] resolveParts(WhiteDragon dragon) {
+        private ItemStackRenderState[] resolveParts(ItemModelResolver items, Entity dragon) {
             if (pack == null)
                 pack = packPalette();
             DragonPalette selected = preference.resolve(pack);
@@ -524,10 +555,19 @@ public final class JixueClient implements ClientModInitializer {
             cachedParts = parts;
             return parts;
         }
+    }
+
+    static final class Portrait<T extends Entity> extends EntityRenderer<T, Frame> {
+        private static final Map<EntityRendererProvider.Context, DragonMeshes> CACHE = new java.util.WeakHashMap<>();
+        private final DragonMeshes meshes;
+        private final ItemModelResolver items;
+        private final float[] bMinX = new float[CULL_BUCKETS], bMinY = new float[CULL_BUCKETS], bMinZ = new float[CULL_BUCKETS];
+        private final float[] bMaxX = new float[CULL_BUCKETS], bMaxY = new float[CULL_BUCKETS], bMaxZ = new float[CULL_BUCKETS];
 
         Portrait(EntityRendererProvider.Context c) {
             super(c);
             items = c.getItemModelResolver();
+            meshes = CACHE.computeIfAbsent(c, ignored -> new DragonMeshes());
         }
 
         @Override
@@ -536,16 +576,54 @@ public final class JixueClient implements ClientModInitializer {
         }
 
         @Override
-        protected AABB getBoundingBoxForCulling(WhiteDragon dragon, float tick) {
-            return dragon.getBoundingBox().inflate(31 * Flight.SIZE * dragon.bodyScale());
+        protected AABB getBoundingBoxForCulling(T entity, float tick) {
+            if (entity instanceof DragonRemains body && body.markerOnly)
+                return entity.getBoundingBox().inflate(2);
+            float size = entity instanceof WhiteDragon d ? d.bodyScale() : Flight.ASCENDED;
+            return entity.getBoundingBox().inflate(31 * Flight.SIZE * size);
         }
 
         @Override
-        public void extractRenderState(WhiteDragon dragon, Frame f, float tick) {
-            super.extractRenderState(dragon, f, tick);
-            f.parts = resolveParts(dragon);
-            f.partReach = cachedReach;
-            f.batch = cachedBatch;
+        public void extractRenderState(T entity, Frame f, float tick) {
+            super.extractRenderState(entity, f, tick);
+            f.whiskerFlex = 0;
+            f.closeView = false;
+            if (entity instanceof DragonRemains body && (body.waiting() || body.markerOnly)) {
+                f.spine = null;
+                f.fx = body.markerOnly && f.distanceToCameraSq < 24 * 24 ? FrostArt.marker(body, tick) : null;
+                return;
+            }
+            f.parts = meshes.resolveParts(items, entity);
+            f.partReach = meshes.cachedReach;
+            f.batch = meshes.cachedBatch;
+            f.lids = meshes.cachedLids;
+            f.horns = meshes.cachedHorns;
+            if (entity instanceof DragonRemains body) {
+                f.spine = body.pose();
+                if (f.spine == null)
+                    return;
+                f.ox = f.oy = f.oz = 0;
+                f.severed = body.severed();
+                f.lid = 1;
+                Flight.lidTransform(f.lid, f.lidTransform);
+                f.overlay = OverlayTexture.NO_OVERLAY;
+                f.pearlScale = body.ascended() ? .94f : .90f;
+                int sky = body.ascended() ? 12 : 10, block = body.ascended() ? 9 : 8;
+                f.faceLight = celestialLight(f.lightCoords, sky, block + 2);
+                f.bodyLight = celestialLight(f.lightCoords, sky, block);
+                f.fx = FrostArt.remains(body, tick, f.spine, meshes.rendered == DragonPalette.JADE, f.bodyLight,
+                        IrisCompat.isShaderPackInUse(), f.distanceToCameraSq);
+                if (body.pull() > 0) {
+                    var line = f.fx.offering();
+                    f.whiskerFlex = (float) (body.released()
+                            ? .096 * Math.sin(line.recoil() * 13) * (1 - line.recoil())
+                            : .036 * line.pull() * Math.sin(f.fx.age() * 1.23));
+                }
+                f.death = (float) f.fx.fade();
+                f.clearView(false);
+                return;
+            }
+            WhiteDragon dragon = (WhiteDragon) entity;
             if (dragon.flight == null)
                 dragon.flight = new Flight(dragon.bodyScale());
             Flight.RenderFrame rf = dragon.flight.renderFrame(dragon, tick);
@@ -553,10 +631,17 @@ public final class JixueClient implements ClientModInitializer {
             f.ox = rf.ox();
             f.oy = rf.oy();
             f.oz = rf.oz();
-            f.lids = cachedLids;
-            f.horns = cachedHorns;
+            // Settle into the saved spine before the living entity is untracked.
+            if (dragon.remainsId() > 0 && dragon.level().getEntity(dragon.remainsId()) instanceof DragonRemains body
+                    && body.pose() != null) {
+                float t = (float) Presentation.smooth((dragon.deathTime + tick - Presentation.REST_TICK) / 45.);
+                f.spine = f.spine.settle(body.pose(), t);
+                f.ox += ((float) (body.getX() - dragon.getX()) - f.ox) * t;
+                f.oy += ((float) (body.getY() - dragon.getY()) - f.oy) * t;
+                f.oz += ((float) (body.getZ() - dragon.getZ()) - f.oz) * t;
+            }
             f.severed = dragon.severedHorns();
-            f.lid = dragon.flight.lid(tick);
+            f.lid = dragon.flight.lid(tick) * .19f;
             boolean engaged = dragon.isEngaged();
             boolean ascended = dragon.isAscended();
             boolean surging = dragon.flash() > 0 || dragon.posture() == Flight.ROARING
@@ -567,22 +652,34 @@ public final class JixueClient implements ClientModInitializer {
             f.faceLight = celestialLight(f.lightCoords, minSky, minBlock + 2);
             f.bodyLight = celestialLight(f.lightCoords, minSky, minBlock);
             f.fx = FrostArt.cue(dragon, tick, rf.smoothYaw(), rf.smoothClock(), f.ox, f.oy, f.oz, f.spine,
-                    rendered == DragonPalette.JADE, f.bodyLight, IrisCompat.isShaderPackInUse(), f.distanceToCameraSq);
+                    meshes.rendered == DragonPalette.JADE, f.bodyLight, IrisCompat.isShaderPackInUse(), f.distanceToCameraSq);
             double pulse = Math.sin((dragon.tickCount + tick) * (engaged ? 0.22 : 0.14));
             f.pearlScale = 0.90f + (engaged ? 0.055f : 0.035f) * (float) pulse
                     + (surging ? 0.075f : engaged ? 0.035f : 0f) + (ascended ? 0.04f : 0f);
-            f.hurt = dragon.hurtTime > 0;
-            f.fade = dragon.deathTime > 0 ? Math.max(.01F, 1 - (dragon.deathTime + tick) / 20F) : 1;
+            // A brief white impact keeps ivory scales and amber weak points readable under rapid hits.
+            f.overlay = dragon.hurtTime > 6 && dragon.isAlive()
+                    ? OverlayTexture.pack((dragon.hurtTime - 6) * .095f, false) : OverlayTexture.NO_OVERLAY;
+            f.death = dragon.remainsId() >= 0 ? 0 : (float) f.fx.fade();
+            if (dragon.deathTime > 0 || dragon.carryingRider())
+                f.clearView(dragon.deathTime == 0);
+            if (f.fx.fade() > 0)
+                f.lid = Math.max(f.lid, (float) Presentation.smooth((f.fx.fade() - .045) / .105));
+            if (f.lid > .015f)
+                Flight.lidTransform(f.lid, f.lidTransform);
         }
 
         @Override
         public void submit(Frame f, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
+            if (f.spine == null) {
+                if (f.fx != null && !IrisCompat.isRenderingShadowPass())
+                    FrostArt.submit(f.fx, pose, collector);
+                return;
+            }
             boolean shadowPass = IrisCompat.isRenderingShadowPass();
             pose.pushPose();
             pose.translate(f.ox, Flight.RENDER_Y_OFFSET * f.spine.scale() + f.oy, f.oz);
-            pose.scale(f.fade, f.fade, f.fade);
-            int overlay = f.hurt ? OverlayTexture.pack(0, true) : OverlayTexture.NO_OVERLAY;
-            if (f.spine != null) {
+            int overlay = f.overlay;
+            if (f.death < .84f) {
                 // Capture visibility by value. Deferred draws may run after other dragons submit.
                 final int visible;
                 var frustum = camera.cullFrustum;
@@ -596,8 +693,8 @@ public final class JixueClient implements ClientModInitializer {
                         if (i == Flight.HEAD || i == Flight.PEARL)
                             continue;
                         int b = cullBucket(i);
-                        float r = f.partReach[i] * f.spine.meshScale(i) * f.fade;
-                        float cx = f.spine.x(i) * f.fade, cy = f.spine.y(i) * f.fade, cz = f.spine.z(i) * f.fade;
+                        float r = f.partReach[i] * f.spine.meshScale(i);
+                        float cx = f.spine.x(i), cy = f.spine.y(i), cz = f.spine.z(i);
                         if (cx - r < bMinX[b])
                             bMinX[b] = cx - r;
                         if (cx + r > bMaxX[b])
@@ -644,12 +741,23 @@ public final class JixueClient implements ClientModInitializer {
                                 PartQuads pq = layer.parts[i];
                                 if (pq == null && i != Flight.HEAD)
                                     continue;
+                                float remnant = f.remaining(i, shadowPass);
+                                if (remnant < .01f)
+                                    continue;
                                 qi.setLightCoords(f.lightFor(i));
                                 partPose.set(basePose);
                                 partPose.translate(f.spine.x(i), f.spine.y(i), f.spine.z(i));
                                 partPose.rotate(f.spine.rotation(i, rotation));
                                 float size = f.spine.meshScale(i);
                                 partPose.scale(size, size, size);
+                                if ((i == 5 || i == 6) && f.whiskerFlex != 0)
+                                    f.flexWhisker(partPose, i, rotation);
+                                if (remnant < 1) {
+                                    var pivot = Flight.pivotRef(i);
+                                    float k = 1 - remnant;
+                                    partPose.translate(pivot.x() * k, pivot.y() * k, pivot.z() * k);
+                                    partPose.scale(remnant, remnant, remnant);
+                                }
                                 if (i == Flight.PEARL) {
                                     var pivot = Flight.pearlPivotRef();
                                     partPose.translate(pivot.x, pivot.y, pivot.z);
@@ -657,11 +765,9 @@ public final class JixueClient implements ClientModInitializer {
                                     partPose.translate(-pivot.x, -pivot.y, -pivot.z);
                                 }
                                 if (i == Flight.HEAD && drawLids && lidPq != null) {
-                                    var shift = new org.joml.Vector3f();
-                                    Flight.lidShiftInto(f.lid, shift);
                                     PoseStack.Pose lidPose = new PoseStack.Pose();
                                     lidPose.set(partPose);
-                                    lidPose.translate(shift.x, shift.y, shift.z);
+                                    lidPose.mulPose(f.lidTransform);
                                     lidPose.scale(Flight.ITEM_SCALE, Flight.ITEM_SCALE, Flight.ITEM_SCALE);
                                     if (lidPq.localTransform != null)
                                         lidPose.mulPose(lidPq.localTransform);
@@ -696,11 +802,22 @@ public final class JixueClient implements ClientModInitializer {
                     for (int i = 0; i < f.parts.length; i++) {
                         if (!drawPart(i, visible, shadowPass, farOrnaments))
                             continue;
+                        float remnant = f.remaining(i, shadowPass);
+                        if (remnant < .01f)
+                            continue;
                         pose.pushPose();
                         pose.translate(f.spine.x(i), f.spine.y(i), f.spine.z(i));
                         pose.rotate(f.spine.rotation(i, rotation));
                         float size = f.spine.meshScale(i);
                         pose.scale(size, size, size);
+                        if ((i == 5 || i == 6) && f.whiskerFlex != 0)
+                            f.flexWhisker(pose.last(), i, rotation);
+                        if (remnant < 1) {
+                            var pivot = Flight.pivotRef(i);
+                            float k = 1 - remnant;
+                            pose.translate(pivot.x() * k, pivot.y() * k, pivot.z() * k);
+                            pose.scale(remnant, remnant, remnant);
+                        }
                         if (i == Flight.PEARL) {
                             var pivot = Flight.pearlPivotRef();
                             pose.translate(pivot.x, pivot.y, pivot.z);
@@ -709,9 +826,8 @@ public final class JixueClient implements ClientModInitializer {
                         }
                         int partLight = f.lightFor(i);
                         if (i == Flight.HEAD && drawLids) {
-                            Flight.lidShiftInto(f.lid, lidScratch);
                             pose.pushPose();
-                            pose.translate(lidScratch.x, lidScratch.y, lidScratch.z);
+                            pose.last().mulPose(f.lidTransform);
                             pose.scale(Flight.ITEM_SCALE, Flight.ITEM_SCALE, Flight.ITEM_SCALE);
                             f.lids.submit(pose, collector, partLight, overlay, f.outlineColor);
                             pose.popPose();

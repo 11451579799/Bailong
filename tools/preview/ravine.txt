@@ -1,0 +1,30 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing true
+gamerule minecraft:advance_time false
+time set 1000
+gamemode creative @a
+tp @a 0.5 113 19.5 0 0
+WAIT 1100
+fill -40 98 -20 40 101 61 minecraft:stone
+fill -40 102 -20 40 105 61 minecraft:stone
+fill -40 106 -20 40 109 61 minecraft:stone
+fill -40 110 -20 40 110 61 minecraft:snow_block
+fill -40 111 -20 -12 120 61 minecraft:stone
+fill -11 111 -20 -9 114 61 minecraft:stone
+fill 17 111 -20 40 118 61 minecraft:stone
+tp @a 0.5 111 19.5 0 5
+effect give @a minecraft:resistance 120 4 true
+attribute @p minecraft:knockback_resistance base set 1
+gamemode survival @a
+execute as @p at @s run jixue ascended
+WAIT 3600
+fill -2 99 17 2 110 21 minecraft:air
+tp @a 0.5 99 19.5 0 -65
+RAVINE_TRIAL
+gamemode spectator @a
+tp @a -7 126 -10 -15 26
+WAIT 450
+PIC ravine
+FALL_TRIAL
+WAIT 450
+PIC ravine-rest

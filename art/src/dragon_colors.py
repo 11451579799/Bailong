@@ -11,6 +11,7 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from materials import BASE_UV, PALETTE_TILES, STYLES, UV, render_tile, surface
+from form import V, rot, rz
 
 ROOT = SRC.parents[1]
 ART = ROOT / 'art'
@@ -150,6 +151,25 @@ def _display():
     return views
 
 
+def _eyelids(sockets):
+    """Two non-emissive porcelain lids, fitted to the left and right eye sockets."""
+    result = []
+    for side, box in zip((-1, 1), sorted(sockets, key=lambda b: b['c'][2]), strict=True):
+        axes = rot(*box['a'])
+        unit = box['s'][0] / 10.21
+        # Local heights use the eye coordinates in long.face. The glints project
+        # further from the skull than the iris. Cover both with the moving shell.
+        for name, x, y, z, width, height, depth, angle in (
+                ('ivory', -.15, -.09, 2.64, 9.63, 3.86, 1.18, 0),
+                ('mist', -.12, -1.47, 2.98, 9.55, .64, .64, 1),
+                ('ink', -.25, -1.97, 2.94, 9.84, .69, .81, 3)):
+            center = V(box['c']) + axes(V(x, y, side * z)) * unit
+            size = V(width, height, depth) * unit
+            result.append(_dragon_element(dict(box, c=center, s=size, a=(axes @ rz(angle)).euler(),
+                                                n=name, mat=name, glow=0)))
+    return result
+
+
 def write_models(archive, part_count):
     """Build the two palettes directly from dragon.json, in flight.bin joint order."""
     def write(path, model):
@@ -166,7 +186,7 @@ def write_models(archive, part_count):
             'parent': 'jixue:item/' + key, 'textures': textures('jade')})
 
     groups = defaultdict(list)
-    body, lids = [], []
+    body, sockets = [], []
     branches = [[], []]
     antlers = 0
     for box in json.loads((ART / 'work/dragon.json').read_text('utf8')):
@@ -185,10 +205,11 @@ def write_models(archive, part_count):
         if key.startswith('01 Head/') and 'Chin' not in key:
             key = 'head'
         groups[key].append(element)
-        if box['n'] == 'Upper lid':
-            lids.append(element)
-    if len(groups) != part_count or len(lids) != 2 or antlers != 32:
+        if box['n'] == 'eyeSocket':
+            sockets.append(box)
+    if len(groups) != part_count or len(sockets) != 2 or antlers != 32:
         raise ValueError('Dragon cuboids do not match the flight rig')
+    lids = _eyelids(sockets)
 
     mesh('dragon', body, display=_display())
     write('items/dragon', {'model': {'type': 'minecraft:model', 'model': 'jixue:item/dragon_jade'}})

@@ -105,5 +105,32 @@
         "attenuation_distance": 48
       }
     ]
+  },
+  "entity.white_dragon.unbind": {
+    "subtitle": "subtitles.jixue.dragon.unbind",
+    "sounds": [
+      {
+        "name": "jixue:dragon/unbind",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "entity.white_dragon.body_fall": {
+    "subtitle": "subtitles.jixue.dragon.body_fall",
+    "sounds": [
+      {
+        "name": "jixue:dragon/body_fall",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "entity.white_dragon.strain": {
+    "subtitle": "subtitles.jixue.dragon.strain",
+    "sounds": [
+      {
+        "name": "jixue:dragon/strain",
+        "attenuation_distance": 16
+      }
+    ]
   }
 }

@@ -12,7 +12,7 @@ import zipfile
 sys.dont_write_bytecode = True
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
-RECORDINGS = ("DUEL", "REVEAL", "CIRCUIT", "BREACH")
+RECORDINGS = ("DUEL", "REVEAL", "CIRCUIT", "BREACH", "FALL", "SINEW", "INITIATIVE", "CHALLENGE", "ICE", "BLOOM")
 DEFAULT = """gamemode creative @a
 gamerule minecraft:mob_griefing false
 tp @a 0 110 0 0 -12
@@ -60,7 +60,7 @@ def main():
             line = raw.strip()
             if not line or line.startswith("#") or line == "QUIT":
                 continue
-            if (line in ("RELIC_TRIAL", "EYE_TRIAL", "HORN_TRIAL") or line.startswith("RUINS ")) and not args.fresh:
+            if (line.endswith("_TRIAL") or line.startswith("RUINS ")) and not args.fresh:
                 parser.error(f"{line} requires --fresh")
             if line.split()[0] in RECORDINGS:
                 if not args.fresh or not re.fullmatch(r"[A-Z]+ [A-Za-z0-9_-]+", line):
@@ -111,6 +111,7 @@ tutorialStep:none
 onboardAccessibility:false
 startedCleanly:true
 enableVsync:false
+inactivityFpsLimit:"minimized"
 maxFps:70
 maxFpsLowPower:45
 soundCategory_master:0.0

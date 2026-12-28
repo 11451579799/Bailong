@@ -49,6 +49,7 @@ final class FrostPatternTest {
             case SLAM -> 20;
             case ROAR -> 22;
             case FALL -> 32;
+            case BOLT -> 4;
             };
             check(points.size() == expected);
             check(points.stream().allMatch(p -> p.distanceTo(center) <= Math.hypot(radius, pattern.length()) + 1));

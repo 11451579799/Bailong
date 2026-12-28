@@ -37,11 +37,46 @@ final class CombatMechanics {
     }
 
     static float hitMultiplier(boolean head, boolean eye, boolean broken, boolean resting) {
+        return hitMultiplier(head, eye, broken, resting, false);
+    }
+
+    static float hitMultiplier(boolean head, boolean eye, boolean broken, boolean resting, boolean repeatEye) {
+        if (eye && broken)
+            return repeatEye ? 2.75F : 4.5F;
         if (eye)
-            return broken ? 4.5F : resting ? 2.4F : 1.8F;
+            return resting ? 2.4F : 1.8F;
         if (head)
             return broken ? 1.8F : resting ? 1.35F : 1F;
         return broken ? 1.35F : resting ? 1.15F : 1F;
+    }
+
+    // Preserve the projectile's own damage. Scale only the weak-point bonus
+    // with the first eight damage points so a Power crit cannot multiply twice.
+    static float projectileDamage(float raw, boolean head, boolean eye, boolean broken, boolean resting) {
+        float bonus;
+        if (eye)
+            bonus = broken ? 1.25F : resting ? .95F : .8F;
+        else if (head)
+            bonus = broken ? .30F : resting ? .15F : 0F;
+        else
+            bonus = 0F;
+        return raw + Math.min(8F, raw) * bonus;
+    }
+
+    // Only the remainder of the fall that crossed the duel threshold.
+    // Eye hits still bypass scale armour and can kill. A fresh parry in
+    // the duel earns full damage again.
+    static boolean braceForDuel(int phase, boolean duel, int stagger, float healthRatio) {
+        return phase == 3 && !duel && stagger > 0 && Battle.lastStand(healthRatio);
+    }
+
+    // A smaller second hit in the same tick is discarded by vanilla's damage
+    // cooldown. Fold a bounded share of the protection shortfall into one hit.
+    static float pressureBonus(float raw, float protectedDamage, float target, boolean consuming,
+            boolean repeated, float scale) {
+        float risk = consuming ? 3.5F : repeated ? 1.75F : 0F;
+        float shortfall = (target + risk) * scale - protectedDamage;
+        return Math.clamp(shortfall * 1.75F, 0F, raw * .60F);
     }
 
     // 1. Consecutive Perfect Shield Deflect (照返反噬)
@@ -83,8 +118,10 @@ final class CombatMechanics {
 
     // 7. Arena Updraft Columns (寒风上升气流柱 - tall enough to challenge the soaring sky dragon)
     static final int UPDRAFT_LIFETIME_TICKS = 165;
+    static final int STORM_UPDRAFT_TICKS = 100;
     static final double UPDRAFT_RADIUS = 3.2;
     static final double UPDRAFT_HEIGHT = 16.0;
+    static final double BORROW_HEIGHT = 2.5;
 
     // 8. Sovereign Combat Difficulty: Posture Recovery, Passive Shield Break, Elemental Pierce & Predictive Lead
     static int postureDecayPerSecond(int phase, boolean ascended) {
@@ -171,6 +208,7 @@ final class CombatMechanics {
     /** Active mid-air lightning reversal charge held by a player. */
     static final class ReversalState {
         int remainingTicks;
+        boolean borrowed;
         final boolean mirrorBoosted;
         private final SwingDescription catchSwing;
 
@@ -192,15 +230,53 @@ final class CombatMechanics {
 
     /** Active spine-ride grapple state tracking a player running up the dragon's 16-part back. */
     static final class SpineRideState {
-        int partSlot;
-        int ticks;
+        int partSlot, ticks;
+        int reelTicks, reelSide, side;
+        private int step, lean;
+        private boolean armed;
+        private SwingDescription arrival;
 
         SpineRideState(int partSlot) {
-            this.partSlot = partSlot;
+            this.partSlot = Math.max(1, partSlot);
         }
 
         boolean atSkull() {
             return partSlot <= 1;
+        }
+
+        double advance(boolean duel, boolean forward, boolean left, boolean right) {
+            // A short deliberate lean commits the side. Releasing the key
+            // holds the choice while the player lines up a swing.
+            if (left != right) {
+                lean = left ? Math.max(0, lean) + 1 : Math.min(0, lean) - 1;
+                if (Math.abs(lean) >= 3)
+                    side = Integer.signum(lean);
+            } else
+                lean = 0;
+            int duration = duel ? 5 : 6;
+            if (ticks <= 6 || atSkull())
+                return 0;
+            if (forward && ++step >= duration) {
+                partSlot--;
+                step = 0;
+            }
+            return (double) step / duration;
+        }
+
+        boolean ready() {
+            return armed;
+        }
+
+        boolean execute(boolean close, SwingDescription swing) {
+            if (!atSkull() || !close) {
+                armed = false;
+                return false;
+            }
+            if (!armed) {
+                arrival = swing;
+                armed = true;
+            }
+            return swing != null && swing != arrival;
         }
     }
 
@@ -208,6 +284,7 @@ final class CombatMechanics {
     static final class UpdraftColumn {
         final double x, y, z;
         int remainingTicks;
+        boolean charged;
 
         UpdraftColumn(double x, double y, double z, int ticks) {
             this.x = x;
@@ -217,13 +294,31 @@ final class CombatMechanics {
         }
 
         boolean contains(double px, double py, double pz) {
-            double dx = px - x, dz = pz - z;
-            return dx * dx + dz * dz <= UPDRAFT_RADIUS * UPDRAFT_RADIUS && py >= y - 0.5 && py <= y + UPDRAFT_HEIGHT;
+            return inside(px - x, py - y, pz - z);
+        }
+
+        static boolean inside(double dx, double dy, double dz) {
+            return dx * dx + dz * dz <= UPDRAFT_RADIUS * UPDRAFT_RADIUS && dy >= -.5 && dy <= UPDRAFT_HEIGHT;
+        }
+
+        // Holding jump opts into flight. Ease off near the top so the player
+        // can step across to a passing neck without overshooting it.
+        double lift(double py, boolean jump, boolean crouch, boolean duel) {
+            return liftAt(py - y, jump, crouch, duel);
+        }
+
+        static double liftAt(double height, boolean jump, boolean crouch, boolean duel) {
+            if (!jump || crouch)
+                return 0;
+            double remaining = (duel ? 5.5 : UPDRAFT_HEIGHT) - height;
+            return Math.clamp(remaining * .24, 0, duel ? .44 : .56);
         }
     }
 
     /** Tracks per-player parry chains, jump-evades, mid-air lightning reversals, spine rides, and updrafts. */
     static final class ExchangeTracker {
+        private static final int PRESSURE_TICKS = 40;
+        private final Map<UUID, Integer> lastStrike = new HashMap<>();
         private final Map<UUID, Integer> lastParryTick = new HashMap<>();
         private final Map<UUID, Integer> parryStreak = new HashMap<>();
         private final Map<UUID, Integer> lastEvadeTick = new HashMap<>();
@@ -232,6 +327,7 @@ final class CombatMechanics {
         private final List<UpdraftColumn> updrafts = new ArrayList<>();
 
         void clear() {
+            lastStrike.clear();
             lastParryTick.clear();
             parryStreak.clear();
             lastEvadeTick.clear();
@@ -240,7 +336,17 @@ final class CombatMechanics {
             updrafts.clear();
         }
 
+        boolean underPressure(UUID player, int tick) {
+            Integer last = lastStrike.get(player);
+            return last != null && tick - last <= PRESSURE_TICKS;
+        }
+
+        void struck(UUID player, int tick) {
+            lastStrike.put(player, tick);
+        }
+
         void prune(int nowTick) {
+            lastStrike.values().removeIf(t -> nowTick - t > PRESSURE_TICKS);
             lastParryTick.entrySet().removeIf(e -> nowTick - e.getValue() > PARRY_CHAIN_WINDOW_TICKS * 2);
             parryStreak.keySet().retainAll(lastParryTick.keySet());
             lastEvadeTick.entrySet().removeIf(e -> nowTick - e.getValue() > EVADE_COOLDOWN_TICKS * 2);
@@ -268,6 +374,8 @@ final class CombatMechanics {
         }
 
         void removeAbsentPlayers(Predicate<UUID> absent) {
+            if (!lastStrike.isEmpty())
+                lastStrike.keySet().removeIf(absent);
             if (!reversals.isEmpty())
                 reversals.keySet().removeIf(absent);
             if (!spineRides.isEmpty())
@@ -300,14 +408,24 @@ final class CombatMechanics {
             return spineRides.get(playerId);
         }
 
+        boolean hasRiders() {
+            return !spineRides.isEmpty();
+        }
+
         SpineRideState endSpineRide(UUID playerId) {
             return spineRides.remove(playerId);
         }
 
         void spawnUpdraft(double x, double y, double z) {
+            spawnUpdraft(x, y, z, false);
+        }
+
+        void spawnUpdraft(double x, double y, double z, boolean charged) {
             if (updrafts.size() >= 4)
                 updrafts.removeFirst();
-            updrafts.add(new UpdraftColumn(x, y, z, UPDRAFT_LIFETIME_TICKS));
+            var column = new UpdraftColumn(x, y, z, charged ? STORM_UPDRAFT_TICKS : UPDRAFT_LIFETIME_TICKS);
+            column.charged = charged;
+            updrafts.add(column);
         }
 
         List<UpdraftColumn> tickUpdrafts() {
@@ -349,6 +467,13 @@ final class CombatMechanics {
 
     static boolean isStormCast(Move move) {
         return move == Move.THUNDER || move == Move.STAR || move == Move.PETAL || move == Move.ECLIPSE;
+    }
+
+    static boolean canSnare(boolean linked, boolean calledEndpoint, Move move, int age) {
+        // Naturally charged pylons are resources. Only a deliberate lure
+        // through one of the two tips, or a seal-wired pair, can spend them.
+        return (linked || calledEndpoint && move == Move.DASH && age >= 0)
+                && tetherAvailable(move, age);
     }
 
     // During the vertical dive the four conductors feed the ground fractures instead of a cross-line.

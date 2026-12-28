@@ -12,7 +12,7 @@ import net.minecraft.world.phys.Vec3;
 /** One event per pattern. Only the client expands the dots. Damage stays in StrikeZone. */
 record FrostPattern(Shape shape, Vec3 center, double radius, boolean electric, Vec3 axis, double length)
         implements CustomPacketPayload {
-    enum Shape { LANE, BREATH, SWEEP, RING, MARK, VORTEX, WAVE, ICE, SLAM, ROAR, FALL }
+    enum Shape { LANE, BREATH, SWEEP, RING, MARK, VORTEX, WAVE, ICE, SLAM, ROAR, FALL, BOLT }
     enum Style { FROST, SPARK, ICE, GUST, SNOW }
 
     static final Type<FrostPattern> TYPE = new Type<>(Identifier.fromNamespaceAndPath("jixue", "frost_pattern"));
@@ -129,6 +129,7 @@ record FrostPattern(Shape shape, Vec3 center, double radius, boolean electric, V
         case SLAM -> circle(visible, Style.ICE, .25, radius, 20);
         case ROAR -> circle(visible, Style.SNOW, 0, radius, 22);
         case FALL -> circle(visible, Style.ICE, .28, radius, 32);
+        case BOLT -> circle(visible, Style.SPARK, .22, .68, 4);
         }
     }
 

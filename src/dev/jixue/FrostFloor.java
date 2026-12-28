@@ -4,6 +4,7 @@ import static java.lang.Math.*;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import net.minecraft.util.LightCoordsUtil;
 import net.minecraft.world.phys.Vec3;
 
 /** World-aligned ice pixels. Horizontal runs keep the cost of a filled ring proportional to its radius. */
@@ -13,13 +14,24 @@ final class FrostFloor {
     private final double x, y, z, alpha;
     private final double cell, invCell;
     private final boolean coarse;
+    private final boolean textured;
+    private int cutChannels;
+
+    void shelter(int cut) {
+        cutChannels = cut;
+    }
 
     FrostFloor(PoseStack.Pose pose, VertexConsumer out, Vec3 center, double alpha) {
         this(pose, out, center, alpha, false);
     }
 
     FrostFloor(PoseStack.Pose pose, VertexConsumer out, Vec3 center, double alpha, boolean coarse) {
+        this(pose, out, center, alpha, coarse, false);
+    }
+
+    private FrostFloor(PoseStack.Pose pose, VertexConsumer out, Vec3 center, double alpha, boolean coarse, boolean textured) {
         this.pose = pose;
+        this.textured = textured;
         this.out = out;
         this.x = center.x;
         this.y = center.y;
@@ -43,59 +55,198 @@ final class FrostFloor {
             return;
         float a = (float) (x + left * step), b = (float) (x + right * step);
         float h = (float) y, c = (float) (z + z0 * step), d = (float) (z + z1 * step);
+        if (textured) {
+            VoxelDraw.texFace(pose, out, LightCoordsUtil.FULL_BRIGHT,
+                    a, h, c, a, h, d, b, h, d, b, h, c, rgb, rgb, 0, 1, 0);
+            return;
+        }
         out.addVertex(pose, a, h, c).setColor(rgb);
         out.addVertex(pose, a, h, d).setColor(rgb);
         out.addVertex(pose, b, h, d).setColor(rgb);
         out.addVertex(pose, b, h, c).setColor(rgb);
     }
 
-    void rim(double radius, int color, double power) {
-        double half = coarse ? 0.25 : 0.16;
-        band(max(0, radius - half), radius + half, color, power);
+    static boolean visible(Battle.Move m, double t) {
+        if (t < -Presentation.warningLead(m) || t >= m.duration())
+            return false;
+        return switch (m) {
+            case HAIL -> FrostArt.hailPulse(t) < 0;
+            case FROST, PETAL, WAVE -> true;
+            case RING -> t < 14;
+            case THUNDER -> Presentation.thunderBeat(t) < 1;
+            case TAIL -> t < 4;
+            case STAR -> t < 4 || Presentation.nextBloom(m, t);
+            case DASH -> t < 11;
+            case LANCE -> t < 0 || t >= Battle.RETURN_LOCK;
+            default -> false;
+        };
     }
 
-    /** Pixel-quantized rectangular floor lane in local X/Z space (for DASH, LANCE, STAR). */
-    void rect(double halfW, double minZ, double maxZ, int color, double power) {
-        if (power <= .002 || maxZ <= minZ)
-            return;
-        int lx = (int) floor(-halfW * invCell), rx = (int) ceil(halfW * invCell);
-        int z0 = (int) floor(minZ * invCell), z1 = (int) ceil(maxZ * invCell);
-        fill(lx, rx, z0, z1, cell, color, power);
-    }
-
-    /** Pixel-quantized border rails along a rectangular lane. */
-    void laneRails(double halfW, double minZ, double maxZ, int color, double power) {
-        if (power <= .002 || maxZ <= minZ)
-            return;
-        int lx = (int) floor(-halfW * invCell), rx = (int) ceil(halfW * invCell);
-        int z0 = (int) floor(minZ * invCell), z1 = (int) ceil(maxZ * invCell);
-        fill(lx, lx + 1, z0, z1, cell, color, power);
-        fill(rx - 1, rx, z0, z1, cell, color, power);
-    }
-
-    /** Pixel-quantized forward-pointing chevron (>>>) along +Z for dive lanes. */
-    void chevron(double halfW, double tipZ, int color, double power) {
-        if (power <= .002)
-            return;
-        int maxCols = max(2, (int) floor(halfW * (invCell * 0.75)));
-        int tz = (int) round(tipZ * invCell);
-        span(-1, 1, tz, color, power);
-        for (int k = 1; k <= maxCols; k++) {
-            int row = tz - k;
-            span(-k - 1, -k, row, color, power);
-            span(k, k + 1, row, color, power);
+    // Use tinted snow under the luminous edge so white terrain still has contrast.
+    static void frostMarks(FrostArt.Cue q, PoseStack.Pose pose, VertexConsumer out) {
+        boolean coarse = q.shaderMode() || q.camDistSq() > 24 * 24;
+        double t = q.time();
+        double alpha = FrostArt.smooth((t + Presentation.warningLead(q.move()) + 1) / 3);
+        int dark = q.ascended() ? 0x391e62 : 0x15365c;
+        int ice = q.ascended() ? 0xd2b3ff : 0x89ecff;
+        if (q.move() != Battle.Move.HAIL && q.move() != Battle.Move.FROST) {
+            var floor = new FrostFloor(pose, out, q.anchor(), alpha, coarse, true);
+            floor.stroke(q, dark, ice);
+        } else if (q.move() == Battle.Move.HAIL) {
+            double lock = FrostArt.smooth(1 + FrostArt.hailPulse(t) / 9);
+            for (Vec3 mark : q.marks()) {
+                var floor = new FrostFloor(pose, out, q.anchor().add(mark), alpha, coarse, true);
+                double r = Battle.HAIL_RADIUS;
+                double border = coarse ? .50 : .31;
+                floor.band(0, r - 2 * border, dark, .34 + .15 * lock);
+                floor.band(r - 2 * border, r - border, dark, .94);
+                floor.band(r - border, r, ice, .91);
+            }
+        } else {
+            var floor = new FrostFloor(pose, out, q.anchor(), alpha, coarse, true);
+            double h = toRadians(Battle.FROST_EDGE);
+            floor.sector(Battle.FROST_INNER, Battle.FROST_REACH, h, dark, t < 0 ? .41 : .24, false);
+            floor.sector(Battle.FROST_INNER, Battle.FROST_REACH, h, dark, .88, true);
+            if (t >= 0)
+                floor.sweepingFrost(Battle.breathAngle(t), q.ascended() ? 0x7044b4 : 0x167999, 0xf4fdff);
         }
     }
 
-    /** Pixel-quantized square border frame (Minecraft Conduit / Altar voxel sigil). */
-    void squareRim(double halfSize, int color, double power) {
-        if (power <= .002 || halfSize <= cell)
+    private void stroke(FrostArt.Cue q, int dark, int ice) {
+        double t = q.time();
+        Vec3 mark = q.marks().getFirst();
+        switch (q.move()) {
+        case STAR -> {
+            boolean second = Presentation.nextBloom(q.move(), t);
+            double beat = second ? t - Battle.SECOND_BLOOM : t;
+            double power = FrostArt.smooth((4 - beat) / 4) * FrostArt.smooth((beat + Presentation.warningLead(q.move()) + 1) / 3);
+            for (Run r : Star.runs(coarse, second))
+                span(r.left, r.right, r.row, dark, (r.channel == 1 ? .90 : .51) * power);
+        }
+        case RING -> annulus(Battle.RING_INNER, Battle.RING_OUTER, dark, ice, FrostArt.smooth((14 - t) / 4));
+        case PETAL -> {
+            boolean outer = Presentation.nextBloom(q.move(), t);
+            double beat = outer ? t - Battle.SECOND_BLOOM : t;
+            at(mark).annulus(outer ? Battle.INNER : 0, outer ? Battle.OUTER : Battle.INNER,
+                    dark, ice, FrostArt.smooth((4 - beat) / 4));
+        }
+        case THUNDER -> at(mark).annulus(0, Battle.THUNDER_RADIUS, dark, 0xffdb72, 1);
+        case TAIL -> {
+            double power = FrostArt.smooth((4 - t) / 4);
+            sector(3, 15, Battle.SWEEP, dark, .38 * power, false);
+            sector(3, 15, Battle.SWEEP, dark, .96 * power, true);
+        }
+        case WAVE -> {
+            double r = Battle.wave(Battle.waveTick(max(0, t)));
+            band(max(0, r - Battle.WAVE_HALF), r + Battle.WAVE_HALF, dark, .78);
+        }
+        case DASH, LANCE -> {
+            boolean back = q.move() == Battle.Move.LANCE && t >= 0;
+            if (back && q.marks().size() != 4)
+                return;
+            Vec3 a = back ? q.marks().get(2).horizontal() : Vec3.ZERO;
+            Vec3 b = back ? q.marks().get(3).horizontal() : mark.horizontal();
+            double width = q.move() == Battle.Move.DASH && t >= 10 ? 2.2 : Battle.rushWidth(q.move(), q.bodyScale());
+            at(a).corridor(b.subtract(a), width, dark);
+        }
+        default -> {}
+        }
+    }
+
+    private FrostFloor at(Vec3 d) {
+        return new FrostFloor(pose, out, new Vec3(x + d.x, y + d.y, z + d.z), alpha, coarse, true);
+    }
+
+    private void annulus(double inner, double outer, int dark, int ice, double power) {
+        if (power <= .002)
             return;
-        int r = max(1, (int) round(halfSize * invCell));
-        span(-r, r, -r, color, power);
-        span(-r, r, r - 1, color, power);
-        fill(-r, -r + 1, -r + 1, r - 1, cell, color, power);
-        fill(r - 1, r, -r + 1, r - 1, cell, color, power);
+        double w = max(.35, cell);
+        if (inner > 0) {
+            band(inner, inner + w, ice, .93 * power);
+            band(inner + w, inner + 2 * w, dark, .96 * power);
+        }
+        band(inner > 0 ? inner + 2 * w : 0, outer - 2 * w, dark, .45 * power);
+        band(outer - 2 * w, outer - w, dark, .96 * power);
+        band(outer - w, outer, ice, .93 * power);
+    }
+
+    private void corridor(Vec3 path, double width, int ink) {
+        double len = path.horizontalDistance();
+        if (len < .5)
+            return;
+        double dx = path.z / len, dz = -path.x / len;
+        for (int i = -1; i <= 1; i++) {
+            double a = i == 0 ? cell - width : i < 0 ? -width : width - cell;
+            double b = i == 0 ? width - cell : i < 0 ? cell - width : width;
+            float ax = (float) (x + a * dx), az = (float) (z + a * dz);
+            float bx = (float) (x + b * dx), bz = (float) (z + b * dz);
+            float h = (float) y, u = (float) path.x, v = (float) path.z;
+            int color = ink | (int) ((i == 0 ? 105 : 237) * alpha) << 24;
+            VoxelDraw.texFace(pose, out, LightCoordsUtil.FULL_BRIGHT, ax,h,az, ax+u,h,az+v,
+                    bx+u,h,bz+v, bx,h,bz, color, color, 0,1,0);
+        }
+    }
+
+    // Compile the two six-ray footprints once. Adjacent rays share their
+    // centre pixels, so there is no sixfold overdraw at the intersection.
+    private static final class Star {
+        static final Run[][] MASK = { build(4, false), build(4, true), build(2, false), build(2, true) };
+
+        static Run[] runs(boolean coarse, boolean second) {
+            return MASK[(coarse ? 2 : 0) + (second ? 1 : 0)];
+        }
+
+        static Run[] build(int scale, boolean second) {
+            var rows = new java.util.ArrayList<Run>();
+            int bound = (int) ceil(Battle.STAR_REACH * scale);
+            for (int z = -bound; z < bound; z++) {
+                int start = -bound, ink = 0;
+                for (int x = -bound; x <= bound; x++) {
+                    double u = (x + .5) / scale, v = (z + .5) / scale;
+                    int next = starInk(u, v, second, .5);
+                    if (next != ink) {
+                        if (ink != 0)
+                            rows.add(new Run(start, x, z, ink));
+                        start = x;
+                        ink = next;
+                    }
+                }
+            }
+            return rows.toArray(Run[]::new);
+        }
+    }
+
+    static int starInk(double x, double z, boolean second, double edge) {
+        if (!Battle.crossing(x, z, second))
+            return 0;
+        return Battle.crossing(x - edge, z, second) && Battle.crossing(x + edge, z, second)
+                && Battle.crossing(x, z - edge, second) && Battle.crossing(x, z + edge, second) ? 2 : 1;
+    }
+
+    // Rasterize the current hit cone in the same fixed grid as the warning.
+    private void sweepingFrost(double angle, int fill, int edge) {
+        double half = toRadians(Battle.FROST_HALF);
+        double lo = tan(angle - half), hi = tan(angle + half);
+        double end = Battle.FROST_REACH * invCell;
+        for (int row = 0; row + .5 < end; row++) {
+            double depth = row + .5;
+            if (depth < Battle.FROST_INNER * invCell)
+                continue;
+            double chord = sqrt(end * end - depth * depth);
+            int a = (int) round(max(-chord, lo * depth));
+            int b = (int) round(min(chord, hi * depth));
+            if (b <= a)
+                continue;
+            span(a, b, row, fill, .78);
+            span(a, a + 1, row, edge, .94);
+            if (b > a + 1)
+                span(b - 1, b, row, edge, .94);
+        }
+    }
+
+    void rim(double radius, int color, double power) {
+        double half = coarse ? 0.25 : 0.16;
+        band(max(0, radius - half), radius + half, color, power);
     }
 
     /**
@@ -183,6 +334,19 @@ final class FrostFloor {
         }
     }
 
+    private void waveSpan(int left, int right, int row, int color, double power) {
+        if (cutChannels != 0) {
+            for (int i = left; i < right; i++) {
+                if (Battle.shelter(cutChannels, (i + .5) * cell, (row + .5) * cell)) {
+                    if (left < i)
+                        span(left, i, row, color, power);
+                    left = i + 1;
+                }
+            }
+        }
+        span(left, right, row, color, power);
+    }
+
     void band(double inner, double outer, int color, double power) {
         if (power <= .002)
             return;
@@ -195,26 +359,29 @@ final class FrostFloor {
             for (int side = 0; side < 2; side++) {
                 int z = side == 0 ? row : -row - 1;
                 if (left > 0)
-                    span(-right, -left, z, color, power);
-                span(left > 0 ? left : -right, right, z, color, power);
+                    waveSpan(-right, -left, z, color, power);
+                waveSpan(left > 0 ? left : -right, right, z, color, power);
             }
         }
     }
 
     // Rasterize the actual hit test once. Store horizontal runs instead of emitting one quad per pixel.
-    private record Run(int left, int right, int row) {}
+    private record Run(int left, int right, int row, int channel) {}
     private static final Run[] FAULTS = faultRuns();
 
     private static Run[] faultRuns() {
         var runs = new java.util.ArrayList<Run>();
         int bound = (int) ceil((Battle.FAULT_END + Battle.FAULT_WIDTH) * 4);
         for (int row = -bound; row < bound; row++) {
-            int start = -bound;
+            int start = -bound, channel = 0;
             for (int col = -bound; col <= bound; col++) {
-                if (!Battle.faultHit((col + .5) * .25, (row + .5) * .25, 0)) {
-                    if (start < col)
-                        runs.add(new Run(start, col, row));
-                    start = col + 1;
+                double x = (col + .5) * .25, z = (row + .5) * .25;
+                int next = Battle.faultHit(x, z, 0) ? Battle.cutChannel(0, x, z) : 0;
+                if (next != channel) {
+                    if (channel != 0)
+                        runs.add(new Run(start, col, row, channel));
+                    start = col;
+                    channel = next;
                 }
             }
         }
@@ -223,7 +390,8 @@ final class FrostFloor {
 
     void faults(int tint, double power) {
         for (Run run : FAULTS)
-            fill(run.left, run.right, run.row, run.row + 1, .25, tint, power);
+            if ((cutChannels & run.channel) == 0)
+                fill(run.left, run.right, run.row, run.row + 1, .25, tint, power);
     }
 
     /** Short angular veins and detached ice grains. Pattern follows the ground, never the camera. */

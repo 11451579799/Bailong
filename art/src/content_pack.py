@@ -121,6 +121,12 @@ def _block_assets(z, name, top, side, glow=None):
 
 
 ITEM_SPRITES = {
+    'dragon_sinew': (False, [
+        '................', '.......kkkkk....', '.....kkwwyygk...', '....kwygkkkygk..',
+        '...kwgkkwwwgyk..', '..kwgkwykkgygk..', '..kykwgk..kygk..', '..kgwyk..kwgk...',
+        '...klltkkygkk...', '...kstbgygkgyk..', '..kybkoygkkkwk..', '.kwkgygkk.kygk..',
+        '.kykkk..kkwgk...', '..kgwwwwygkk....', '...kkkkkkk......', '................',
+    ]),
     'seal': (False, [
         '......kkkk......', '.....kgwwyk.....', '....kgykkygk....', '...kkkgywgkkk...',
         '..kglssttllbgk..', '.kylstbbbbbtbyk.', '.kwtlbk..kbtbgk.', '.kytlbk..kbtbdk.',
@@ -352,24 +358,66 @@ def _ruin_blocks(z):
 
 
 def _storm_eye():
-    # Pixel clusters follow six spiral arms. Keep the centre clear for the solid iris.
+    # A low contrast upper deck behind the six solid banks. Use native pixels
+    # here, rather than enlarging a 64px mask over 166 blocks of sky.
     import math
-    img = Image.new('RGBA', (64, 64))
-    palette = (244, 211, 172, 135, 101)
-    for y in range(64):
-        for x in range(64):
-            u, v = (x-31.5)/32, (y-31.5)/32
+    img = Image.new('RGBA', (160, 160))
+    for y in range(160):
+        for x in range(160):
+            u, v = (x-79.5)/80, (y-79.5)/80
             r = math.hypot(u, v)
-            if not .14 < r < 1:
+            if not .10 < r < 1:
                 continue
             angle = math.atan2(v, u)
-            arm = math.cos(6*angle + 17*r + .7*math.sin(3*angle))
-            bank = .52 + .28*arm + .16*math.cos(12*angle + 29*r) + .08*math.sin(5*angle - 9*r)
-            edge = min(1, (r-.14)*8, (1-r)*3.8)
-            shade = palette[max(0, min(4, int(bank*5)))]
-            alpha = round(5*edge*min(1, max(0, bank*1.6+.1)))
-            img.putpixel((x, y), (shade, shade, shade, 51*alpha))
-    img = img.resize((192, 192), Image.Resampling.NEAREST)
+            curl = 6*angle + 19*r + .9*math.sin(3*angle + 4*r) + .35*math.cos(13*angle - 18*r)
+            wisps = math.cos(2*curl + 8*r) + .45*math.sin(4*curl + 7*angle)
+            bank = .56 + .27*math.cos(curl) + .12*wisps
+            edge = min(1, (r-.10)*6, (1-r)*3.4)
+            shade = 225 - 12*round(9*bank)
+            alpha = round(192*edge*min(1, max(0, bank*1.1)))
+            img.putpixel((x, y), (shade-7, shade, min(255, shade+15), alpha))
+    buf = io.BytesIO()
+    img.save(buf, format='PNG')
+    return buf.getvalue()
+
+
+def _storm_material(iris):
+    """Small, original pixel materials for the moving cloud faces and the gold dragon iris."""
+    import math
+    n = 64 if iris else 32
+    img = Image.new('RGBA', (n, n))
+    amber = ('6b2830', 'a43920', 'dc561b', 'fa8523', 'ffae32', 'ffcd51', 'ffe682', 'fff6bc')
+    for y in range(n):
+        for x in range(n):
+            u, v = (2*x+1)/n-1, (2*y+1)/n-1
+            r = math.hypot(u, v)
+            if iris:
+                if r > 1:
+                    continue
+                a = math.atan2(v, u)
+                fibre = math.sin(33*a + 1.6*math.sin(8*a) + 3*r) + .65*math.cos(67*a - 5*r)
+                level = 4.4 + 1.4*fibre - 3.6*r + 1.8*v + 1.5*math.sin(4.8*r)
+                color = amber[max(0, min(7, round(level)))]
+                if r > .91:
+                    color = '15233c'
+                elif r > .85:
+                    color = 'ffdc83' if math.cos(12*a) > -.72 else 'be6931'
+                elif r > .78:
+                    color = '813622'
+                # The pointed slit remains dark at full bloom, with two stepped catchlights.
+                slit = abs(u) + .36*abs(v)**1.6
+                if slit < .23 and r < .78:
+                    color = '0a1224' if slit < .17 else '4b1c24' if slit < .20 else 'fff2ab'
+                if (u+.31)**2 + (v+.31)**2 < .109**2 or (u-.28)**2 + (v-.42)**2 < .046**2:
+                    color = 'f0ffff'
+                img.putpixel((x, y), (*bytes.fromhex(color), 255))
+            else:
+                # Chipped, shaded banks. The centre remains solid for aiming.
+                ridge = math.sin(4*u + 1.7*math.sin(3*v)) + .48*math.sin(8*v + 5*u) + .24*math.cos(14*u - 9*v)
+                rim = max(abs(u), abs(v), .64*(abs(u)+abs(v)))
+                tone = 207 + 9*round(1.8*ridge) + (21 if rim > .84 else 0)
+                alpha = round(255*max(0, min(1, (1.12 - rim + .042*ridge)*5)))
+                img.putpixel((x, y), (tone-10, tone, min(255, tone+8), alpha))
     buf = io.BytesIO()
     img.save(buf, format='PNG')
     return buf.getvalue()
@@ -377,6 +425,8 @@ def _storm_eye():
 
 def write_all(z, voice_captions):
     z.writestr('assets/jixue/textures/entity/storm_eye.png', _storm_eye())
+    z.writestr('assets/jixue/textures/entity/storm_iris.png', _storm_material(True))
+    z.writestr('assets/jixue/textures/entity/storm_bank.png', _storm_material(False))
     _ruin_blocks(z)
     # 1. Item sprites & models
     for key, (handheld, rows) in ITEM_SPRITES.items():
@@ -468,8 +518,10 @@ def write_all(z, voice_captions):
     _advancement(z, 'lightning_reversal', 'awaken', 'jixue:sky_pearl', 'challenge', impossible)
     _advancement(z, 'pylon_snare', 'awaken', 'jixue:storm_pylon', 'goal', impossible)
     _advancement(z, 'pearl_disrupt', 'awaken', 'jixue:heart', 'goal', impossible)
-    _advancement(z, 'horn_sever', 'awaken', 'jixue:thunder_horn', 'challenge', impossible)
-    _advancement(z, 'slay_dragon', 'awaken', 'jixue:frost_scale', 'goal', impossible)
+    # The victory banner covers the base kill. Keep the special challenge
+    # toasts without stacking three chat announcements over the falling body.
+    _advancement(z, 'horn_sever', 'awaken', 'jixue:thunder_horn', 'challenge', impossible, announce=False)
+    _advancement(z, 'slay_dragon', 'awaken', 'jixue:frost_scale', 'goal', impossible, announce=False, toast=False)
     _stamp(z, 'data/jixue/advancement/forge_relic.json', {
         'parent': 'jixue:slay_dragon',
         'display': {
@@ -487,13 +539,23 @@ def write_all(z, voice_captions):
         },
         'requirements': [['cleaver', 'pearl', 'mirror']],
     })
-    _advancement(z, 'slay_ascended', 'slay_dragon', 'jixue:dragon_trophy', 'challenge', impossible)
+    _advancement(z, 'slay_ascended', 'slay_dragon', 'jixue:dragon_trophy', 'challenge', impossible, announce=False)
     _advancement(z, 'no_hit', 'slay_dragon', 'jixue:eclipse_edict', 'challenge', impossible, hidden=True)
 
     # 6. Complete bilingual zh_cn / en_us localization
     zh = {
         'itemGroup.jixue': '霁雪 · 白龙降世',
         'entity.jixue.white_dragon': '霁雪 · 白龙',
+        'entity.jixue.dragon_remains': '霁雪遗骸',
+        'entity.jixue.storm_eye': '天劫云眼',
+        'item.jixue.dragon_sinew': '霁雪龙筋',
+        'tip.jixue.sinew.aim': '瞄准 24 格内高于视线的方块，右键借力腾跃。',
+        'tip.jixue.sinew.glide': '腾跃后短暂缓降。可重复使用，冷却 6 秒。',
+        'tip.jixue.sinew.grip': '右键抽龙筋  ·  潜行右键送别',
+        'tip.jixue.sinew.empty': '颈侧逆鳞  ·  请先腾出主手',
+        'tip.jixue.sinew.draw': '抽龙筋 %s%%  ·  后退拉紧，潜行松手',
+        'tip.jixue.sinew.bow': '送龙归云 %s%%  ·  保持潜行，不取龙筋',
+        'tip.jixue.sinew.busy': '已有同行者握住逆鳞',
         'entity.jixue.dragon_part': '霁雪 · 龙身分节',
         'entity.jixue.sky_pearl': '九霄悬珠',
         'entity.jixue.storm_wisp': '雷珠灵影',
@@ -522,7 +584,7 @@ def write_all(z, voice_captions):
         'advancements.jixue.lightning_reversal.title': '凌空雷返',
         'advancements.jixue.lightning_reversal.description': '在半空截留古龙天雷，于落地前挥击反劈白龙',
         'advancements.jixue.pylon_snare.title': '锁龙雷链',
-        'advancements.jixue.pylon_snare.description': '引诱白龙落雷充能两座镇龙碑，拉出锁龙雷链拽停白龙',
+        'advancements.jixue.pylon_snare.description': '鸣碑引龙或用镇龙印连通双碑，让锁龙雷链截住白龙',
         'advancements.jixue.pearl_disrupt.title': '断珠破法',
         'advancements.jixue.pearl_disrupt.description': '在白龙借龙珠引导天雷时重创龙首，打断聚雷',
         'advancements.jixue.horn_sever.title': '天坠断角',
@@ -539,6 +601,16 @@ def write_all(z, voice_captions):
     en = {
         'itemGroup.jixue': 'Jixue · White Dragon',
         'entity.jixue.white_dragon': 'Jixue, the White Dragon',
+        'entity.jixue.dragon_remains': 'Remains of Jixue',
+        'entity.jixue.storm_eye': 'Eye of the Storm',
+        'item.jixue.dragon_sinew': 'Sinew of Jixue',
+        'tip.jixue.sinew.aim': 'Use on a block above eye level within 24 blocks to leap toward it.',
+        'tip.jixue.sinew.glide': 'Grants brief Slow Falling. Reusable with a 6 second cooldown.',
+        'tip.jixue.sinew.grip': 'Use to draw sinew  ·  Sneak and use to bid farewell',
+        'tip.jixue.sinew.empty': 'Reverse scale  ·  Empty your main hand',
+        'tip.jixue.sinew.draw': 'Sinew %s%%  ·  Back away to pull, sneak to release',
+        'tip.jixue.sinew.bow': 'Farewell %s%%  ·  Stay crouched to let the sinew go',
+        'tip.jixue.sinew.busy': 'Another player is holding the scale',
         'entity.jixue.dragon_part': 'Jixue Dragon Part',
         'entity.jixue.sky_pearl': 'Suspended Sky Pearl',
         'entity.jixue.storm_wisp': 'Storm Pearl Wisp',
@@ -567,7 +639,7 @@ def write_all(z, voice_captions):
         'advancements.jixue.lightning_reversal.title': 'Mid-Air Lightning Reversal',
         'advancements.jixue.lightning_reversal.description': 'Catch ancient dragon lightning mid-air and hurl it back before landing',
         'advancements.jixue.pylon_snare.title': 'Chains of Thunder',
-        'advancements.jixue.pylon_snare.description': 'Snare Jixue between two charged Storm-Binding Pylons',
+        'advancements.jixue.pylon_snare.description': 'Call Jixue to a charged pylon or link two pylons with a seal to snare her',
         'advancements.jixue.pearl_disrupt.title': 'Shatter the Channel',
         'advancements.jixue.pearl_disrupt.description': 'Disrupt Jixue while channeling storm energy through her Pearl',
         'advancements.jixue.horn_sever.title': 'Crown of the Skyfall',

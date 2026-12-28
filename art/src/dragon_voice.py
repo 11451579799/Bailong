@@ -34,8 +34,12 @@ SCORES = {
              .98, .46, 1., [.002,.015,.026,.059,.093,.14,.26,.32]),
     'death': (3.65, [(0,64),(.17,87),(.39,80),(.69,101),(1.05,95),(1.31,66),(1.62,58),(2.2,49),(3.65,34)],
               .65, .98, .46, [.26,1.31,1.54,1.84,2.11,2.48,2.64]),
+    'unbind': (2.46, [(0,43),(.18,52),(.44,69),(.86,58),(1.63,43),(2.46,32)],
+               .39, .61, .39, [.015,.047,.073,.11,.32]),
 }
+ENDING = ('body_fall', 'strain', 'unbind')
 EVENTS = {k: [k] for k in SCORES if k not in ('aloft_far','hurt_low')}
+EVENTS.update(body_fall=['body_fall'], strain=['strain'])
 EVENTS['aloft'].append('aloft_far')
 EVENTS['hurt'].append('hurt_low')
 
@@ -62,10 +66,53 @@ class Resonator:
         return y
 
 
+def foley(key):
+    """Snow compressed under a heavy landing, twisted fibres and the final recoil."""
+    rng = Random('jixue/foley/' + key)
+    snow, snap = key == 'body_fall', key == 'unbind'
+    duration = .82 if snow else .64 if snap else .36
+    low, rasp, air = Resonator(), Resonator(), Resonator()
+    low.tune(108 if snow else 311, 59)
+    air.tune(2380 if snow else 3250, 1730)
+    phase = fuzz = 0.
+    grains = [(.0, 1.)]
+    for _ in range(17 if snow else 9):
+        grains.append((rng.random() ** 1.6 * (.39 if snow else .105 if snap else .25), rng.uniform(.16, .51)))
+    energy = [0.] * round(RATE * duration)
+    for start, gain in grains:
+        offset = int(start * RATE)
+        for j in range(int(.073 * RATE)):
+            energy[offset+j] += gain * exp(-j / RATE * (76 if snow else 198))
+    out = []
+    for i, grain in enumerate(energy):
+        t, u = i / RATE, i / len(energy)
+        n = rng.uniform(-1, 1)
+        fuzz += .015 * (n - fuzz)
+        if i % 64 == 0:
+            rasp.tune(640 - 270 * u if snow else 910 + 750 * u + 440 * fuzz, 360)
+        if snow:
+            phase += tau / RATE * (46 + 77 * exp(-27*t) + 28*fuzz)
+            thud = (.68*sin(phase) + .24*sin(phase*1.91)) * exp(-7*t)
+            spray = (.4*air.ring(n) + .65*rasp.ring(n)) * (exp(-6*t) + .68*grain)
+            sample = thud + spray + low.ring(n) * (3.8*exp(-9*t) + 1.15*grain)
+        else:
+            f = 72 + 106*exp(-36*t) if snap else 116 + 55*smooth(u)
+            phase += tau / RATE * f * (1 + .13*fuzz)
+            ring = sin(phase + 1.4*fuzz) + .37*sin(phase*2.063) + .22*sin(phase*4.18)
+            grip = exp(-11*t) if snap else smooth(t/.12)*smooth((duration-t)/.10)
+            rub = 1.4*rasp.ring(n) + 1.7*low.ring(n) + .58*air.ring(n)
+            creak = .6 + .4*sin(phase*.23 + 5*fuzz)
+            sample = (.47 if snap else .16*creak)*ring*grip + rub*(.95*grip*creak + 2.4*grain)
+        out.append(tanh(sample * 1.38) * smooth(t/.002) * smooth((duration-t)/.053))
+    return out
+
+
 def call(key):
+    if key in ('body_fall', 'strain'):
+        return master(key, foley(key))
     length, notes, force, cry, air, ice = SCORES[key]
     rng = Random('jixue/' + key)
-    sustained = key in ('aloft', 'aloft_far', 'challenge', 'tempest', 'death')
+    sustained = key in ('aloft', 'aloft_far', 'challenge', 'tempest', 'death', 'unbind')
     gathering = key in ('inhale', 'tempest')
     distant = key.startswith('aloft')
     attack = .32 if distant else .18 if gathering else .046 if sustained else .006
@@ -76,7 +123,7 @@ def call(key):
     snarl, throat, hiss, edge = (Resonator() for _ in range(4))
     uneven = growl = grit = squeal = wind_lag = song = 0.
     exposed = key == 'exposed'
-    singing = distant or exposed or key in ('tempest', 'death')
+    singing = distant or exposed or key in ('tempest', 'death', 'unbind')
     j = 0
     signal = []
     for i in range(round(RATE * length)):
@@ -176,6 +223,15 @@ def call(key):
             continue
         for i in range(pos, len(out)):
             out[i] += signal[i-pos]*gain
+    if key == 'unbind':
+        crack = foley(key)
+        out = [v * .49 * smooth((i/RATE - .025)/.19) + (crack[i] if i < len(crack) else 0.)
+               for i, v in enumerate(out)]
+    return master(key, out)
+
+
+def master(key, out):
+    distant = key.startswith('aloft')
     peak = max(map(abs, out))
     rms = sqrt(sum(v*v for v in out)/len(out))
     target = .128 if distant else .157 if key.startswith('hurt') else .185 if key in ('challenge','slam') else .168
@@ -183,19 +239,22 @@ def call(key):
     return array('h', (int(32767*scale*v*smooth((len(out)-i)/(RATE*.043))) for i,v in enumerate(out)))
 
 
-def export():
+def export(ending_only=False):
     DEST.mkdir(parents=True, exist_ok=True)
-    for key in SCORES:
+    for key in ENDING if ending_only else (*SCORES, 'body_fall', 'strain'):
         pcm = call(key)
         subprocess.run(['ffmpeg','-loglevel','error','-y','-f','s16le','-ar',str(RATE),'-ac','1',
                         '-i','pipe:0','-c:a','libvorbis','-q:a','3',str(DEST/(key+'.ogg'))],
                        input=pcm.tobytes(), check=True)
     bank = {'entity.white_dragon.'+event: {
             'subtitle':'subtitles.jixue.dragon.'+event,
-            'sounds':[{'name':'jixue:dragon/'+key,'attenuation_distance':48 if event in ('aloft','challenge','death','tempest') else 32}
+            'sounds':[{'name':'jixue:dragon/'+key,'attenuation_distance':48 if event in ('aloft','challenge','death','tempest') else 16 if event == 'strain' else 32}
                       for key in variants]} for event,variants in EVENTS.items()}
     (ASSETS/'sounds.json').write_text(json.dumps(bank,indent=2)+'\n', encoding='utf8')
 
 
 if __name__ == '__main__':
-    export()
+    import argparse
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--ending-only', action='store_true')
+    export(parser.parse_args().ending_only)

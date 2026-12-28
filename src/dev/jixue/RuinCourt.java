@@ -54,17 +54,30 @@ final class RuinCourt extends SavedData {
 
     static void raise(ServerLevel level, BlockPos altar, UUID guardian) {
         RuinCourt data = get(level);
-        data.sites.add(new Site(altar.immutable(), guardian, level.getGameTime(), -1, 0, -1, new LongArrayList()));
+        data.sites.add(new Site(altar.immutable(), guardian, level.getGameTime(), -1, 0, -1, -1, new LongArrayList()));
         data.setDirty();
     }
 
     static void breakChains(ServerLevel level, BlockPos altar, UUID guardian) {
+        collapse(level, altar, guardian, false);
+    }
+
+    static void breakWheel(ServerLevel level, BlockPos altar, UUID guardian) {
+        collapse(level, altar, guardian, true);
+    }
+
+    private static void collapse(ServerLevel level, BlockPos altar, UUID guardian, boolean wheel) {
         if (!DragonTerrain.allowed(level))
             return;
         RuinCourt data = get(level);
         for (Site site : data.sites) {
-            if (site.sink < 0 && site.fracture < 0 && site.altar.equals(altar) && site.guardian.equals(guardian)) {
-                site.fracture = 0;
+            if (site.sink < 0 && site.altar.equals(altar) && site.guardian.equals(guardian)) {
+                if (wheel && site.rim < 0)
+                    site.rim = 0;
+                else if (!wheel && site.fracture < 0)
+                    site.fracture = 0;
+                else
+                    return;
                 data.setDirty();
                 return;
             }
@@ -79,7 +92,7 @@ final class RuinCourt extends SavedData {
         while (it.hasNext()) {
             Site s = it.next();
             if (s.sink < 0) {
-                if (s.cursor >= RuinLayout.cells().length && !s.fracturing()
+                if (s.cursor >= RuinLayout.cells().length && !s.fracturing() && !s.splitting()
                         && level.getGameTime() - s.start > CloudseaSanctum.RISE_END && level.getGameTime() % 10 != 0)
                     continue;
                 if (!level.isLoaded(s.altar))
@@ -95,8 +108,9 @@ final class RuinCourt extends SavedData {
                 if (s.sink < 0) {
                     if (s.build(level))
                         data.setDirty();
-                    if (s.fracturing() && s.cursor >= RuinLayout.cells().length && DragonTerrain.allowed(level)) {
-                        s.collapse(level);
+                    if (s.cursor >= RuinLayout.cells().length && (s.fracturing() || s.splitting())
+                            && DragonTerrain.allowed(level)) {
+                        s.collapse(level, !s.fracturing());
                         data.setDirty();
                     }
                 }
@@ -117,6 +131,7 @@ final class RuinCourt extends SavedData {
                 Codec.LONG.fieldOf("sink").forGetter(s -> s.sink),
                 Codec.intRange(0, Integer.MAX_VALUE).fieldOf("cursor").forGetter(s -> s.cursor),
                 Codec.INT.optionalFieldOf("fracture", -1).forGetter(s -> s.fracture),
+                Codec.INT.optionalFieldOf("rim", -1).forGetter(s -> s.rim),
                 Codec.LONG_STREAM.xmap(v -> LongArrayList.wrap(v.toArray()), LongArrayList::longStream)
                         .fieldOf("placed").forGetter(s -> s.placed)).apply(b, Site::new));
 
@@ -125,22 +140,27 @@ final class RuinCourt extends SavedData {
         final long start;
         final LongArrayList placed;
         long sink;
-        int cursor, missing, skipped, fracture;
+        int cursor, missing, skipped, fracture, rim;
         private it.unimi.dsi.fastutil.longs.LongOpenHashSet owned;
         boolean waiting;
 
-        Site(BlockPos altar, UUID guardian, long start, long sink, int cursor, int fracture, LongArrayList placed) {
+        Site(BlockPos altar, UUID guardian, long start, long sink, int cursor, int fracture, int rim, LongArrayList placed) {
             this.altar = altar;
             this.guardian = guardian;
             this.start = start;
             this.sink = sink;
             this.cursor = cursor;
             this.fracture = fracture;
+            this.rim = rim;
             this.placed = placed;
         }
 
         boolean fracturing() {
             return fracture >= 0 && fracture < RuinLayout.fracture().length;
+        }
+
+        boolean splitting() {
+            return rim >= 0 && rim < RuinLayout.brokenRim().length;
         }
 
         boolean owns(BlockPos pos) {
@@ -149,16 +169,21 @@ final class RuinCourt extends SavedData {
             return owned.contains(pos.asLong());
         }
 
-        void collapse(ServerLevel level) {
-            var plan = RuinLayout.fracture();
-            int band = plan[fracture].fractureOrder(), limit = Math.min(fracture + 104, plan.length);
+        void collapse(ServerLevel level, boolean wheel) {
+            var plan = wheel ? RuinLayout.brokenRim() : RuinLayout.fracture();
+            int index = wheel ? rim : fracture;
+            int band = wheel ? RuinLayout.TOP - plan[index].offset().getY() : plan[index].fractureOrder();
+            int limit = Math.min(index + (wheel ? 24 : 104), plan.length);
             int debris = 0;
-            while (fracture < limit && plan[fracture].fractureOrder() == band) {
-                BlockPos p = altar.offset(plan[fracture++].offset());
+            while (index < limit && (wheel ? RuinLayout.TOP - plan[index].offset().getY()
+                    : plan[index].fractureOrder()) == band) {
+                RuinLayout.Cell cell = plan[index++];
+                BlockPos p = altar.offset(cell.offset());
                 if (!owns(p) || !level.isLoaded(p))
                     continue;
                 var state = level.getBlockState(p);
-                if (!state.is(ModBlocks.SEAL_MASONRY) || !level.removeBlock(p, false))
+                if (!state.is(ModBlocks.SEAL_MASONRY) || state.getValue(ModBlocks.CARVING) != cell.carving()
+                        || !level.removeBlock(p, false))
                     continue;
                 if (debris++ % 18 != 0)
                     continue;
@@ -170,6 +195,10 @@ final class RuinCourt extends SavedData {
                     level.playSound(null, p, band < 10 ? SoundEvents.ANVIL_LAND : SoundEvents.GENERIC_EXPLODE.value(),
                             SoundSource.BLOCKS, 4.2f, .58f);
             }
+            if (wheel)
+                rim = index;
+            else
+                fracture = index;
         }
 
         boolean build(ServerLevel level) {

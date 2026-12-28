@@ -50,6 +50,8 @@ final class RuinLayout {
                 .toArray(BlockPos[]::new);
         static final Cell[] FRACTURE = java.util.Arrays.stream(CELLS).filter(c -> c.fractureOrder >= 0)
                 .sorted(Comparator.comparingInt(Cell::fractureOrder)).toArray(Cell[]::new);
+        static final Cell[] RIM = java.util.Arrays.stream(CELLS).filter(c -> brokenDial(c.offset))
+                .sorted(Comparator.comparingInt(c -> TOP - c.offset.getY())).toArray(Cell[]::new);
     }
 
     static Cell[] cells() {
@@ -62,6 +64,19 @@ final class RuinLayout {
 
     static Cell[] fracture() {
         return Plan.FRACTURE;
+    }
+
+    // At the first real impact, split opposite crescents out of the high bronze dials.
+    // Only the raised rim, its hour marks and the crown can fail. Spare the inner gate.
+    private static boolean brokenDial(BlockPos p) {
+        int z = abs(p.getZ()), y = p.getY() - WHEEL_Y, x = p.getX() * Integer.signum(p.getZ());
+        if (z < 47 || z > 51 || y < 6 || x < -3 || x > 25)
+            return false;
+        return y >= 18 - x / 2 + floorMod(x + z * 2, 3) || y >= 10 && x >= 13 && x <= 19;
+    }
+
+    static Cell[] brokenRim() {
+        return Plan.RIM;
     }
 
     static int sealIndex(int x, int y, int z) {

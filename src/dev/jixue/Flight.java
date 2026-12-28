@@ -1,6 +1,8 @@
 package dev.jixue;
 
 import java.io.*;
+import java.util.ArrayList;
+import java.util.List;
 import org.joml.Vector3f;
 import org.joml.Matrix3f;
 import org.joml.Quaternionf;
@@ -99,6 +101,74 @@ final class Flight {
             }
         }
 
+        private RenderPose(float scale) {
+            this.scale = scale;
+        }
+
+        // One immutable snapshot per corpse. It replaces the running solver
+        // and keeps the same bends for late joiners and after a world reload.
+        String encode() {
+            var bytes = java.nio.ByteBuffer.allocate(data.length * Float.BYTES);
+            bytes.asFloatBuffer().put(data);
+            return java.util.Base64.getEncoder().encodeToString(bytes.array());
+        }
+
+        static RenderPose decode(String encoded, float scale) {
+            if (encoded.length() != 4 * ((PARTS * STRIDE * Float.BYTES + 2) / 3))
+                return null;
+            byte[] bytes;
+            try {
+                bytes = java.util.Base64.getDecoder().decode(encoded);
+            } catch (IllegalArgumentException badData) {
+                return null;
+            }
+            if (bytes.length != PARTS * STRIDE * Float.BYTES)
+                return null;
+            var result = new RenderPose(scale);
+            java.nio.ByteBuffer.wrap(bytes).asFloatBuffer().get(result.data);
+            for (int i = 0; i < result.data.length; i += STRIDE) {
+                float norm = 0;
+                for (int j = 0; j < STRIDE; j++) {
+                    float value = result.data[i + j];
+                    if (!Float.isFinite(value) || Math.abs(value) > 256)
+                        return null;
+                    if (j >= 3)
+                        norm += value * value;
+                }
+                if (Math.abs(norm - 1f) > .01f)
+                    return null;
+            }
+            return result;
+        }
+
+        RenderPose relativeTo(Vec3 offset) {
+            RenderPose shifted = new RenderPose(scale);
+            System.arraycopy(data, 0, shifted.data, 0, data.length);
+            for (int k = 0; k < data.length; k += STRIDE) {
+                shifted.data[k] -= (float) offset.x;
+                shifted.data[k + 1] -= (float) offset.y;
+                shifted.data[k + 2] -= (float) offset.z;
+            }
+            return shifted;
+        }
+
+        RenderPose settle(RenderPose rest, float t) {
+            if (t <= 0) return this;
+            if (t >= 1) return rest;
+            RenderPose blend = new RenderPose(scale);
+            Quaternionf a = new Quaternionf(), b = new Quaternionf();
+            for (int i = 0, k = 0; i < PARTS; i++, k += STRIDE) {
+                for (int j = k; j < k + 3; j++)
+                    blend.data[j] = data[j] + (rest.data[j] - data[j]) * t;
+                rotation(i, a).slerp(rest.rotation(i, b), t);
+                blend.data[k + 3] = a.x;
+                blend.data[k + 4] = a.y;
+                blend.data[k + 5] = a.z;
+                blend.data[k + 6] = a.w;
+            }
+            return blend;
+        }
+
         float scale() { return scale; }
         float meshScale(int part) { return Flight.meshScale(scale, part); }
         float x(int part) { return data[part * STRIDE]; }
@@ -112,6 +182,24 @@ final class Flight {
 
         Quaternionf rotation(int part) { return rotation(part, new Quaternionf()); }
         Vector3f position(int part) { return new Vector3f(x(part), y(part), z(part)); }
+
+        // Only the camera that is actually inside a coil needs room.
+        // Do not mutate the shared pose or rebuild one vector per mesh.
+        void clearView(float[] weights, double eyeX, double eyeY, double eyeZ, boolean riding) {
+            var point = new Vector3f();
+            var rot = new Quaternionf();
+            for (int link = 0; link < LINKS; link++) {
+                int part = segment[link];
+                point.set(localPivot[part]).rotate(rotation(part, rot)).mul(meshScale(part))
+                        .add(x(part), y(part), z(part));
+                double dx = point.x - eyeX, dy = point.y - eyeY, dz = point.z - eyeZ;
+                double r = WORLD_RAD[link] * scale + (riding ? .25 : link <= 5 ? .45 : 1.45);
+                double d2 = dx * dx + dy * dy + dz * dz;
+                double blend = riding ? 1.1 : 1.5;
+                weights[link] = d2 >= (r + blend) * (r + blend) ? 1
+                        : (float) Presentation.smooth((Math.sqrt(d2) - r) / blend);
+            }
+        }
     }
 
     record PartSpec(String name, int link, float width, float height, float damageScale, float stanceScale,
@@ -641,6 +729,7 @@ final class Flight {
             lastHeadUp = new Vector3f(0, 1, 0);
     private final Vector3f lastHeadPush = new Vector3f();
     private AABB cachedBounds = new AABB(0, 0, 0, 0, 0, 0);
+    private Vec3 solvedRoot = Vec3.ZERO;
     private int serverSimulatedTick = Integer.MIN_VALUE;
     private Vec3 lastServerPos = Vec3.ZERO;
     private final float[] cMinX = new float[CHUNKS], cMaxX = new float[CHUNKS], cMinY = new float[CHUNKS],
@@ -787,6 +876,161 @@ final class Flight {
     private float transitionAge, launchAge;
     private final Vector3f[] entryDir = new Vector3f[LINKS];
     private float floor = -1e4f;
+    private float flightPlane = Float.NEGATIVE_INFINITY;
+    private boolean duel;
+    private int collapseTicks;
+    private float[] fallTurns;
+    private String appliedLanding = "";
+    private float[] restingDrop;
+    private static final int[] CONTACT_LINKS = { 0, 9, 20, 32, 45, 58, 71, 83 };
+    private int nextContact, contactTick;
+    private List<Touchdown> landings = List.of();
+
+    record Touchdown(int tick, int link, Vec3 ground, Vec3 side, float radius) {}
+
+    List<Touchdown> landings() {
+        return landings;
+    }
+
+    // Contact is measured from the solved spine, once per tick on each side.
+    // Skip a section suspended across a gap instead of throwing snow in the air.
+    Touchdown touchdown(Collider ground) {
+        if (collapseTicks <= 0 || collapseTicks > 112 || nextContact >= CONTACT_LINKS.length
+                || collapseTicks < contactTick || now == null || ground == null)
+            return null;
+        int link = CONTACT_LINKS[nextContact];
+        Vec3 point = worldLink(solvedRoot, link);
+        double y = ground.smoothGroundY(point.x / scale, point.z / scale, point.y / scale) * scale;
+        float radius = WORLD_RAD[link] * scale;
+        double gap = point.y - radius - y;
+        if (!Double.isFinite(y) || gap < -.45 || gap > .72) {
+            if (collapseTicks >= Math.max(28, contactTick + 7)) {
+                nextContact++;
+                contactTick = collapseTicks + 3;
+            }
+            return null;
+        }
+        Vec3 along = worldLink(solvedRoot, link + 3).subtract(worldLink(solvedRoot, link - 3));
+        Vec3 side = new Vec3(along.z, 0, -along.x).normalize();
+        Touchdown hit = new Touchdown(collapseTicks, link, new Vec3(point.x, y, point.z), side, radius);
+        nextContact++;
+        contactTick = collapseTicks + (link < 20 ? 5 : 6);
+        // Rendering may still be using the last snapshot.
+        var events = new ArrayList<>(landings);
+        events.add(hit);
+        landings = List.copyOf(events);
+        return hit;
+    }
+
+    void support(float worldY) {
+        flightPlane = worldY / scale;
+    }
+
+    void duel(boolean active) {
+        duel = active;
+    }
+
+    void collapse(int ticks) {
+        if (ticks == 0 && collapseTicks == 0)
+            return;
+        collapseTicks = ticks;
+        if (ticks == 0) {
+            fallTurns = null;
+            appliedLanding = "";
+            restingDrop = null;
+            landings = List.of();
+            nextContact = contactTick = 0;
+        } else if (restingDrop == null) {
+            restingDrop = new float[LINKS];
+        }
+    }
+
+    // The client runs three solver steps per tick and can see a different
+    // bend at the instant of death. Agree on the fall direction before impact.
+    String landingData() {
+        if (fallTurns == null)
+            return "";
+        var bytes = java.nio.ByteBuffer.allocate(LINKS * Float.BYTES);
+        bytes.asFloatBuffer().put(fallTurns);
+        return java.util.Base64.getEncoder().encodeToString(bytes.array());
+    }
+
+    void applyLanding(String data) {
+        if (data.isEmpty() || data.equals(appliedLanding))
+            return;
+        appliedLanding = data;
+        if (data.length() != 4 * ((LINKS * Float.BYTES + 2) / 3))
+            return;
+        try {
+            byte[] bytes = java.util.Base64.getDecoder().decode(data);
+            if (bytes.length != LINKS * Float.BYTES)
+                return;
+            float[] turns = new float[LINKS];
+            java.nio.ByteBuffer.wrap(bytes).asFloatBuffer().get(turns);
+            for (float turn : turns)
+                if (!Float.isFinite(turn))
+                    return;
+            fallTurns = turns;
+        } catch (IllegalArgumentException ignored) {
+            // Keep the locally computed direction when loading damaged data.
+        }
+    }
+
+    static float courtYaw(Vec3 offset, float heading) {
+        if (offset.horizontalDistanceSqr() < 4)
+            return heading;
+        float tangent = (float) Math.toDegrees(Math.atan2(offset.z, offset.x));
+        return Math.abs(Math.IEEEremainder(tangent - heading, 360)) <= 90 ? tangent : tangent + 180;
+    }
+
+    // Integrate the measured links rather than spacing them by index. The
+    // waist stays inside the four turrets and the last turn clears the head.
+    void courtCourse(Vec3 offset, float yaw, Vec3 witness) {
+        fallTurns = new float[LINKS];
+        double x = offset.x, z = offset.z, turn = Math.toRadians(yaw);
+        double hand = x * Math.cos(turn) + z * Math.sin(turn) > 0 ? -1 : 1;
+        double distance = witness.horizontalDistance();
+        for (int i = 1; i < LINKS; i++) {
+            double radius = Math.hypot(x, z);
+            double target = 10.2 + 2.1 * smooth((arc[i] / arc[LINKS - 1] - .68f) / .32f);
+            if (radius > 1) {
+                // Start the bend before reaching the winning player. Make
+                // room on their side without pushing the far side off court.
+                if (distance > 5 && distance < 17) {
+                    double aheadX = x + Math.sin(turn) * 3, aheadZ = z - Math.cos(turn) * 3;
+                    double facing = (witness.x * aheadX + witness.z * aheadZ)
+                            / (distance * Math.max(1, Math.hypot(aheadX, aheadZ)));
+                    double ease = smooth((float) ((facing - .25) / .67));
+                    double lane = distance < 9 ? Math.max(target, Math.min(12.4, distance + 4.4))
+                            : Math.min(target, Math.max(6.3, distance - 4.7));
+                    target += (lane - target) * ease;
+                }
+                double out = Math.clamp(.29 * (target - radius), -.85, 1.15);
+                double wanted = Math.atan2(out * x - hand * z, -out * z - hand * x);
+                turn += Math.clamp(Math.IEEEremainder(wanted - turn, 2 * Math.PI), -.16, .16);
+            }
+            fallTurns[i] = (float) turn;
+            x += length[i] * scale * Math.sin(turn);
+            z -= length[i] * scale * Math.cos(turn);
+        }
+    }
+
+    // Preserve the heading of each bend as weight transfers to the ground. A
+    // vertical dive has no reliable horizontal tangent, so carry the preceding
+    // bend through that section instead of folding the neck back on itself.
+    private void landingCourse(Vector3f[] joints, float yaw) {
+        fallTurns = new float[LINKS];
+        float turn = -yaw;
+        for (int i = 1; i < LINKS; i++) {
+            int a = Math.max(0, i - 4), b = Math.min(LINKS - 1, i + 4);
+            float x = joints[b].x - joints[a].x, z = joints[b].z - joints[a].z;
+            if (x * x + z * z > .025f * (b - a) * (b - a)) {
+                float diff = (float) Math.IEEEremainder(Math.atan2(x, -z) - turn, 2 * Math.PI);
+                turn += Math.clamp(diff, -.105f, .105f);
+            }
+            fallTurns[i] = turn;
+        }
+    }
     private LevelCollider cachedCollider;
     private Level cachedLevel;
     private WhiteDragon serverDragon;
@@ -893,6 +1137,10 @@ final class Flight {
         return new Vector3f(localPivot[PEARL]);
     }
 
+    static org.joml.Vector3fc pivotRef(int part) {
+        return localPivot[part];
+    }
+
     static Vector3f pearlPivotRef() {
         return localPivot[PEARL];
     }
@@ -908,6 +1156,15 @@ final class Flight {
 
     static Vector3f skullUp(RenderPose pose) {
         return new Vector3f(SKULL_UP).rotate(pose.rotation(HEAD)).normalize();
+    }
+
+    // long.py: 23 units from HINGE, midway between the palate (6.5°)
+    // and the animated chin (6.5° + 12.7° before it opens).
+    static Vector3f breathOrigin(RenderPose pose) {
+        float reach = 23 * 1.114f * .164f * 5.82f / 16 * HEAD_SIZE * pose.meshScale(HEAD);
+        var upper = new Vector3f(SKULL_FORWARD).mul(.99357f).fma(-.11320f, SKULL_UP).rotate(pose.rotation(HEAD));
+        var lower = new Vector3f(SKULL_FORWARD).mul(.94438f).fma(-.32887f, SKULL_UP).rotate(pose.rotation(0));
+        return joint(pose, HEAD, 0).fma(.5f * reach, upper.add(lower));
     }
 
     static Vector3f joint(Pose pose, int parent, int joint) {
@@ -1261,12 +1518,16 @@ final class Flight {
         return combatSpring.val;
     }
 
-    static Vector3f lidShift(float amount) {
-        return new Vector3f(SKULL_UP).mul(-.071f * amount);
-    }
-
-    static void lidShiftInto(float amount, Vector3f out) {
-        out.set(SKULL_UP).mul(-.071f * amount);
+    static void lidTransform(float amount, org.joml.Matrix4f out) {
+        // Project the shell onto the plane through the authored upper lashes
+        // along skull up. Preserve the width and the spacing of the two eyes.
+        float k = 1 - Math.clamp(amount, .01f, 1f);
+        float x = SKULL_UP.x, y = SKULL_UP.y, z = SKULL_UP.z;
+        float h = k * 32.81726f * .164f * ITEM_SCALE / 16;
+        out.set(1 - k * x * x, -k * x * y, -k * x * z, 0,
+                -k * y * x, 1 - k * y * y, -k * y * z, 0,
+                -k * z * x, -k * z * y, 1 - k * z * z, 0,
+                h * x, h * y, h * z, 1);
     }
 
     void expression(int phase, boolean struck) {
@@ -1298,6 +1559,11 @@ final class Flight {
         }
         expression(d.visualPhase(), d.contact() > 0, d.isEngaged(), d.isAscended());
         floor = (float) ((d.floor() - d.getY()) / scale - RENDER_Y_OFFSET);
+        support(d.support());
+        duel(d.lastStand());
+        collapse(d.deathTime);
+        if (d.deathTime > 0)
+            applyLanding(d.landingData());
         hurtTime(d.hurtTime);
         Level lvl = d.level();
         if (lvl != cachedLevel) {
@@ -1315,6 +1581,25 @@ final class Flight {
         } finally {
             serverDragon = null;
         }
+    }
+
+    // Continue the falling spine without clearing terrain or assembling the
+    // render mesh each tick. Only the final, grounded pose needs its limbs.
+    Touchdown settleServer(WhiteDragon d) {
+        updateContext(d);
+        stepServerOnly(d.position(), d.heading(), d.tickCount, 0, -500, cachedCollider, 2, d.heading(), null);
+        return touchdown(cachedCollider);
+    }
+
+    RenderPose restPose() {
+        step.compose(poseOrigin, 1f, cachedCollider);
+        Pose result = new Pose(vectors(PARTS), rotations(PARTS), scale);
+        for (int i = 0; i < PARTS; i++) {
+            result.p[i].set(pose.p[i]).mul(scale);
+            result.r[i].set(pose.r[i]);
+        }
+        fitFrame(result, new Vector3f());
+        return new RenderPose(result);
     }
 
     /** Single server substep, without render mesh assembly. */
@@ -1347,6 +1632,8 @@ final class Flight {
         updateContext(d);
         advanceClient(d.position(), d.heading(), d.tickCount, d.casting(), d.clock(), cachedCollider, d.posture(),
                 d.aim(), d.watchedEye());
+        if (d.deathTime > 0)
+            touchdown(cachedCollider);
     }
 
     void advanceClient(Vec3 raw, float yaw, int tick, int cast, int clock, Collider collider, int posture) {
@@ -1768,7 +2055,7 @@ final class Flight {
             ceremony = ceremonySpring.step(posture == ROARING ? 1f : 0f, .53f, dt);
             mantle = tier < 2 ? 0 : ceremony * smoother((tier == 3 ? 68f : 56f) / 22f - riteClock / 22f)
                     * smoother((riteClock - 8f) / 19f);
-            float targetStagger = posture == 2 ? 1.0f : (posture == 1 ? 0.35f : 0f);
+            float targetStagger = posture == 2 ? 1.0f : posture == 1 ? (duel ? .91f : .35f) : 0f;
             stagger = staggerSpring.step(targetStagger, targetStagger > staggerSpring.val ? 0.55f : 0.32f, dt);
 
             aimRad = (float) Math.toRadians(aimYaw);
@@ -2032,7 +2319,7 @@ final class Flight {
                         : rest[i].set(quietPivots[i]);
                 base.rotate(root);
             }
-            // Fold the neck down with the fall. Ordinary recovery only reaches .35.
+            // Fold the neck during a break or a low final pass. Ordinary recovery only reaches .35.
             float settle = smooth((stagger - .35f) / .65f);
             if (settle > 0) {
                 float drop = Math.max(0f, rest[0].y + RENDER_Y_OFFSET - WORLD_RAD[0]) * settle;
@@ -2096,6 +2383,9 @@ final class Flight {
             wx = origin.x;
             wy = origin.y + RENDER_Y_OFFSET;
             wz = origin.z;
+            float bed = (float) (flightPlane - wy);
+            if (collapseTicks > 0 && fallTurns == null)
+                landingCourse(now == null ? rest : now, yawRad);
             double gyHead0 = collider != null ? collider.smoothGroundY(wx + next[0].x, wz + next[0].z, wy + next[0].y)
                     : Double.NaN;
             float clearHead0 = !Double.isNaN(gyHead0) ? (float) ((wy + next[0].y) - gyHead0)
@@ -2118,6 +2408,13 @@ final class Flight {
             highGlide = swimming * smooth((headClearance - 5f) / 7f) * (1f - departure)
                     * (1f - diveStreamline) * (1f - smooth(Math.abs(bankAngle) / .43f));
             float takeoff = smooth((rise - 1f) / 6f) * (1f - activeCastBlend) * (1f - stagger);
+            // A 70-block tail can still be following ground samples well after
+            // takeoff. Let the back share the lift as the head clears the court.
+            // An early sweep warning may begin during the climb. Release the
+            // back as the tail winds up, before the active strike.
+            float freeBack = isTail ? 1f - smooth((clk + 25f) / 12f) : 1f;
+            float carry = bed > -1000 && collapseTicks == 0
+                    ? Math.clamp((next[0].y - bed - 4f) * .52f, 0f, 7.5f) * (1f - stagger) * freeBack : 0;
             double cachedGTop = gyHead0;
             for (int i = 1; i < LINKS; i++) {
                 float u = i / (LINKS - 1f);
@@ -2150,7 +2447,7 @@ final class Flight {
                 double gTop;
                 if (collider == null) {
                     gTop = Double.NaN;
-                } else if (renderParts || (i & 3) == 1) {
+                } else if (renderParts || collapseTicks > 0 || (i & 3) == 1) {
                     gTop = collider.smoothGroundY(gx, gz, gyRef);
                     cachedGTop = gTop;
                 } else {
@@ -2266,10 +2563,42 @@ final class Flight {
                             stepDir.lerp(prior, 1f - mix).normalize();
                     }
                 }
+                // Carry the chest over the approach instead of dragging all 88 links after
+                // the head into a crater. Keep the sweep and the broken neck low and reachable.
+                float clearance = carry * smooth((u - .045f) / .19f);
+                if (bed > -1000 && freeBack > 0f && i > 2) {
+                    float archHeight = freeBack * (1 - stagger) * smooth((u - .025f) / .25f)
+                            * (1.55f + .65f * smooth((u - .55f) / .32f)) + clearance;
+                    float gap = guide.y - bed - WORLD_RAD[i] - archHeight;
+                    if (gap < 2.5f) {
+                        float slope = Math.clamp(-gap * .30f, -.68f, .40f);
+                        if (stepDir.y < slope)
+                            limitDirection(stepDir, sDiffTmp.set(0, 1, 0), slope);
+                    }
+                }
+                float sink = collapseTicks == 0 ? 0 : smoother((collapseTicks - 8 - 40 * u) / (22 + 9 * u));
+                if (sink > 0) {
+                    float land = Float.isFinite(bed) ? bed : floor;
+                    // Across a terrace the head's flight plane can sit above
+                    // solid ground. Ease down only as a real lower surface comes
+                    // within reach. Keep the full flight guard over the void.
+                    float local = Double.isFinite(gTop) ? (float) (gTop - wy) : land;
+                    float depth = Math.clamp(land - local, 0f, 7f / scale) * sink;
+                    float step = .20f * dt;
+                    restingDrop[i] += Math.clamp(depth - restingDrop[i], -step, step);
+                    land = Math.max(land - restingDrop[i], local);
+                    float slope = Math.clamp((land + WORLD_RAD[i] + .05f - guide.y) * .42f, -.65f, .52f);
+                    float turn = fallTurns[i];
+                    Vector3f flat = sDiffTmp.set((float) Math.sin(turn), slope, -(float) Math.cos(turn)).normalize();
+                    stepDir.lerp(flat, sink);
+                    if (stepDir.lengthSquared() < .001f)
+                        stepDir.set(flat);
+                    stepDir.normalize();
+                }
                 guide.fma(length[i], stepDir);
-                if (i <= tracked && follow > 0f) {
+                if (i <= tracked && follow > 0f && sink < 1f) {
                     float release = swimming * room * (.12f + .20f * loin + .20f * smooth((u - .5f) / .36f));
-                    float weight = .235f * (1f - release) * follow * smooth((i - 1f) / 7f)
+                    float weight = .235f * (1f - sink) * (1f - release) * follow * smooth((i - 1f) / 7f)
                             * smooth((tracked + 6f - i) / 10f) * (1f - action);
                     // Correct position as well as tangent. Without this a nod at the
                     // socket displaces the whole 46-block body in the same frame.
@@ -2327,6 +2656,13 @@ final class Flight {
                     baseTether *= 1f - (.16f + .12f * recovery) * flex - .10f * swimming * room * loin;
                     float tether = dt == 1f ? baseTether : 1f - (float) Math.pow(1f - baseTether, dt);
                     target.set(predicted.lerp(target, tether + (1f - tether) * action));
+                    if (clearance > 0) {
+                        // Soft acceleration only. Leave the length, terrain and
+                        // self-contact constraints free to bend around parapets.
+                        float below = bed + WORLD_RAD[i] + clearance - target.y;
+                        if (below > 0)
+                            target.y += Math.min(.54f, below * .19f) * dt;
+                    }
                     // Start sliding along a wall before the length solver hits it.
                     // Probe the swept centre with the real radius, not a larger box
                     // that would lift the whole dragon off the ground.
@@ -2693,6 +3029,10 @@ final class Flight {
                 // Lift the swept palms farther forward on the windup only.
                 // Keep the impact angle, recoil and beat timing unchanged.
                 float clawReach = 1.2f * claw + (move == Move.ECLIPSE ? .24f : .19f) * Math.max(0f, claw);
+                // The wrists lag one neck length behind a rising head. Open
+                // the shoulders during lift-off, after the low counter window.
+                float riseFlare = duel && collapseTicks == 0 ? smooth((smoothVel.y - .07f) / .26f)
+                        * (1f - stagger) * (1f - smooth((headClearance - 10f) / 5f)) : 0;
                 for (int gi = 0; gi < 4; gi++) {
                     int firstPart = 7 + 4 * gi, linkIdx = attach[firstPart];
                     boolean front = (gi & 1) == 0;
@@ -2718,7 +3058,7 @@ final class Flight {
                     float glide = paddle * (1f - activeCastBlend);
                     float outside = side * (turn + .32f * cruise * (body.bank(linkIdx) - bankAngle));
                     fold += glide * (front ? -.24f - .21f * outside : .112f + .035f * windStrength);
-                    flare += glide * (front ? .031f + .088f * outside : .048f);
+                    flare += glide * (front ? .031f + .088f * outside + .67f * riseFlare : .048f);
                     fold -= highGlide * (front ? .075f : .025f);
                     flare += highGlide * (front ? .055f : .035f);
                     float driveLoad = front ? fore : hind;
@@ -2899,6 +3239,12 @@ final class Flight {
         // --- Iterative Bilateral PBD Constraint Solver ---
         Vector3f tmpPush = new Vector3f();
         boolean useFloorFallback = collider == null && floor > -1000f;
+        float bed = (float) (flightPlane - wy);
+        if (Float.isFinite(bed)) {
+            floorBound = 1;
+            useFloorFallback = true;
+        } else
+            bed = floor;
         boolean[] collided = bufCollided;
         java.util.Arrays.fill(collided, false);
 
@@ -2907,6 +3253,10 @@ final class Flight {
                 && collider.resolve(wx + next[0].x, wy + next[0].y, wz + next[0].z, WORLD_RAD[0], tmpPush)) {
             next[0].add(tmpPush);
             lastHeadPush.set(tmpPush);
+            collided[0] = true;
+        }
+        if (Float.isFinite(flightPlane) && next[0].y < bed + WORLD_RAD[0]) {
+            next[0].y = bed + WORLD_RAD[0];
             collided[0] = true;
         }
 
@@ -3147,17 +3497,15 @@ final class Flight {
                 }
             }
 
-            if (collider != null) {
+            if (collider != null || useFloorFallback) {
                 for (int i = 1; i < LINKS; i++) {
-                    if (collider.resolve(wx + next[i].x, wy + next[i].y, wz + next[i].z, WORLD_RAD[i], tmpPush)) {
+                    if (collider != null && collider.resolve(wx + next[i].x, wy + next[i].y, wz + next[i].z,
+                            WORLD_RAD[i], tmpPush)) {
                         next[i].add(tmpPush);
                         collided[i] = true;
                     }
-                }
-            } else if (useFloorFallback) {
-                for (int i = 1; i < LINKS; i++) {
-                    float minY = floor + WORLD_RAD[i];
-                    if (next[i].y < minY) {
+                    float minY = bed + WORLD_RAD[i] - (restingDrop == null ? 0 : restingDrop[i]);
+                    if (useFloorFallback && next[i].y < minY) {
                         next[i].y += (minY - next[i].y) * floorBound;
                         collided[i] = true;
                     }
@@ -3228,8 +3576,10 @@ final class Flight {
                             moved = true;
                         }
                     }
-                } else if (useFloorFallback && floorBound > .01f && cand.y < floor + WORLD_RAD[i] - 1e-5f) {
-                    float minY = (floor + WORLD_RAD[i] - base.y) / length[i];
+                }
+                float bottom = bed + WORLD_RAD[i] - (restingDrop == null ? 0 : restingDrop[i]);
+                if (useFloorFallback && floorBound > .01f && cand.y < bottom - 1e-5f) {
+                    float minY = (bottom - base.y) / length[i];
                     limitDirection(dir, tmpPush.set(0, 1, 0), dir.y + floorBound * (minY - dir.y));
                     cand.set(base).fma(length[i], dir);
                     moved = true;
@@ -3281,7 +3631,7 @@ final class Flight {
     }
 
     private void updateWorldBounds(Vec3 origin) {
-        origin = origin.scale(scale);
+        solvedRoot = origin = origin.scale(scale);
         if (now == null) {
             cachedBounds = new AABB(origin.x - 3, origin.y, origin.z - 3, origin.x + 3, origin.y + 4, origin.z + 3);
             return;
@@ -3316,6 +3666,12 @@ final class Flight {
 
     boolean hasPose() {
         return now != null;
+    }
+
+    // End of the most recent solved tick. Client motion filtering means this
+    // can differ from the network position, especially during a dive.
+    Vec3 solvedOrigin() {
+        return solvedRoot;
     }
 
     Vec3 worldLink(Vec3 origin, int link) {

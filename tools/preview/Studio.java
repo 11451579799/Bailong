@@ -102,12 +102,41 @@ public final class Studio implements ClientModInitializer {
                     server.submit(() -> dev.jixue.DuelTrace.checkHorns(player, Duel.ALTAR, expected)).get();
                 }
                 firstEye = 0;
+            } else if (line.equals("AIR_TRIAL")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalStateException("AIR_TRIAL requires --fresh");
+                dev.jixue.DuelTrace.air(server.getPlayerList().getPlayers().getFirst(), Duel.ALTAR);
+            } else if (line.equals("RAVINE_TRIAL")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalStateException("RAVINE_TRIAL requires --fresh");
+                dev.jixue.DuelTrace.ravine(mc, server.getPlayerList().getPlayers().getFirst(), Duel.ALTAR);
+            } else if (line.equals("RIM_TRIAL") || line.equals("CHIN_TRIAL")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalStateException("Court trials require --fresh");
+                var p = server.getPlayerList().getPlayers().getFirst();
+                boolean rim = line.equals("RIM_TRIAL");
+                server.submit(() -> dev.jixue.DuelTrace.courtFall(p, Duel.ALTAR, rim)).get();
+                Thread.sleep(13200);
+                server.submit(() -> dev.jixue.DuelTrace.fallenTerrain(p, Duel.ALTAR)).get();
+            } else if (line.equals("FALL_TRIAL")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalStateException("FALL_TRIAL requires --fresh");
+                var p = server.getPlayerList().getPlayers().getFirst();
+                server.submit(() -> dev.jixue.DuelTrace.strike(p, Duel.ALTAR, 4f)).get();
+                Thread.sleep(13300);
+                server.submit(() -> dev.jixue.DuelTrace.fallenTerrain(p, Duel.ALTAR)).get();
+            } else if (line.equals("RIDE_TRIAL")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalStateException("RIDE_TRIAL requires --fresh");
+                var p = server.getPlayerList().getPlayers().getFirst();
+                dev.jixue.DuelTrace.testClimb(server, p, Duel.ALTAR);
             } else if (line.equals("RELIC_TRIAL")) {
                 if (!Boolean.getBoolean("jixue.preview.fresh"))
                     throw new IllegalArgumentException("RELIC_TRIAL requires --fresh");
                 server.submit(() -> RelicTrial.run(server.getPlayerList().getPlayers().getFirst())).get();
-            } else if (line.startsWith("DUEL ") || line.startsWith("REVEAL ")
-                    || line.startsWith("CIRCUIT ") || line.startsWith("BREACH ")) {
+            } else if (line.startsWith("CHALLENGE ") || line.startsWith("INITIATIVE ") || line.startsWith("DUEL ") || line.startsWith("REVEAL ") || line.startsWith("SINEW ")
+                    || line.startsWith("CIRCUIT ") || line.startsWith("BREACH ") || line.startsWith("FALL ")
+                    || line.startsWith("ICE ") || line.startsWith("BLOOM ")) {
                 int split = line.indexOf(' ');
                 new Duel().record(mc, line.substring(split + 1), Duel.Shot.valueOf(line.substring(0, split)));
             } else if (line.startsWith("PIC ")) {

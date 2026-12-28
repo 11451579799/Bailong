@@ -5,6 +5,8 @@ import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.phys.Vec3;
+import java.util.ArrayList;
+import java.util.List;
 
 /** Local storm geometry, particles and sound. Leave world fog to the active renderer. */
 final class BossAtmosphere {
@@ -13,6 +15,25 @@ final class BossAtmosphere {
     private static double windAngle;
     private static Vec3 stormCenter;
     private static double stormCover;
+    private static final int MAX_STROKES = 8;
+    static final int STROKE_TICKS = 8;
+    record Stroke(Vec3 point, long time) {}
+    private static List<Stroke> strokes = List.of();
+
+    // SubmitNodeCollector may draw the previous frame later. Replace the
+    // short list only at an impact, never mutate a submitted snapshot.
+    static void strike(Vec3 point, long time) {
+        var active = new ArrayList<Stroke>(MAX_STROKES);
+        for (int i = Math.max(0, strokes.size() - MAX_STROKES + 1); i < strokes.size(); i++) {
+            var stroke = strokes.get(i);
+            if (time >= stroke.time && time - stroke.time < STROKE_TICKS)
+                active.add(stroke);
+        }
+        active.add(new Stroke(point, time));
+        strokes = List.copyOf(active);
+    }
+
+    static List<Stroke> strokes() { return strokes; }
 
     static Vec3 stormCenter() { return stormCenter; }
     static double stormCover() { return stormCover; }
@@ -23,6 +44,7 @@ final class BossAtmosphere {
     public static void reset() {
         intensity = stormCover = 0.;
         stormCenter = null;
+        strokes = List.of();
         windAngle = 0.;
         windCooldown = 40;
         thunderCooldown = 140;
@@ -31,29 +53,31 @@ final class BossAtmosphere {
     static void tick(Minecraft mc, WhiteDragon boss, int phase, double distance) {
         if (mc.level == null || mc.player == null || mc.isPaused())
             return;
+        if (!strokes.isEmpty() && mc.level.getGameTime() - strokes.getLast().time >= STROKE_TICKS)
+            strokes = List.of();
         if (boss == null && intensity < 0.001) {
             intensity = 0.;
             stormCenter = null;
             stormCover = 0.;
             return;
         }
-        boolean active = boss != null && boss.isAlive() && distance < 58.0;
+        boolean active = boss != null && boss.isAlive() && !boss.lastStand() && distance < 58.0;
         boolean engaged = active && boss.isEngaged();
         boolean ascended = active && boss.isAscended();
         double targetIntensity = active
                 ? Presentation.distanceFalloff(distance, 58.0) * (engaged ? (ascended ? 1.15 : 1.0) : 0.35)
                 : 0.;
         intensity += (targetIntensity - intensity) * 0.10;
-        if (engaged && stormCenter == null)
-            stormCenter = mc.player.position();
-        if (!active)
+        if (engaged && (stormCenter == null || !boss.stormCenter().closerToCenterThan(stormCenter, .1)))
+            stormCenter = Vec3.atCenterOf(boss.stormCenter());
+        if (!active && (boss == null || stormCover < .02))
             stormCenter = null;
         Battle.Move move = engaged ? Battle.Move.fromCast(boss.casting()) : null;
         boolean thunder = move == Battle.Move.THUNDER;
         boolean eclipse = move == Battle.Move.ECLIPSE;
         double cover = !engaged ? 0 : eclipse || thunder ? 1 : phase == 3 ? .94 : phase == 2 ? .68 : .32;
         stormCover += (cover - stormCover) * .065;
-        if (!active || intensity < 0.04)
+        if (!active || intensity < 0.04 || eclipse && boss.clock() >= 27 && boss.clock() <= 36)
             return;
 
         // Client-only wind-driven snow flurries & engaged storm motes (zero server tick cost)
@@ -65,7 +89,8 @@ final class BossAtmosphere {
         if (eclipse && boss.clock() < -10 && !boss.sigils(0).isEmpty()) {
             Vec3 pull = boss.castOrigin().add(boss.sigils(0).getFirst()).subtract(center).horizontal();
             double length = pull.length();
-            gale = Battle.gale(boss.clock(), length) * CombatMechanics.galeStrength(boss.severedHorns());
+            gale = Battle.gale(boss.clock(), length) * CombatMechanics.galeStrength(boss.severedHorns())
+                    * Battle.channelPower(boss.cutChannels());
             if (gale > 0) {
                 wx = pull.x / length;
                 wz = pull.z / length;

@@ -4,10 +4,10 @@
 
 | 任务 | 先查这些入口 | 定向验证 |
 |---|---|---|
-| 首领状态、伤害、阶段、联机同步 | WhiteDragon、AttackCycle、Battle、StrikeZone、CombatMechanics、BossConfig | combat，共享状态改动用 full |
+| 首领状态、伤害、阶段、联机同步 | WhiteDragon、AttackCycle、Battle、StrikeZone、StormBanks、StormEye、CombatMechanics、BossConfig | combat，共享状态改动用 full |
 | 飞行、骨骼、碰撞 | Flight、BodyFlow、PursuitPath、DragonPart、DragonTerrain、MotionTrack | flight，改动主模拟用 full |
 | 血条、镜头、局部风暴、提示 | BossHud、Presentation、CameraImpulse、BossAtmosphere、mixin/ | hud、预览 |
-| 绘制、特效、雷链 | JixueClient、JixueRenderers、FrostArt、FrostFloor、EclipseIce、StrikeEffects、FrostPattern、LightningBeam | fx、预览 |
+| 绘制、特效、雷链 | JixueClient、JixueRenderers、FrostArt、FrostFloor、EclipseIce、StormClouds、StrikeEffects、FrostPattern、LightningBeam | fx、预览 |
 | 祭坛、世界生成、物品、实体 | Jixue、ModBlocks、CloudseaSanctum、RuinLayout、RuinCourt、ModItems、ModEntities、Setsu、各 Item 和 Entity | full、对应预览 |
 | 战术与登录 | Tactics、OAuth、PlanScreen | full，使用本地模拟响应 |
 | 模型、配色、动画 | art/src/dragon_colors.py、materials/、flight_storage.py，输入在 art/work/ | full |
@@ -26,6 +26,9 @@
 
 - 双形态对比用 `python -B tools/preview.py --fresh tools/preview/scale.txt`。CIRCUIT 以相同机位录制两次出场并核对实体和 16 个部位。BREACH 用生存角色分两次加速降血，检查三阶段断链、倒塔和符印保留。两种录制均需要 FFmpeg。
 - EYE_TRIAL 在破势后寻找可站立的脸侧位置，空手命中龙眼。紧接着的 HORN_TRIAL 继续用正常近战间隔攻击，按每击实际命中的方向验证双角破坏。
+- `python -B tools/preview.py --fresh tools/preview/initiative.txt` 用原版按键验证鸣碑、诱攻、登背断右角、射云断雷路、雷环充碑、右键截雷和光柱反击。天劫期间移除抗性，检查两圈走位和血量。野外用 `tools/preview/challenge.txt` 验证叫阵、侧移、射散转动的乌云、第一雷消失和第二雷命中、三箭破眼、带电气流雷返。两者都用脚本加速血量阶段，保留抗击退，指定环境引雷时机。祭坛路线在阶段间重置接近位置。两者都需 FFmpeg。
+- `air.txt` 记录普通形态滞空与近身时长。`climb.txt` 验证末段弹反、登龙、脱离和终结，并用 FALL 和 SINEW 录制触地雪浪、抽筋与回弹，检查遗体存读、重战、送别和腾跃。需安装 FFmpeg。`ravine.txt` 检查沟壑与石台上的全身净空和落地后的遗体位置。`duel.txt` 还会检查浮桥退场后主台上的遗体并拍摄全景。`field.txt` 单独验证野外三阶段战斗。这些场景使用 `--fresh` 隔离世界。
+- `python -B tools/preview.py --fresh tools/preview/return.txt` 单独复现斜塔外低空击杀和龙颌下贴身击杀，检查主台落点、龙首与玩家的间距以及 88 个脊柱点的地面支撑。
 - 单独测对战帧间隔用 `python -B tools/preview.py --fresh --timing-only tools/preview/duel.txt`。DUEL 保留跟踪镜头、逐刻轨迹和帧时间统计，跳过录屏读回与编码。测试中仍有帧率上限。
 - 实体遗址用 `python -B tools/preview.py --fresh tools/preview/ruins.txt`。需要 FFmpeg。RuinLayout 生成方块坐标和顺序，RuinCourt 按维度保存落砖位置和退场进度。REVEAL 录制召唤，RUINS 检查碰撞、双碑供能和地形保留。
 - 单龙录屏用 `python -B tools/preview.py --fresh tools/preview/duel.txt`，需要 PATH 中的 FFmpeg。只录制 1280×800 游戏画面，不采集桌面或声音。测试角色使用抗性、恢复和定时攻击，便于检查三个阶段，不能代表自然通关难度。RELIC_TRIAL 验证图案通道、龙珠召唤与消耗、镐采集和失败退款，DUEL 记录游戏帧间隔及抽样帧率，输出保存在 build/preview。逐刻记录包含招式、蓄力时刻、玩家高度和碰撞状态。脱离战场会中断录制。

@@ -1,0 +1,22 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing true
+gamerule minecraft:advance_time false
+time set 1000
+gamemode creative @a
+tp @a 0.5 112 19.5 0 0
+WAIT 1200
+fill -53 103 -31 53 104 75 minecraft:stone
+fill -53 105 -31 53 106 75 minecraft:stone
+fill -53 107 -31 53 108 75 minecraft:stone
+fill -53 109 -31 53 110 75 minecraft:snow_block
+tp @a 0.5 111 19.5 0 5
+effect give @a minecraft:resistance 220 4 true
+effect give @a minecraft:regeneration 220 4 true
+attribute @p minecraft:knockback_resistance base set 1
+gamemode survival @a
+execute as @p at @s run jixue ascended
+DUEL field
+gamemode spectator @a
+tp @a 17.5 138 -1.5 38 42
+WAIT 1200
+PIC field-aftermath

@@ -14,6 +14,86 @@ final class AttackTest {
             timing(move);
         transitions();
         contacts();
+        eclipseChannels();
+        stormClouds();
+        var call = new Battle.Chain();
+        check(call.lure(1) == Move.DASH && call.windup(true) == 38);
+        call.finish(false, false, false, false, true);
+        check(!call.pending() && call.rest(true) == 48);
+        call.lure(2);
+        call.finish(true, false, false, false, true);
+        check(call.pending() && call.rest(false) == 0);
+        call.lure(3);
+        call.finish(true, true, false, false, false);
+        check(!call.pending() && call.rest(false) == 48);
+    }
+
+    private static void stormClouds() {
+        var banks = new StormBanks();
+        for (double time : new double[]{100, 1046.5, 123456789.}) {
+            for (int clock : new int[]{-75, -54, -20, 22, 54}) {
+                var sky = StormBanks.Sky.at(time, true, clock);
+                check(sky.hitTile(Vec3.ZERO, new Vec3(0, 65, 0), 0, 0) == -1);
+                for (int arm = 0; arm < 6; arm++) {
+                    for (int j = 0; j < StormBanks.STEPS; j++) {
+                        Vec3 at = sky.block(arm, j).base();
+                        Vec3 below = at.add(0, -3, 0), above = at.add(0, 3, 0);
+                        int tile = sky.hitTile(below, above, 0, 0);
+                        check(tile >= 0 && tile / StormBanks.STEPS == arm);
+                        check(sky.hitTile(below, above, 1 << arm, 0) == -1);
+                        if (sky.storm() > 0)
+                            check(sky.hitTile(below, above, 0, 1 << sky.spoke(arm) % 3) == -1);
+                    }
+                }
+            }
+        }
+        check(banks.breakArm(3, 10, 32766, false) && !banks.breakArm(0, 11, 32767, false));
+        check(StormBanks.burstAge(banks.state(), 32769.5) == 3.5 && StormBanks.tile(banks.state()) == 3);
+        check(banks.breakArm(9, 20, 32776, true) && StormBanks.stored(banks.state()) == 1);
+        check(banks.suppress(-10, 0) && StormBanks.quiet(banks.state(), -5));
+        banks.begin();
+        check(banks.suppress(-8, 0) && banks.suppress(0, 0) && !banks.suppress(1, 0));
+        check(banks.breakArm(18, 25, 32781, false) && !banks.suppress(15, CombatMechanics.TEMPEST));
+        check(banks.suppress(16, CombatMechanics.TEMPEST) && banks.suppress(30, CombatMechanics.TEMPEST));
+        check(StormBanks.stored(banks.state()) == 0 && !banks.suppress(31, 0));
+        banks.begin();
+        check(!banks.suppress(-2, 0) && !StormBanks.quiet(banks.state(), 30));
+        banks.tick(10 + StormBanks.REGROW);
+        check(!StormBanks.missing(banks.state(), 0) && StormBanks.missing(banks.state(), 1));
+        banks.tick(25 + StormBanks.REGROW);
+        check(banks.state() == 0);
+        for (int arm = 0; arm < 3; arm++)
+            banks.breakArm(arm * StormBanks.STEPS, 420, 33176, false);
+        check(StormBanks.stored(banks.state()) == 2);
+    }
+
+    private static void eclipseChannels() {
+        check(!Battle.eyeOpen(-67) && Battle.eyeOpen(-66) && Battle.eyeOpen(33) && !Battle.eyeOpen(34));
+        check(Battle.CLOSE_EYE - Battle.OPEN_EYE >= 10 + 3 * 20 + 2 * 3 + 15);
+        check(Battle.channelPower(0) == 1 && Battle.channelPower(1) == 2. / 3
+                && Battle.channelPower(5) == 1. / 3 && Battle.channelPower(Battle.ALL_CHANNELS) == 0);
+        Vec3 axis = new Vec3(0, 0, 1);
+        for (int i = 0; i < 6; i++) {
+            double a = Battle.ray(i, false);
+            Vec3 along = new Vec3(Math.sin(a), 0, Math.cos(a));
+            int cut = Battle.cutChannel(0, along.x, along.z);
+            check(cut == 1 << i % 3 && Battle.cutRay(cut, (i + 3) % 6));
+            int two = Battle.cutChannel(cut, along.x, along.z);
+            check(Integer.bitCount(two) == 2 && Battle.cutChannel(two, along.x, along.z) == Battle.ALL_CHANNELS);
+            check(!Battle.shelter(cut, along.x, along.z));
+            for (int tick : new int[]{Battle.SLAM + 9, Battle.AFTERSHOCK}) {
+                var open = new StrikeZone(Move.ECLIPSE, tick, Vec3.ZERO, axis, Vec3.ZERO, List.of(Vec3.ZERO), null, cut);
+                var full = new StrikeZone(Move.ECLIPSE, tick, Vec3.ZERO, axis, Vec3.ZERO, List.of(Vec3.ZERO), null, 0);
+                for (int j = 0; j < 6; j++) {
+                    Vec3 position = new Vec3(Math.sin(Battle.ray(j, false)), 0, Math.cos(Battle.ray(j, false)))
+                            .scale(Battle.wave(9));
+                    check(full.contact(position) == Contact.HIT);
+                    check(open.contact(position) == (i % 3 == j % 3 ? Contact.MISS : Contact.HIT));
+                }
+            }
+            var outer = new StrikeZone(Move.ECLIPSE, 24, Vec3.ZERO, axis, Vec3.ZERO, List.of(Vec3.ZERO), null, cut);
+            check(outer.contact(along.scale(7)) == Contact.HIT);
+        }
     }
 
     private static void timing(Move move) {
@@ -24,12 +104,19 @@ final class AttackTest {
         attack.start(move, wind);
         for (int i = -wind; i < 0; i++) {
             check(attack.stage() == Stage.WINDUP && attack.clock() == i);
+            check(!attack.canChangePhase());
             check(attack.windupProgress() == 1. + (double) i / wind);
             attack.advanceWindup();
         }
         for (int i = 0; i < move.duration(); i++) {
             check(attack.stage() == Stage.ACTIVE && attack.clock() == i);
+            check(!attack.canChangePhase());
             check(attack.beginPulse() == move.pulse(i));
+            if (move == Move.ECLIPSE) {
+                check(attack.borrowLightning(one) == (i == Battle.SLAM));
+                if (i == Battle.AFTERSHOCK - 1)
+                    check(attack.borrowLightning(two) && !attack.borrowLightning(two));
+            }
             check(attack.touched(one) != move.pulse(i) && !attack.touched(two));
             attack.touch(one);
             check(attack.advanceActive() == (i == move.duration() - 1));
@@ -40,7 +127,7 @@ final class AttackTest {
 
     private static void transitions() {
         AttackCycle attack = new AttackCycle();
-        check(attack.stage() == Stage.GAP && attack.remaining() == 16);
+        check(attack.stage() == Stage.GAP && attack.remaining() == 16 && attack.canChangePhase());
         for (int i = 0; i < 16; i++)
             attack.advanceCooldown();
         Battle.Chain chain = new Battle.Chain();
@@ -59,7 +146,7 @@ final class AttackTest {
             attack.advanceEcho();
             attack.advanceCooldown();
         }
-        check(attack.stage() == Stage.READY && attack.echo() == 12);
+        check(attack.stage() == Stage.READY && attack.echo() == 12 && attack.canChangePhase());
         Move next = chain.next(state, 2, null, false, false, false, false, false, false);
         attack.start(next, chain.windup(false));
         check(attack.echo() == 0 && next == Move.WAVE);
@@ -76,7 +163,7 @@ final class AttackTest {
                 && !CombatMechanics.isPearlChanneling(Move.ECLIPSE, 31));
         attack.recover(3);
         attack.delay(14);
-        check(attack.resting() && attack.remaining() == 3);
+        check(attack.resting() && attack.remaining() == 3 && !attack.canChangePhase());
         for (int i = 0; i < 3; i++)
             attack.advanceCooldown();
         check(attack.stage() == Stage.GAP && attack.remaining() == 14);
@@ -104,7 +191,7 @@ final class AttackTest {
         Vec3 head = new Vec3(0, 1, 6);
         var rush = new StrikeZone.Rush(head, head, Battle.rushWidth(move, 1), 10, Vec3.ZERO, new Vec3(0, 0, 6));
         var marks = List.of(new Vec3(0, 0, 12), new Vec3(6, 0, 12), new Vec3(-6, 0, 12));
-        var zone = new StrikeZone(move, age, Vec3.ZERO, new Vec3(0, 0, 1), head, marks, rush);
+        var zone = new StrikeZone(move, age, Vec3.ZERO, new Vec3(0, 0, 1), head, marks, rush, 0);
         return StrikeZone.resolves(move, age) ? zone.contact(new Vec3(x, y, z)) : Contact.MISS;
     }
 

@@ -28,8 +28,155 @@ final class Presentation {
     static final int PYLON_SNARE = 18;
     static final int EXECUTION = 19;
     static final int DIVE_LOCK = 20;
+    static final int FALLING = 21;
+    static final int LAST_STAND = 22;
 
     static final int STAGGER_DURATION = 68;
+    static final int DEATH_TICKS = 240, VICTORY_TICK = 182, REST_TICK = 170;
+    static final int DRAW_TICKS = 36, RECOIL_TICKS = 9;
+
+    // The line loads up twice and gives under tension. Backing off immediately
+    // slackens it. Both time and horizontal separation must reach the end.
+    static int sinewPull(double extension, int ticks) {
+        double raw = min(extension / 4., ticks / (double) DRAW_TICKS);
+        if (raw >= 1) return 100;
+        if (!(raw > 0)) return 0;
+        double stage = floor(3 * raw), u = 3 * raw - stage;
+        return (int) (100 * (stage + .18 * u + .82 * smooth(u)) / 3);
+    }
+
+    static int sinewStage(int percent) {
+        return percent >= 100 ? 3 : percent >= 66 ? 2 : percent >= 33 ? 1 : 0;
+    }
+
+    static double sinewRecoil(double ticks) {
+        return smooth(ticks / RECOIL_TICKS);
+    }
+
+    static double cyclone(double time) {
+        return smooth((time - Battle.OPEN_EYE + 6) / 22) * smooth((Battle.SLAM + 30 - time) / 30);
+    }
+
+    // Six sparks light the sky in sequence. Leave the heartbeat before the dive dark.
+    static double leader(double time, int arm) {
+        double peak = -39 + 4 * arm;
+        return smooth(1 - abs(time - peak) / 4.);
+    }
+
+    enum Response {
+        NONE("", 0), OUT("天劫 · 退出内圈", 0xFFFFB290), IN("天劫 · 回到中心", 0xFFFFB290),
+        AWAY("天劫 · 退至外沿", 0xFFFFB290), GALE("卷雪 · 蹲伏避风", 0xFF91E9FF),
+        HOLD("雷环 · 保持站位", 0xFF8CF6D8), BRACE("冲击波 · 准备跳跃", 0xFFFFDE99),
+        SAFE("已在安全区", 0xFF8CF6D8), CENTRE("进入内圈", 0xFFFFB290),
+        OUTSIDE("退至外沿", 0xFFFFB290), EXIT("离开中心", 0xFFFFB290),
+        JUMP("冲击波 · 起跳", 0xFFFFA064), STEP("回雷 · 横移离线", 0xFFFFAA7D),
+        CLEAR("回雷 · 避开亮线", 0xFF8CF6D8), SHELTER("青线内 · 震波已断", 0xFF82FFE2),
+        RISE("光柱 · 按住跳跃借雷", 0xFF8CF6D8);
+
+        final String text;
+        final int color;
+        Response(String text, int color) {
+            this.text = text;
+            this.color = color;
+        }
+    }
+
+    // Distance from the camera to a conservative cylinder around one leaning
+    // ice tooth. Only opaque ornaments shrink. The floor cue remains complete.
+    static double iceScale(double x, double y, double z, double width, double height, double lean) {
+        double gap = max(0, max(y, -y - height));
+        double radial = x * x + z * z, pad = .71 * width + abs(lean);
+        if (gap >= 1.9 || radial >= (pad + 1.9) * (pad + 1.9))
+            return 1;
+        double edge = max(0, sqrt(radial) - pad);
+        return smooth((edge * edge + gap * gap - .25) / (1.9 * 1.9 - .25));
+    }
+
+    // Both crests travel from the same mark. The cue follows the approaching
+    // front, including inner lanes where the second jump precedes the second impact.
+    static Response clawResponse(int clock, double radius, double height) {
+        if (clock >= Battle.Move.WAVE.duration() || Math.abs(height) >= .65)
+            return Response.NONE;
+        double arrival = (radius - Battle.wave(0)) / Battle.WAVE_SPEED;
+        int last = Battle.Move.WAVE.duration() - Battle.SECOND_CLAW - 1;
+        if (radius >= Battle.wave(last) + Battle.WAVE_HALF)
+            return Response.NONE;
+        if (clock >= Battle.SECOND_CLAW || radius >= Battle.wave(Battle.SECOND_CLAW - 1) + Battle.WAVE_HALF
+                || arrival - clock < -1.25)
+            arrival += Battle.SECOND_CLAW;
+        return jumpCue(arrival - clock);
+    }
+
+    private static Response jumpCue(double before) {
+        if (before < -1.25 || before > 14)
+            return Response.NONE;
+        return before <= 6 ? Response.JUMP : Response.BRACE;
+    }
+
+    // The first rings use the led sigil, the physical wave and the six faults use the launch centre.
+    // Give the nearer exit for the outer ring. Don't tell someone beyond it to run back through it.
+    static Response eclipseResponse(int clock, double x, double y, double z) {
+        double r2 = x * x + z * z;
+        if (clock < -warningLead(Battle.Move.ECLIPSE))
+            return Battle.gale(clock, Math.sqrt(r2)) > 0 ? Response.GALE : Response.NONE;
+        if (clock < 24) {
+            if (Battle.petalHit(r2, clock >= 0))
+                return clock < 0 ? Response.OUT
+                        : Math.sqrt(r2) < (Battle.INNER + Battle.OUTER) / 2 ? Response.IN : Response.AWAY;
+            return Battle.gale(clock, Math.sqrt(r2)) > 0 ? Response.GALE : Response.HOLD;
+        }
+        if (clock >= Battle.AFTERSHOCK)
+            return Response.NONE;
+        // A shockwave takes almost a second to reach the perimeter. The contact band
+        // reaches the player before its centre, so allow four ticks for takeoff.
+        if (clock < Battle.SLAM + 20 && r2 <= Battle.SLAM_EDGE * Battle.SLAM_EDGE && abs(y) < .65) {
+            var cue = jumpCue((Math.sqrt(r2) - Battle.wave(clock - Battle.SLAM)) / Battle.WAVE_SPEED);
+            if (cue != Response.NONE)
+                return cue;
+        }
+        if (clock >= Battle.FAULT_WARNING)
+            return Battle.faultHit(x, z, y) ? Response.STEP : Response.CLEAR;
+        return Response.NONE;
+    }
+
+    static Response eclipseResponse(int clock, double x, double y, double z, int cut) {
+        if (clock >= 29 && clock < Battle.AFTERSHOCK) {
+            if (Battle.columnOpen(clock) && clock < Battle.AFTERSHOCK - 5
+                    && y < CombatMechanics.BORROW_HEIGHT && CombatMechanics.UpdraftColumn.inside(x, y, z))
+                return Response.RISE;
+            if (Battle.shelter(cut, x, z) && x * x + z * z <= Battle.SLAM_EDGE * Battle.SLAM_EDGE)
+                return Response.SHELTER;
+        }
+        return eclipseResponse(clock, x, y, z);
+    }
+
+    // The front travels from the tail towards the neck. Never scale the world-space skeleton.
+    static float remnant(int link, int count, double progress) {
+        if (progress < .24)
+            return 1;
+        double u = (double) link / (count - 1);
+        return (float) (1 - smooth((progress - (.74 - .50 * u)) / .09));
+    }
+
+    // Lead time for a dodge, separate from the dragon's much longer positioning
+    // animation. Broad rings need an extra stride. The eye can be shot throughout.
+    static int warningLead(Battle.Move move) {
+        return switch (move) {
+            case TAIL, WAVE -> 12;
+            case DASH, LANCE, FROST -> 14;
+            case HAIL, THUNDER, STAR -> 16;
+            case PETAL, ECLIPSE -> 20;
+            case RING -> 24;
+        };
+    }
+
+    static boolean nextBloom(Battle.Move move, double clock) {
+        return clock >= Battle.SECOND_BLOOM - warningLead(move);
+    }
+
+    static double thunderBeat(double clock) {
+        return clock < 1 ? clock : clock < 16 ? clock - 15 : clock - 30;
+    }
 
     /** Ticks until the next telegraphed hit, including follow-ups. Zero hides the prompt. */
     static int warningTicks(Battle.Move move, int clock) {
@@ -40,11 +187,24 @@ final class Presentation {
         if (move == null)
             return 0;
         if (clock < 0)
-            return -clock;
+            return clock >= -warningLead(move) ? -clock : 0;
         for (int t = clock + 1; t <= clock + 12 && t < move.duration(); t++)
             if (move.pulse(t) && !CombatMechanics.missingBolt(severed, move, t))
                 return t - clock;
         return 0;
+    }
+
+    static Response ringResponse(Battle.Move move, int clock, double distance) {
+        if (move == Battle.Move.RING) {
+            if (!Battle.ring(distance))
+                return Response.SAFE;
+            return distance < (Battle.RING_INNER + Battle.RING_OUTER) / 2 ? Response.CENTRE : Response.OUTSIDE;
+        }
+        if (!Battle.petalHit(distance * distance, clock >= 0))
+            return Response.SAFE;
+        if (clock < 0)
+            return Response.EXIT;
+        return distance < (Battle.INNER + Battle.OUTER) / 2 ? Response.CENTRE : Response.OUTSIDE;
     }
 
     static String evadeHint(Battle.Move move, int clock) {
@@ -74,9 +234,9 @@ final class Presentation {
 
     static int cuePriority(int kind) {
         return switch (kind) {
-        case DEATH -> 5;
+        case FALLING, DEATH -> 5;
         case PYLON_SNARE, EXECUTION -> 4;
-        case SHATTER, OPENING, PHASE2, PHASE3 -> 3;
+        case SHATTER, OPENING, PHASE2, PHASE3, LAST_STAND -> 3;
         case ORB_BREAK, PARRY, REVERSAL_CATCH, REVERSAL_RELEASE -> 2;
         case CRIT_HEAD, FLYBY_GUST, EVADE, DIVE_LOCK -> 0;
         default -> 1;
@@ -155,7 +315,7 @@ final class Presentation {
 
         void triggerCue(int kind, double distance) {
             double falloff = switch (kind) {
-            case ROAR_BLAST, SLAM_ECLIPSE, DEATH, PYLON_SNARE, EXECUTION -> distanceFalloff(distance, 64.);
+            case ROAR_BLAST, SLAM_ECLIPSE, FALLING, PYLON_SNARE, EXECUTION -> distanceFalloff(distance, 64.);
             case SHATTER, AFTERSHOCK, SLAM_WAVE, CRASH, ORB_BREAK, REVERSAL_RELEASE, DIVE_LOCK -> distanceFalloff(distance, 54.);
             case PARRY, CRIT_HEAD, FLYBY_GUST, EVADE, REVERSAL_CATCH -> distanceFalloff(distance, 34.);
             default -> 0.;
@@ -180,7 +340,7 @@ final class Presentation {
             case FLYBY_GUST -> add(0.78 * falloff, 8.5, 4.0, 1.4 * falloff, 0.90, s);
             case DIVE_LOCK -> add(0.62 * falloff, 11.5, 5.5, -1.8 * falloff, 0.80, s);
             case EVADE -> add(0.26 * falloff, 16.0, 10.0, 1.1 * falloff, 0.65, s);
-            case DEATH -> add(1.70 * falloff, 8.0, 1.5, 2.4 * falloff, 1.0, s);
+            case FALLING -> add(1.70 * falloff, 8.0, 1.5, 2.4 * falloff, 1.0, s);
             default -> {}
             }
         }
@@ -407,10 +567,9 @@ final class Presentation {
             case CRIT_HEAD -> triggerHitConfirm(0xFFE584, true, 0.24);
             case EVADE -> triggerFlash(0x98F2FF, 0.16, 0.18);
             case SLAM_ECLIPSE -> triggerFlash(0xC0F4FF, 0.28, 0.30);
-            case DEATH -> {
-                showBanner("白 龙 伏 诛", "霁雪归云", 0xF5D57C, 4.0, true);
-                triggerFlash(0xFFF5D0, 0.36, 0.55);
-            }
+            case LAST_STAND -> triggerFlash(0xFFE2AA, .15, .38);
+            case FALLING -> triggerFlash(0xFFF5D0, 0.30, 0.50);
+            case DEATH -> showBanner("长 风 止 息", "霁雪已伏，万里天清。", 0xF5D57C, 4.0, true);
             default -> {}
             }
         }

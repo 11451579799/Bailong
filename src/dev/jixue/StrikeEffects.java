@@ -53,6 +53,12 @@ final class StrikeEffects {
         s.addFreshEntity(bolt);
     }
 
+    // An in-fight stroke has an exact ground contact. Send it once rather
+    // than spawning a sky-high flashing lightning entity on every contact.
+    static void stormBolt(ServerLevel s, Vec3 pos) {
+        FrostPattern.emit(s, Shape.BOLT, pos, 32);
+    }
+
     static void dot(ServerLevel s, Vec3 v, ParticleOptions particle) {
         s.sendParticles(particle, v.x, v.y, v.z, 1, 0, .012, 0, 0);
     }
@@ -102,15 +108,13 @@ final class StrikeEffects {
 
     private static void hail(ServerLevel s, List<Vec3> marks) {
         for (Vec3 v : marks) {
-            s.sendParticles(ParticleTypes.ELECTRIC_SPARK, v.x, v.y + .8, v.z, 4, .54, .9, .54, .13);
-            s.sendParticles(BLUE_ICE_SHARD, v.x, v.y + .4, v.z, 12, 1.2, .6, 1.2, .16);
-            s.sendParticles(ParticleTypes.SNOWFLAKE, v.x, v.y + .6, v.z, 14, 1.3, .7, 1.3, .10);
-            s.sendParticles(ParticleTypes.END_ROD, v.x, v.y + .35, v.z, 2, .6, .3, .6, .02);
+            s.sendParticles(BLUE_ICE_SHARD, v.x, v.y + .25, v.z, 7, .86, .18, .86, .08);
+            s.sendParticles(ParticleTypes.SNOWFLAKE, v.x, v.y + .28, v.z, 6, .84, .25, .84, .06);
         }
     }
 
     private void thunder(ServerLevel s, int age, List<Vec3> marks, int phase, double orbit) {
-        skyBolt(s, marks.getFirst());
+        stormBolt(s, marks.getFirst());
         for (Vec3 v : marks) {
             chargeNearbyPylons(s, v, 6.5);
             if (age == 30)
@@ -136,15 +140,10 @@ final class StrikeEffects {
         int age = zone.age();
         if (phase >= 2 && age == 0)
             exchanges.spawnUpdraft(start.x + axis.x * 7.0, start.y, start.z + axis.z * 7.0);
-        for (int j = -16; j <= 16; j += 2) {
+        for (int j = -16; j <= 16; j += 4) {
             Vec3 ray = axis.yRot((float) (Battle.SWEEP * j / 16));
             Vec3 m = start.add(ray.scale(9.5));
-            s.sendParticles(BLUE_ICE_SHARD, m.x, m.y + .3, m.z, 4, .5, .25, .5, .12);
-            s.sendParticles(ParticleTypes.SNOWFLAKE, m.x, m.y + .3, m.z, 3, .4, .2, .4, .08);
-            if (j % 4 == 0)
-                s.sendParticles(ParticleTypes.SWEEP_ATTACK, m.x, m.y + .7, m.z, 1, 0, 0, 0, 0);
-            if (j % 6 == 0)
-                s.sendParticles(ParticleTypes.SMALL_GUST, m.x, m.y + .5, m.z, 1, .2, .1, .2, .02);
+            s.sendParticles(BLUE_ICE_SHARD, m.x, m.y + .3, m.z, 3, .5, .25, .5, .12);
         }
     }
 
@@ -158,13 +157,13 @@ final class StrikeEffects {
     private void wave(ServerLevel s, StrikeZone zone, int phase, float castYaw) {
         Vec3 start = zone.origin(), axis = zone.axis();
         int age = zone.age();
-        if (age == 0 || age == 22) {
-            if (age == 22)
+        if (Battle.Move.WAVE.pulse(age)) {
+            if (age == Battle.SECOND_CLAW)
                 exchanges.spawnUpdraft(start.x + axis.x * 4.5, start.y, start.z + axis.z * 4.5);
             s.sendParticles(ICE_PILLAR, start.x, start.y + 0.2, start.z, 14, 1.5, .2, 1.5, .18);
             s.sendParticles(BLUE_ICE_SHARD, start.x, start.y + 0.4, start.z, 18, 1.6, .5, 1.6, .18);
             s.sendParticles(ParticleTypes.SMALL_GUST, start.x, start.y + 0.7, start.z, 2, .8, .2, .8, .05);
-            if (age == 22 && (phase == 3 || dragon.isAscended())) {
+            if (age == Battle.SECOND_CLAW && (phase == 3 || dragon.isAscended())) {
                 // Phase 3 / Ascended second claw slam fractures 4 cardinal lightning fissures outward.
                 for (int k = 0; k < 4; k++) {
                     double a = k * Math.PI * 0.5 + Math.toRadians(castYaw);
@@ -178,25 +177,22 @@ final class StrikeEffects {
             FrostPattern.emit(s, Shape.WAVE, start, Battle.wave(Battle.waveTick(age)));
     }
 
-    private void frost(ServerLevel s, Vec3 beamDir, Vec3 start) {
-        Vec3 mouth = dragon.getEyePosition();
-        for (int i = 2; i <= 17; i += 2) {
-            Vec3 mid = mouth.lerp(start.add(0, .85, 0), Math.min(1, i / 8.)).add(beamDir.scale(i));
-            s.sendParticles(ParticleTypes.SNOWFLAKE, mid.x, mid.y, mid.z, 5, .45, .35, .45, .05);
-            s.sendParticles(FROST_SPARK, mid.x, mid.y, mid.z, 3, .35, .25, .35, .02);
-            if (i % 4 == 0)
-                s.sendParticles(BLUE_ICE_SHARD, mid.x, start.y + 0.3, mid.z, 4, .4, .2, .4, .10);
+    // The client draws the moving stream from its interpolated jaw. Only the
+    // drifting powder at contact needs to outlive that geometry.
+    private static void frost(ServerLevel s, Vec3 beamDir, Vec3 start) {
+        for (int i = 4; i <= 16; i += 4) {
+            Vec3 mid = start.add(beamDir.scale(i));
+            s.sendParticles(ParticleTypes.SNOWFLAKE, mid.x, mid.y + .28, mid.z, 3, .32, .2, .32, .045);
         }
     }
 
     private static void star(ServerLevel s, int age, Vec3 start, Vec3 axis) {
         chargeNearbyPylons(s, start, 17.5);
         for (int i = 0; i < 6; i++) {
-            double a = Battle.ray(i, age >= 24);
+            double a = Battle.ray(i, age >= Battle.SECOND_BLOOM);
             Vec3 ray = axis.yRot((float) a);
-            for (int d = 3; d <= 16; d += 3) {
+            for (int d = 7; d <= Battle.STAR_REACH; d += 9) {
                 Vec3 m = start.add(ray.scale(d));
-                s.sendParticles(ParticleTypes.END_ROD, m.x, m.y + 0.5, m.z, 2, .2, .3, .2, .03);
                 s.sendParticles(ParticleTypes.ELECTRIC_SPARK, m.x, m.y + 0.4, m.z, 3, .3, .2, .3, .04);
             }
         }
@@ -210,7 +206,7 @@ final class StrikeEffects {
         boolean wave = StrikeZone.wave(cast, age);
         Vec3 center = marks.isEmpty() ? start : marks.getFirst();
         if (age == 0) {
-            skyBolt(s, center);
+            stormBolt(s, center);
             chargeNearbyPylons(s, center, 7.0);
             s.sendParticles(BLUE_ICE_SHARD, center.x, center.y + 0.4, center.z, 14, 1.5, .5, 1.5, .16);
             s.sendParticles(ParticleTypes.SMALL_GUST, center.x, center.y + 0.8, center.z, 2, .5, .2, .5, .04);
@@ -218,20 +214,26 @@ final class StrikeEffects {
             for (int i = 0; i < 4; i++) {
                 double a = i * Math.PI / 2;
                 Vec3 bp = center.add(7.5 * Math.cos(a), 0, 7.5 * Math.sin(a));
-                skyBolt(s, bp);
+                stormBolt(s, bp);
                 chargeNearbyPylons(s, bp, 6.0);
             }
             FrostPattern.emit(s, Shape.ICE, center, 7.5);
         } else if (cast == Move.ECLIPSE && age == Battle.SLAM) {
-            skyBolt(s, start);
+            stormBolt(s, start);
             chargeNearbyPylons(s, start, 12.0);
-            exchanges.spawnUpdraft(start.x + 5.5, start.y, start.z);
-            s.sendParticles(ParticleTypes.SONIC_BOOM, start.x, start.y + 1.2, start.z, 1, 0, 0, 0, 0);
-            s.sendParticles(ICE_PILLAR, start.x, start.y + 0.2, start.z, 20, 2.2, .2, 2.2, .22);
-            s.sendParticles(BLUE_ICE_SHARD, start.x, start.y + 0.5, start.z, 24, 2.2, .6, 2.2, .20);
-            s.sendParticles(ParticleTypes.SMALL_GUST, start.x, start.y + 0.9, start.z, 3, 1.2, .3, 1.2, .05);
+            // The central column follows the cast itself and vanishes on interruption.
+            s.sendParticles(ParticleTypes.SONIC_BOOM, start.x, start.y + 4.5, start.z, 1, 0, 0, 0, 0);
+            for (int i = 0; i < 6; i++) {
+                if (Battle.cutRay(zone.cut(), i))
+                    continue;
+                double a = Battle.ray(i, false);
+                s.sendParticles((i & 1) == 0 ? ICE_PILLAR : BLUE_ICE_SHARD,
+                        start.x + 3.2 * Math.sin(a), start.y + .36, start.z + 3.2 * Math.cos(a), 5, .48, .3, .48, .15);
+            }
         } else if (age == Battle.AFTERSHOCK) {
             for (int i = 0; i < 6; i++) {
+                if (Battle.cutRay(zone.cut(), i))
+                    continue;
                 double a = Battle.ray(i, false);
                 for (int r = 3; r <= Battle.FAULT_END; r += 3) {
                     Vec3 v = start.add(r * Math.sin(a), .25, r * Math.cos(a));
@@ -240,7 +242,7 @@ final class StrikeEffects {
             }
         } else if (wave && age == Battle.FAULT_WARNING) {
             dragon.soundAt(s, start, SoundEvents.AMETHYST_BLOCK_RESONATE, 1.35F, .66F);
-        } else if (wave && age % 2 == 0) {
+        } else if (wave && zone.cut() == 0 && age % 2 == 0) {
             FrostPattern.emit(s, Shape.SLAM, start, Battle.wave(age - Battle.SLAM));
         }
     }

@@ -5,7 +5,7 @@ import java.util.List;
 import net.minecraft.world.phys.Vec3;
 
 /** Geometry shared by all targets of one server frame. No world queries or damage side effects. */
-record StrikeZone(Move move, int age, Vec3 origin, Vec3 axis, Vec3 head, List<Vec3> marks, Rush rush) {
+record StrikeZone(Move move, int age, Vec3 origin, Vec3 axis, Vec3 head, List<Vec3> marks, Rush rush, int cut) {
     enum Contact { MISS, JUMP_WINDOW, HIT, FIRST_BITE }
 
     record Rush(Vec3 snout, Vec3 skull, double width, double length, Vec3 returnStart, Vec3 returnEnd) {
@@ -15,7 +15,7 @@ record StrikeZone(Move move, int age, Vec3 origin, Vec3 axis, Vec3 head, List<Ve
         }
     }
 
-    private static final double FROST_COS = Math.cos(Math.toRadians(11));
+    private static final double FROST_COS = Math.cos(Math.toRadians(Battle.FROST_HALF));
 
     StrikeZone {
         // Both the rendered sweep and the hit cone follow this frame's direction.
@@ -39,23 +39,25 @@ record StrikeZone(Move move, int age, Vec3 origin, Vec3 axis, Vec3 head, List<Ve
         double height = Math.min(Math.abs(dy), Math.abs(pos.y - head.y));
         return switch (move) {
         case TAIL -> ground(Battle.tail(radius, along, dy), Battle.tail(radius, along, 0));
-        case WAVE -> shockwave(radius, Battle.waveTick(age), dy, .88, 1.10);
-        case STAR -> hit(Battle.crossing(across, along, age >= 24) && height < 4.2);
+        case WAVE -> shockwave(radius, Battle.waveTick(age), dy, Battle.WAVE_HALF, 1.10);
+        case STAR -> hit(Battle.crossing(across, along, age >= Battle.SECOND_BLOOM) && height < 4.2);
         case LANCE -> lance(pos, dy);
-        case THUNDER -> hit(height < 6.5 && horizontalSq(marks.getFirst(), pos) <= 2.62 * 2.62);
+        case THUNDER -> hit(height < 6.5 && horizontalSq(marks.getFirst(), pos) <= Battle.THUNDER_RADIUS * Battle.THUNDER_RADIUS);
         case PETAL, ECLIPSE -> {
+            if (move == Move.ECLIPSE && age >= Battle.SLAM && Battle.shelter(cut, dx, dz))
+                yield Contact.MISS;
             if (age == Battle.AFTERSHOCK)
                 yield ground(Battle.faultHit(dx, dz, dy), Battle.faultHit(dx, dz, 0));
             if (wave(move, age))
                 yield shockwave(radius, age - Battle.SLAM, dy, .94, 1.15);
             double d2 = horizontalSq(marks.getFirst(), pos);
-            yield hit((age == 0 ? d2 <= 3.95 * 3.95 : d2 > 3.95 * 3.95 && d2 < 11.3 * 11.3) && height < 4.5);
+            yield hit(Battle.petalHit(d2, age != 0) && height < 4.5);
         }
         case DASH -> hit(along >= 0 && along <= rush.length &&
                 (Math.abs(across) <= rush.width && Math.abs(pos.y - head.y) < 3.6 && nearHead(pos, rush.width + .2)
                 || age == 10 && Math.abs(across) <= 2.2 && height < 3.5));
         case RING -> hit(Battle.ring(radius) && height < 3.4);
-        case FROST -> hit(radius >= 1.5 && radius <= Battle.FROST_REACH && height < 4.0
+        case FROST -> hit(radius >= Battle.FROST_INNER && radius <= Battle.FROST_REACH && height < 4.0
                 && axis.dot(new Vec3(dx, 0, dz).normalize()) >= FROST_COS);
         case HAIL -> hit(hail(pos));
         };
@@ -84,7 +86,7 @@ record StrikeZone(Move move, int age, Vec3 origin, Vec3 axis, Vec3 head, List<Ve
     private boolean hail(Vec3 pos) {
         for (Vec3 mark : marks)
             if (Math.min(Math.abs(pos.y - mark.y), Math.abs(pos.y - head.y)) < 4.5
-                    && horizontalSq(mark, pos) <= 2.85 * 2.85)
+                      && horizontalSq(mark, pos) <= Battle.HAIL_RADIUS * Battle.HAIL_RADIUS)
                 return true;
         return false;
     }

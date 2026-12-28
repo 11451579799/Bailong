@@ -27,6 +27,9 @@ VOICE_CAPTIONS = {
     'tempest': ('霁雪唤起天劫', 'Jixue calls the storm'),
     'slam': ('霁雪撼地', 'Jixue slams the ground'),
     'death': ('霁雪哀鸣', 'Jixue falls'),
+    'body_fall': ('龙躯砸入积雪', 'The dragon crashes into snow'),
+    'strain': ('龙筋绷紧', 'Dragon sinew strains'),
+    'unbind': ('龙筋脱出，龙吟渐远', 'Sinew snaps free with a fading roar'),
 }
 
 def write_models(z):

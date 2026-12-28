@@ -1,5 +1,6 @@
 package dev.jixue;
 
+import net.minecraft.core.Direction;
 import net.minecraft.world.phys.Vec3;
 
 /** Aim ahead on the current arc instead of chasing a point that can stop under the dragon. */
@@ -102,14 +103,79 @@ final class PursuitPath {
         return velocity.horizontal().scale(Math.min(4.0, 7.0 / Math.max(.01, speed)));
     }
 
-    // A high break has time to bank inwards. Let a low pass slide along its existing course.
-    static Vec3 fallTarget(Vec3 projected, Vec3 foe) {
-        Vec3 toward = foe.subtract(projected).horizontal();
-        double distance = toward.length();
+    // End a duel pass side-on, in reach of the last dodging lane. Fix this
+    // point once: the recovery must not chase a player who chose to retreat.
+    static Vec3 duelLanding(Vec3 p, Vec3 target, int hand, double floor) {
+        Vec3 out = p.subtract(target).horizontal();
+        out = out.lengthSqr() < .01 ? new Vec3(0, 0, 1) : out.normalize();
+        return new Vec3(target.x + out.x * 3.8 - hand * out.z * 2.2, floor + .62,
+                target.z + out.z * 3.8 + hand * out.x * 2.2);
+    }
+
+    // Slide to a stop beside the player. Leave space for the muzzle in front
+    // of the root, and enough room to see which eye is exposed.
+    static Vec3 fallTarget(Vec3 projected, Vec3 foe, float heading, float scale) {
+        Vec3 out = projected.subtract(foe).horizontal();
+        double distance = out.length();
+        double flank = 5.5 * scale;
+        if (distance < flank) {
+            Vec3 away = distance < .01 ? Vec3.directionFromRotation(0, heading).scale(-1) : out.scale(1 / distance);
+            return foe.add(away.scale(flank)).with(Direction.Axis.Y, projected.y);
+        }
         double reach = Math.clamp((projected.y - foe.y - 5) * .7, 0, 16);
-        if (distance <= 7 || reach == 0)
+        if (reach == 0)
             return projected;
-        return projected.add(toward.scale(Math.min(distance - 7, reach) / distance));
+        return projected.subtract(out.scale(Math.min(distance - flank, reach) / distance));
+    }
+
+    // The diagonal turrets can catch one corner of the dragon even when its
+    // centre is over the floor. Try the inner lanes once, before a fall or
+    // claw warning. Keep the muzzle beside the player.
+    static Vec3 courtLanding(Vec3 projected, Vec3 center, Vec3 foe, float scale,
+            java.util.function.Predicate<Vec3> clear) {
+        Vec3 radial = projected.subtract(center).horizontal();
+        if (radial.lengthSqr() > 20 * 20)
+            return null;
+        Vec3 direct = center.add(radial);
+        if (radial.lengthSqr() <= 14 * 14 && clear.test(direct))
+            return direct;
+        Vec3 lane = radial.lengthSqr() < .01 ? new Vec3(0, 0, 7.2) : radial.normalize().scale(7.2);
+        Vec3 best = null;
+        double shortfall = Double.POSITIVE_INFINITY;
+        for (int i = 0; i < 8; i++) {
+            int step = (i % 2 == 0 ? -1 : 1) * ((i + 1) / 2);
+            Vec3 spot = center.add(lane.yRot((float) (step * Math.PI / 4)));
+            double room = Math.max(0, scale * 5.5 - spot.subtract(foe).horizontalDistance());
+            // Increasing angles visit the closest alternatives first. Prefer
+            // space for a counterattack even if the next lane is a little farther.
+            if (room < shortfall - .001 && clear.test(spot)) {
+                if (room == 0)
+                    return spot;
+                shortfall = room;
+                best = spot;
+            }
+        }
+        return best;
+    }
+
+    // The second claw lands on the first mark at tick 22. A single arch has
+    // zero vertical speed at both contacts and at the crest.
+    static double clawVault(int age) {
+        if (age <= 2 || age >= Battle.SECOND_CLAW)
+            return 0;
+        double s = Math.sin((age - 2) * Math.PI / (Battle.SECOND_CLAW - 2));
+        return 10.5 * s * s;
+    }
+
+    // Correct crosswind progressively during the committed dive. The impact
+    // frame itself still has one movement step; never warp through an obstacle.
+    static Vec3 diveStep(Vec3 driven, Vec3 toMark, int remaining, double limit) {
+        int steps = Math.max(1, remaining + 1);
+        // Arrive on a steady line for the last three ticks. Leaving a
+        // lateral correction until the last tick can exceed the speed cap.
+        double guide = .27 + .73 * Math.min(1, 3.0 / steps);
+        Vec3 step = driven.lerp(toMark.scale(1.0 / steps), guide);
+        return step.lengthSqr() <= limit * limit ? step : step.normalize().scale(limit);
     }
 
     static Vec3 lead(Vec3 velocity, Vec3 path) {
@@ -129,12 +195,40 @@ final class PursuitPath {
 
     // Move between the eaves and the top of the cloud deck. The low pass still crosses tether height.
     static double orbitHeight(int phase, boolean ascended, double wave) {
-        return 21 + 2 * (phase - 1) + (ascended ? 2 : 0) + 5 * wave;
+        return 26 + 2 * (phase - 1) + (ascended ? 2 : 0) + 4 * wave;
+    }
+
+    // Fix the footprint once, independently of the arcing path overhead.
+    // A close target gets a visible length of breath and room to sidestep.
+    static Vec3 spellAnchor(Vec3 dragon, Vec3 target, float heading, double ground, boolean breath,
+            int phase, boolean ascended) {
+        Vec3 out = dragon.subtract(target).horizontal();
+        double distance = out.length();
+        out = distance < .01 ? Vec3.directionFromRotation(0, heading).scale(-1) : out.scale(1 / distance);
+        double radius = breath ? Math.clamp(distance, 12.5, 15) : Math.clamp(distance, 6.5, 9);
+        double height = orbitHeight(phase, ascended, 0) - (breath ? 8 : 5);
+        return new Vec3(target.x + radius * out.x, ground + height, target.z + radius * out.z);
     }
 
     // Start a sustained descent in time to enter a short-range windup from an overhead spell.
     static double descentSpeed(double gap, int ticks) {
         return Math.clamp((gap - 2) / Math.max(6, ticks - 4), 0, 1.95);
+    }
+
+    // A single pillar or the trough of our own impact must not redefine the flight plane.
+    // The scratch array belongs to the dragon. There are only five samples per probe.
+    static float support(double[] heights, float previous) {
+        java.util.Arrays.sort(heights);
+        float median = (float) (Math.rint(heights[2] * 4) * .25);
+        return previous == Float.NEGATIVE_INFINITY ? median : Math.clamp(median, previous - 1f, previous + 2f);
+    }
+
+    // Brake downward momentum before it is offered to terrain destruction or vanilla collision.
+    static double vertical(double requested, double clearance, double minimum, boolean contact) {
+        double room = clearance - minimum;
+        double limit = room < 0 ? Math.min(.85, -room * .44)
+                : contact ? -room : -Math.min(room, Math.sqrt(.54 * room));
+        return Math.max(limit, requested);
     }
 
     static Vec3 ahead(Vec3 p, Vec3 foe, int hand, double radius, double height, boolean low) {

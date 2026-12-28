@@ -25,6 +25,14 @@ final class FlightTest {
         testPursuit();
         testPhysicsAndAerodynamics();
         testKangJinLoongPostures();
+        testCraterClearance();
+        testBodyTakeoff();
+        testForelegTakeoff();
+        testNeckReach();
+        testLanding();
+        testRestSnapshot();
+        testTerraceLanding();
+        testCourtLanding();
         testLanceWakeRounds();
         testSpecialTuck();
         testBodyProfile();
@@ -210,6 +218,19 @@ final class FlightTest {
         }
         if (calm.lid(1) < .99f || alert.lid(1) > .001f)
             throw new AssertionError("Idle eyelids");
+        var eyelid = new org.joml.Matrix4f();
+        Flight.lidTransform(.2f, eyelid);
+        for (Vector3f lash : new Vector3f[] { new Vector3f(-73.87852f, 20.07071f, 19.07018f),
+                new Vector3f(-59.12218f, 21.71236f, 37.70589f) }) {
+            lash.mul(.164f * Flight.ITEM_SCALE / 16);
+            if (eyelid.transformPosition(new Vector3f(lash)).distance(lash) > .0001f)
+                throw new AssertionError("Detached eyelid");
+        }
+        if (Math.abs(eyelid.determinant() - .2f) > .001f)
+            throw new AssertionError("Lid thickness");
+        Flight.lidTransform(1, eyelid);
+        if (!eyelid.equals(new org.joml.Matrix4f(), .0001f))
+            throw new AssertionError("Incomplete eye closure");
         float last = calm.lid(1);
         for (int t = 41; t <= 52; t++) {
             calm.advanceClient(at, 0, t, 2, t - 71, null, 0);
@@ -276,6 +297,21 @@ final class FlightTest {
     }
 
     private static void testWindupAndRelease() {
+        for (double clock = Battle.OPEN_EYE; clock < Battle.CLOSE_EYE; clock += .5)
+            if (EclipseIce.aperture(clock) < 3.4 || EclipseIce.eyeFade(clock) < .8)
+                throw new AssertionError("Lids obscured an open target " + clock);
+        if (EclipseIce.eyeFade(Battle.SLAM) != 0 || EclipseIce.aperture(Battle.SLAM) != 0)
+            throw new AssertionError("Eye remained open on impact");
+        for (int i = 0; i < 12; i++)
+            BossAtmosphere.strike(new net.minecraft.world.phys.Vec3(i, 0, 0), 41);
+        var before = BossAtmosphere.strokes();
+        BossAtmosphere.strike(net.minecraft.world.phys.Vec3.ZERO, 49);
+        if (before.size() != 8 || before.getFirst().point().x != 4 || before.getLast().point().x != 11
+                || BossAtmosphere.strokes().size() != 1)
+            throw new AssertionError("Storm strike budget or expiry");
+        if (FrostArt.boltClearance(.75) != 0 || FrostArt.boltClearance(2.5) != .5 || FrostArt.boltClearance(4.5) != 1)
+            throw new AssertionError("Lightning must clear the viewer and reach distant targets");
+        BossAtmosphere.reset();
         Vec3 pos = new Vec3(0, 90, 0);
         for (int c = -14; c <= -6; c++)
             if (Flight.coil(c) < Flight.coil(c - 1))
@@ -1515,6 +1551,304 @@ final class FlightTest {
                 + recLvl);
     }
 
+    private static void testCraterClearance() {
+        // A field encounter over a gap has no voxel to push against. Check both physics paths.
+        Flight.Collider gap = (x, y, z, radius, out) -> false;
+        for (float scale : new float[] { Flight.STANDARD, Flight.ASCENDED }) {
+            Flight client = new Flight(scale), server = new Flight(scale);
+            client.support(111);
+            server.support(111);
+            for (int i = 0; i < 104; i++) {
+                Vec3 origin = new Vec3(5 * Math.sin(i * .06), 111.38 + Math.max(0, 29 - 2.4 * i), i * .45);
+                int cast = i < 42 ? Battle.Move.ECLIPSE.ordinal() + 1 : Battle.Move.TAIL.ordinal() + 1;
+                int clock = i < 42 ? 35 + i : i - 74;
+                client.advanceClient(origin, i * 3, i, cast, clock, gap, 0);
+                server.stepServerOnly(origin, i * 3, i, cast, clock, gap, 0, 0, null);
+                Flight.RenderFrame frame = client.interpolateClient(origin, 1);
+                if (client.solvedOrigin().distanceTo(origin.add(frame.ox(), frame.oy(), frame.oz())) > .001)
+                    throw new AssertionError("Client hitboxes detached from rendered spine");
+                for (int k = 0; k < Flight.LINKS; k++) {
+                    double min = 111 + Flight.WORLD_RAD[k] * scale - .01;
+                    if (server.worldLink(origin, k).y < min || client.worldLink(client.solvedOrigin(), k).y < min)
+                        throw new AssertionError("Buried spine at tick " + i + " link " + k);
+                }
+            }
+        }
+    }
+
+    private static void testBodyTakeoff() {
+        testBodyTakeoff(Battle.Move.RING, 16, 42);
+        testBodyTakeoff(Battle.Move.TAIL, 30, 72);
+    }
+
+    private static void testBodyTakeoff(Battle.Move move, int start, int contact) {
+        Flight.Collider air = (x, y, z, radius, out) -> false;
+        for (float scale : new float[] { Flight.STANDARD, Flight.ASCENDED }) {
+            for (boolean client : new boolean[] { true, false }) {
+                Flight f = new Flight(scale);
+                f.support(111);
+                f.expression(2, false, true, scale == Flight.ASCENDED);
+                double minClearance = 100;
+                for (int t = -40; t < 50; t++) {
+                    int fly = Math.max(t, 0);
+                    Vec3 pos = new Vec3(7 * Math.sin(fly * .052), 111.52 + Math.min(23, fly * .96), fly * .48);
+                    int cast = t < start ? 0 : move.ordinal() + 1;
+                    if (client)
+                        f.advanceClient(pos, fly * 1.2f, t + 40, cast, t - contact, air, t < 0 ? 2 : 0);
+                    else
+                        f.stepServerOnly(pos, fly * 1.2f, t + 40, cast, t - contact, air, t < 0 ? 2 : 0, 0, null);
+                    if (t < 30)
+                        continue;
+                    for (int i = 10; i < Flight.LINKS; i++) {
+                        Vec3 p = f.worldLink(f.solvedOrigin(), i);
+                        minClearance = Math.min(minClearance, p.y - 111 - scale * Flight.WORLD_RAD[i]);
+                    }
+                }
+                if (!(minClearance > 6))
+                    throw new AssertionError("Low trailing spine after takeoff " + move + " " + scale + " client=" + client
+                            + " min=" + minClearance);
+            }
+        }
+    }
+
+    private static void testForelegTakeoff() {
+        // Replay the short bank out of a grounded last-stand recovery. Check
+        // both turns because the pearl is carried on just one forelimb.
+        for (float scale : new float[] {Flight.STANDARD, Flight.ASCENDED}) {
+            double low = 100, lowPalm = 100, split = 0;
+            for (int hand : new int[] {-1, 1}) {
+                Flight f = new Flight(scale);
+                f.support(111);
+                f.duel(true);
+                f.expression(3, false, true, scale == Flight.ASCENDED);
+                for (int t = -30; t <= 25; t++) {
+                    int up = Math.max(t, 0);
+                    float yaw = hand * Math.min(108, up * 6);
+                    Vec3 at = new Vec3(hand * up * up * .018, 111.62 + .63 * up, .33 * up);
+                    f.advanceClient(at, yaw, t + 30, 0, 22, null, t < 0 ? 1 : 0);
+                    if (up < 11)
+                        continue;
+                    var frame = f.interpolateClient(at, 1f);
+                    var pose = frame.pose();
+                    double dy = at.y - 111 + frame.oy() + Flight.RENDER_Y_OFFSET * scale;
+                    for (int arm : new int[]{7, 15}) {
+                        int elbow = arm + 2, wrist = arm + 3;
+                        var joint = Flight.joint(pose, wrist, wrist);
+                        low = Math.min(low, dy + joint.y);
+                        lowPalm = Math.min(lowPalm, dy + Flight.joint(pose, arm + 1, arm + 1).y);
+                        split = Math.max(split, Flight.joint(pose, elbow, wrist).distance(joint));
+                    }
+                }
+            }
+            System.out.println("Takeoff scale=" + scale + " wrist=" + low + " palm=" + lowPalm + " split=" + split);
+            if (!(split < .04 && low > 2.3 && lowPalm > 2.3))
+                throw new AssertionError("Takeoff wrist clearance " + low + "/" + lowPalm + " gap=" + split);
+        }
+    }
+
+    private static void testNeckReach() {
+        Flight.Collider floor = (x, y, z, radius, out) -> false;
+        for (float scale : new float[] { Flight.STANDARD, Flight.ASCENDED }) {
+            for (boolean client : new boolean[] { true, false }) {
+                Flight flight = new Flight(scale);
+                flight.support(111);
+                flight.duel(true);
+                int reachable = 0;
+                for (int t = -14; t < 28; t++) {
+                    Vec3 pos = new Vec3(0, 111.62 + Math.max(0, 2.7 - t * .32), Math.min(0, t) * .8);
+                    int cast = t < 14 ? Battle.Move.DASH.ordinal() + 1 : 0;
+                    if (client)
+                        flight.advanceClient(pos, 0, t + 14, cast, t + 14, floor, t < 0 ? 0 : 1);
+                    else
+                        flight.stepServerOnly(pos, 0, t + 14, cast, t + 14, floor, t < 0 ? 0 : 1, 0, null);
+                    if (t < 0)
+                        continue;
+                    Vec3 neck = flight.partCenter(flight.solvedOrigin(), 2);
+                    double bottom = neck.y - Flight.PART_SPECS[2].height() * scale * .5;
+                    // Stand beside the neck, 0.65 blocks from the edge of the box.
+                    if (bottom - (111 + 1.62) < 2.85)
+                        reachable++;
+                }
+                if (reachable < 10)
+                    throw new AssertionError("Neck too high: " + scale + " client=" + client + " ticks=" + reachable);
+            }
+        }
+    }
+
+    private static void testRestSnapshot() {
+        for (float scale : new float[] { Flight.STANDARD, Flight.ASCENDED }) {
+            Flight f = new Flight(scale);
+            f.support(111);
+            f.expression(3, false, false, scale == Flight.ASCENDED);
+            Flight.RenderPose approach = null;
+            for (int t = 0; t <= Presentation.REST_TICK; t++) {
+                f.collapse(t);
+                Vec3 at = new Vec3(13, Math.max(111, 140 - .068 * t * t), -8);
+                f.stepServerOnly(at, 28, t + 1, 0, -500, null, 2, 28, null);
+                if (t == 56)
+                    approach = f.restPose();
+            }
+            var rest = f.restPose();
+            float[] clearance = new float[Flight.LINKS];
+            int belly = Flight.LINKS / 2, part = Flight.segment[belly];
+            var eye = Flight.joint(rest, part, part);
+            rest.clearView(clearance, eye.x, eye.y, eye.z, false);
+            if (clearance[belly] != 0)
+                throw new AssertionError("Fallen belly covered the player's camera");
+            rest.clearView(clearance, eye.x, eye.y, eye.z, true);
+            if (clearance[belly] != 0)
+                throw new AssertionError("The rider camera is inside a solid scale");
+            rest.clearView(clearance, eye.x + 240, eye.y, eye.z, false);
+            for (float weight : clearance)
+                if (weight != 1)
+                    throw new AssertionError("An observer lost a distant section of the body");
+            Flight restored = new Flight(scale);
+            restored.applyLanding(f.landingData());
+            if (f.landingData().isEmpty() || !f.landingData().equals(restored.landingData()))
+                throw new AssertionError("The turn at the start of a fall was lost");
+            var shifted = rest.relativeTo(new Vec3(2, 0, -1));
+            if (Math.abs(shifted.x(Flight.HEAD) + 2 - rest.x(Flight.HEAD)) > .00001
+                    || Math.abs(shifted.z(Flight.HEAD) - 1 - rest.z(Flight.HEAD)) > .00001)
+                throw new AssertionError("Rebasing a scale shifted the skeleton");
+            String wire = rest.encode();
+            var saved = Flight.RenderPose.decode(wire, scale);
+            if (saved == null || !wire.equals(saved.encode()) || saved.scale() != scale
+                    || approach.settle(saved, 0) != approach || approach.settle(saved, 1) != saved
+                    || Flight.RenderPose.decode(approach.settle(saved, .5f).encode(), scale) == null
+                    || Flight.RenderPose.decode(wire.substring(1), scale) != null
+                    || Flight.RenderPose.decode("!".repeat(wire.length()), scale) != null
+                    || Flight.RenderPose.decode("A".repeat(wire.length()), scale) != null)
+                throw new AssertionError("Invalid saved remains for scale=" + scale);
+            var head = Flight.joint(saved, Flight.HEAD, Flight.HEAD);
+            var neck = Flight.joint(saved, Flight.segment[2], Flight.segment[2]);
+            double bottom = head.y + (Flight.RENDER_Y_OFFSET - Flight.WORLD_RAD[0]) * scale;
+            if (bottom < -.2 || bottom > 1.5)
+                throw new AssertionError("Unsettled head after reload: " + bottom);
+            System.out.printf("RestPose scale=%.2f size=%d head=(%.2f,%.2f,%.2f) neck=(%.2f,%.2f,%.2f)%n",
+                    scale, wire.length(), head.x, head.y + Flight.RENDER_Y_OFFSET * scale, head.z,
+                    neck.x, neck.y + Flight.RENDER_Y_OFFSET * scale, neck.z);
+        }
+    }
+
+    private static void testTerraceLanding() {
+        for (float scale : new float[] { Flight.STANDARD, Flight.ASCENDED }) {
+            Flight.Collider terrace = new Flight.Collider() {
+                public double smoothGroundY(double x, double z, double y) {
+                    return Math.hypot(x, z) * scale < 11 ? 111 / scale : 107 / scale;
+                }
+                public boolean resolve(double x, double y, double z, float r, Vector3f out) {
+                    double delta = smoothGroundY(x, z, y) + r - y;
+                    out.set(0, (float) Math.max(0, delta), 0);
+                    return delta > 0;
+                }
+            };
+            for (boolean client : new boolean[] { false, true }) {
+                Flight f = new Flight(scale);
+                f.support(111);
+                int last = -10, lastLink = -1, contacts = 0;
+                for (int t = 0; t <= Presentation.REST_TICK; t++) {
+                    f.collapse(t);
+                    Vec3 pos = new Vec3(0, Math.max(111, 136 - .064 * t * t), 0);
+                    if (client)
+                        f.advanceClient(pos, 0, t + 1, 0, -500, terrace, 2);
+                    else
+                        f.stepServerOnly(pos, 0, t + 1, 0, -500, terrace, 2, 0, null);
+                    var hit = f.touchdown(terrace);
+                    if (hit != null) {
+                        if (hit.link() <= lastLink || hit.tick() - last < 4 || hit.tick() < 19
+                                || Math.abs(hit.side().length() - 1) > .001
+                                || Math.abs(terrace.smoothGroundY(hit.ground().x / scale, hit.ground().z / scale, 0)
+                                        * scale - hit.ground().y) > .001)
+                            throw new AssertionError("Early, duplicate or misplaced touchdown " + hit);
+                        last = hit.tick();
+                        lastLink = hit.link();
+                        contacts++;
+                    }
+                }
+                int low = 0, resting = 0;
+                for (int i = 1; i < Flight.LINKS; i++) {
+                    Vec3 p = f.worldLink(f.solvedOrigin(), i);
+                    if (p.horizontalDistance() <= 16)
+                        continue;
+                    low++;
+                    double gap = p.y - Flight.WORLD_RAD[i] * scale - 107;
+                    if (gap < -.05)
+                        throw new AssertionError("Buried link after touchdown " + i + " gap=" + gap);
+                    if (gap < 1.2)
+                        resting++;
+                }
+                String detail = "TerraceLanding scale=" + scale + " client=" + client + " resting=" + resting + "/"
+                        + low + " impacts=" + contacts + " last=" + last;
+                if (contacts < 5 || contacts > 8 || low < 20 || resting < low * .70)
+                    throw new AssertionError(detail);
+                System.out.println(detail);
+            }
+        }
+    }
+
+    private static void testCourtLanding() {
+        for (float scale : new float[] { Flight.STANDARD, Flight.ASCENDED }) {
+            double widest = 0;
+            for (int k = 0; k < 6; k++) {
+                Vec3 offset = new Vec3(k % 3 == 0 ? 0 : k % 3 == 1 ? 3 : 7, 0, 0).yRot(.73f * k);
+                Vec3 head = offset.add(0, 111, 0);
+                float heading = k * 132 - 45, yaw = Flight.courtYaw(offset, heading);
+                if (Math.abs(Math.IEEEremainder(yaw - heading, 360)) > 90.01)
+                    throw new AssertionError("Reversed the falling neck");
+                Flight f = new Flight(scale);
+                f.support(111);
+                Vec3 witness = k < 3 ? Vec3.ZERO : new Vec3(-5.3, 0, -10.6);
+                f.courtCourse(offset, yaw, witness);
+                for (int t = 1; t <= Presentation.REST_TICK; t++) {
+                    f.collapse(t);
+                    heading += Math.clamp((float) Math.IEEEremainder(yaw - heading, 360), -7f, 7f);
+                    Vec3 p = head.add(0, Math.max(0, 19 - .061 * t * t), 0);
+                    f.stepServerOnly(p, heading, t, 0, -500, null, 2, heading, null);
+                }
+                for (int i = 0; i < Flight.LINKS; i++) {
+                    Vec3 point = f.worldLink(head, i);
+                    widest = Math.max(widest, point.horizontalDistance());
+                    if (point.horizontalDistance() > 15.5 || point.y < 111 - .01
+                            || i > 30 && point.subtract(head).horizontalDistance() < 2.3)
+                        throw new AssertionError("Off the court or over the skull: " + k + "/" + i + " " + point);
+                }
+            }
+            System.out.printf("CourtLanding scale=%.2f widest=%.2f%n", scale, widest);
+        }
+    }
+
+    private static void testLanding() {
+        Flight.Collider gap = (x, y, z, radius, out) -> false;
+        for (float scale : new float[] { Flight.STANDARD, Flight.ASCENDED }) {
+            Flight flight = new Flight(scale);
+            flight.support(111);
+            Vec3[] prior = new Vec3[Flight.LINKS];
+            double height = 0, drift = 0;
+            for (int t = -40; t <= 125; t++) {
+                // Long, rising bank into a steep fall. No voxel under the tail.
+                double y = t < 0 ? 135 + t * .4 : Math.max(111, 135 - .071 * t * t);
+                Vec3 origin = new Vec3(11 * Math.cos(Math.min(0, t) * .05), y, Math.min(0, t) * .36);
+                flight.collapse(Math.max(0, t));
+                flight.advanceClient(origin, Math.min(0, t) * 2, t + 40, 0, 0, gap, t > 0 ? 2 : 0);
+                if (flight.touchdown(gap) != null)
+                    throw new AssertionError("Snow above the void");
+                for (int i = 0; i < Flight.LINKS; i++) {
+                    Vec3 link = flight.worldLink(origin, i);
+                    double gapY = link.y - 111 - Flight.WORLD_RAD[i] * scale;
+                    if (!Double.isFinite(link.lengthSqr()) || gapY < -.012)
+                        throw new AssertionError("Fallen body sank through floor t=" + t + " link=" + i);
+                    if (t >= 100 && i > 8) {
+                        height = Math.max(height, gapY);
+                        drift = Math.max(drift, link.distanceTo(prior[i]));
+                    }
+                    prior[i] = link;
+                }
+            }
+            if (height > 1.6 || drift > .32)
+                throw new AssertionError("Fallen spine still airborne: clearance=" + height + " drift=" + drift);
+        }
+    }
+
     private static void testLanceWakeRounds() {
         for (int n = 0; n < 3; n++)
             for (int tick = 0; tick < 32; tick++) {
@@ -1705,7 +2039,7 @@ final class FlightTest {
                 if (!bounds.contains(sc))
                     throw new AssertionError("Server part " + p + " outside worldBounds");
                 if (i >= 30) {
-                    Vec3 cc = client.partCenter(head, p);
+                    Vec3 cc = client.partCenter(client.solvedOrigin(), p);
                     sumAlignErr += sc.distanceTo(cc);
                     alignCount++;
                 }
@@ -1748,6 +2082,29 @@ final class FlightTest {
     private static void testHaloAndFacingPolicy() {
         if (FrostArt.windupHaloAlpha(null, -10, 1, false) != 0.0)
             throw new AssertionError("Halo should be invisible outside moves");
+        for (var move : Battle.Move.values()) {
+            if (move == Battle.Move.ECLIPSE)
+                continue;
+            int lead = Presentation.warningLead(move);
+            if (FrostFloor.visible(move, -lead - .1) || !FrostFloor.visible(move, -lead)
+                    || FrostFloor.visible(move, move.duration()))
+                throw new AssertionError("Ground telegraph outside " + move + " window");
+        }
+        if (FrostFloor.visible(Battle.Move.STAR, 5) || !FrostFloor.visible(Battle.Move.STAR, 8)
+                || Presentation.nextBloom(Battle.Move.PETAL, 3.99) || !Presentation.nextBloom(Battle.Move.PETAL, 4)
+                || Presentation.thunderBeat(1) != -14 || Presentation.thunderBeat(16) != -14
+                || Presentation.thunderBeat(30) != 0 || !FrostFloor.visible(Battle.Move.WAVE, 43))
+            throw new AssertionError("Follow-up telegraph out of phase");
+        for (int pass = 0; pass < 2; pass++) {
+            for (int i = 0; i < 6; i++) {
+                double a = Battle.ray(i, pass == 1);
+                double x = Math.sin(a), z = Math.cos(a);
+                if (FrostFloor.starInk(x * 10, z * 10, pass == 1, .5) != 2
+                        || FrostFloor.starInk(x * 10 + .8 * z, z * 10 - .8 * x, pass == 1, .5) != 1
+                        || FrostFloor.starInk(x * 10, z * 10, pass == 0, .5) != 0)
+                    throw new AssertionError("Ray, edge and gap must differ");
+            }
+        }
         int wind = Battle.windupTicks(Battle.Move.HAIL, 3, true);
         if (FrostArt.windupHaloAlpha(Battle.Move.HAIL, -wind, 3, true) != 0
                 || FrostArt.hailHeight(-wind, 3, true) != FrostArt.hailHeight(1, 3, true)
@@ -1755,6 +2112,11 @@ final class FlightTest {
                 || FrostArt.hailHeight(0, 3, true) != FrostArt.hailHeight(Battle.HAIL_REPEAT, 3, true)
                 || FrostArt.hailPulse(Battle.HAIL_REPEAT) != 0 || !Battle.Move.HAIL.pulse(Battle.HAIL_REPEAT))
             throw new AssertionError("Hail telegraph must descend for both strikes");
+        if (FrostArt.hailHeight(-14, 1, false) != FrostArt.hailHeight(-11, 1, false)
+                || FrostArt.hailHeight(0, 1, false) != 0 || FrostArt.hailHeight(12, 3, true) != 0
+                || FrostArt.hailBurst(-.01) != 0 || FrostArt.hailBurst(10) != 0
+                || FrostArt.hailBurst(3) < .9 || FrostArt.hailPulse(3) >= 0)
+            throw new AssertionError("Hail must assemble, land, and fracture into the next warning");
         double windupAlpha = FrostArt.windupHaloAlpha(Battle.Move.FROST, -12, 1, false);
         if (windupAlpha <= 0.75)
             throw new AssertionError("Halo should shine during windup: " + windupAlpha);

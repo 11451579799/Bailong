@@ -3,6 +3,8 @@ package dev.jixue.preview;
 import com.mojang.blaze3d.platform.NativeImage;
 import dev.jixue.Jixue;
 import dev.jixue.DuelTrace;
+import dev.jixue.SinewTrial;
+import dev.jixue.InitiativeTrial;
 import dev.jixue.ModEntities;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
 import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
@@ -29,27 +31,45 @@ final class Duel {
     private static long lastFrame;
 
     private static Duel tracing;
-    private final StringBuilder motion = new StringBuilder("tick,x,y,z,hp,cast,age,stagger,playerY,collision\n");
+    private final StringBuilder motion = new StringBuilder("tick,x,y,z,hp,cast,age,stagger,playerY,collision,playerX,playerZ\n");
 
     static void init() {
         ServerTickEvents.END_SERVER_TICK.register(server -> {
             if (tracing == null || tracing.boss == null || !tracing.boss.isAlive())
                 return;
             WhiteDragon d = tracing.boss;
-            if (tracing.walls < 0 && d.tickCount > 210)
+            DuelTrace.traceContact(d);
+            if (DuelTrace.lastStand(d))
+                tracing.duelTicks++;
+            if (DuelTrace.plunging(d))
+                tracing.challenge = true;
+            if (!tracing.field && tracing.walls < 0 && d.tickCount > 210) {
                 tracing.walls = DuelTrace.lowerWalls(d, ALTAR);
+                tracing.missingRim = DuelTrace.lostRim(d, ALTAR);
+            }
             if (!tracing.aftershock && DuelTrace.aftershock(d)) {
                 tracing.aftershock = true;
-                System.out.println("RUINS_PASS lost lower masonry=" + (tracing.walls - DuelTrace.lowerWalls(d, ALTAR))
-                        + " bridges=true seals=true");
+                tracing.inspectRim = d.tickCount + 60;
+                if (!tracing.field)
+                    System.out.println("RUINS_PASS lost lower masonry=" + (tracing.walls - DuelTrace.lowerWalls(d, ALTAR))
+                            + " bridges=true seals=true");
             }
-            tracing.bankCount = Math.max(tracing.bankCount, DuelTrace.banks(d,
-                    server.getPlayerList().getPlayers().getFirst().blockPosition()));
+            // Inspect the sky wheel while the guardian is alive. Retirement
+            // removes all remaining masonry, which would mask a missed collapse.
+            if (!tracing.field && d.tickCount == tracing.inspectRim) {
+                int lost = DuelTrace.lostRim(d, ALTAR) - tracing.missingRim;
+                tracing.lostRim = lost;
+                DuelTrace.lowerWalls(d, ALTAR);
+                if (lost >= 900)
+                    System.out.println("RUINS_PASS lost sky rim=" + lost + " while alive, bridges=true seals=true");
+            }
+            var player = server.getPlayerList().getPlayers().getFirst();
+            tracing.bankCount = Math.max(tracing.bankCount, DuelTrace.banks(d, player.blockPosition()));
             tracing.motion.append(d.tickCount).append(',').append(d.getX()).append(',').append(d.getY())
                     .append(',').append(d.getZ()).append(',').append(d.getHealth()).append(',')
                     .append(DuelTrace.move(d)).append(',')
-                    .append(server.getPlayerList().getPlayers().getFirst().getY()).append(',')
-                    .append(d.verticalCollision || d.horizontalCollision).append('\n');
+                    .append(player.getY()).append(',').append(d.verticalCollision || d.horizontalCollision).append(',')
+                    .append(player.getX()).append(',').append(player.getZ()).append('\n');
         });
         HudElementRegistry.attachElementAfter(VanillaHudElements.BOSS_BAR, Jixue.id("preview_timer"), g -> {
             if (lastFrame != 0 && samples < frameTimes.length) {
@@ -62,7 +82,9 @@ final class Duel {
     static final BlockPos ALTAR = new BlockPos(0, 111, 22);
     private WhiteDragon boss;
     private int nextHit, finisherDeadline, bankCount, walls = -1;
-    private boolean aftershock;
+    private boolean aftershock, field, victory, challenge;
+    private int duelTicks, maxBuried, missingRim, inspectRim = -1;
+    private int lostRim = -1;
     private long end;
     private float hp;
     private int phases;
@@ -89,29 +111,33 @@ final class Duel {
         if (!player.isAlive())
             throw new IllegalStateException("Preview player died");
         if (boss.isAlive() && (player.distanceToSqr(boss) > 58 * 58 || player.getY() < ALTAR.getY() - 9))
-            throw new IllegalStateException("Preview left the arena at tick " + boss.tickCount);
+            throw new IllegalStateException("Preview left the arena at tick " + boss.tickCount
+                    + ", player=" + player.position() + ", boss=" + boss.position() + ", target=" + DuelTrace.focusName(boss));
         if (boss.isAlive()) {
             float ratio = boss.getHealth() / boss.getMaxHealth();
             phases |= ratio > .66f ? 1 : ratio > .33f ? 2 : 4;
         }
         if (boss.isAlive() && boss.tickCount >= nextHit) {
-            // Observe the final combo without forcing a cast or changing the boss's AI.
-            if (boss.getHealth() < boss.getMaxHealth() * .078f && !aftershock) {
+            // Let the field fixture finish the third pass, including the return bite.
+            if (boss.getHealth() <= boss.getMaxHealth() * .10f && duelTicks < (field ? 320 : 190)) {
                 if (finisherDeadline == 0)
-                    finisherDeadline = boss.tickCount + 390;
-                if (boss.tickCount < finisherDeadline || DuelTrace.plunging(boss))
+                    finisherDeadline = boss.tickCount + 360;
+                if (boss.tickCount < finisherDeadline)
                     return;
             }
             DuelTrace.damage(player, boss, boss.getMaxHealth() * .050f);
             nextHit = boss.tickCount + 75;
         }
         hp = boss.getHealth();
-        if (!boss.isAlive() && end == 0)
-            end = System.nanoTime() + 2_500_000_000L;
+        if (!boss.isAlive()) {
+            victory |= DuelTrace.victory(boss);
+            if (boss.isRemoved() && end == 0)
+                end = System.nanoTime() + 350_000_000L;
+        }
     }
 
     enum Shot {
-        DUEL(0), REVEAL(18), CIRCUIT(18), BREACH(14);
+        DUEL(0), REVEAL(18), CIRCUIT(18), BREACH(14), FALL(14), SINEW(9), INITIATIVE(0), CHALLENGE(0), ICE(0), BLOOM(0);
 
         final int seconds;
         Shot(int seconds) {
@@ -130,22 +156,36 @@ final class Duel {
         var server = mc.getSingleplayerServer();
         int rate = mode == Shot.DUEL ? 15 : 25;
         boolean measure = mode == Shot.DUEL && Boolean.getBoolean("jixue.preview.timingOnly");
+        var sinew = mode == Shot.SINEW ? SinewTrial.start(mc) : null;
+        var ice = mode == Shot.ICE || mode == Shot.BLOOM ? new dev.jixue.IceTrial(mode == Shot.BLOOM) : null;
+        var initiative = mode == Shot.INITIATIVE ? new InitiativeTrial(ALTAR)
+                : mode == Shot.CHALLENGE ? new InitiativeTrial(null) : null;
         var video = measure ? null : new ProcessBuilder("ffmpeg", "-nostdin", "-loglevel", "error", "-f", "rawvideo",
                 "-pix_fmt", "rgba", "-s", "1280x800", "-r", "" + rate, "-i", "-", "-an",
                 "-c:v", "libx264", "-threads", "3", "-crf", "20", "-preset", "veryfast", "-pix_fmt",
                 "yuv420p", "-movflags", "+faststart", "-n", name + ".mp4").redirectError(ProcessBuilder.Redirect.INHERIT).start();
         try (var frames = measure ? null : Channels.newChannel(video.getOutputStream());
                 var log = new PrintWriter(name + ".csv")) {
-            log.println("seconds,health,fps,frame_ms");
+            log.println("seconds,health,fps,frame_ms,lowest,belly,buried,snout,skull,posture,tick");
             server.submit(() -> {
                 var player = server.getPlayerList().getPlayers().getFirst();
+                if (ice != null) {
+                    field = true;
+                    id = ice.start(player);
+                    return;
+                }
+                if (sinew != null || mode == Shot.FALL)
+                    return;
                 if (mode == Shot.BREACH) {
                     DuelTrace.checkBreach(player, ALTAR, false);
                     return;
                 }
-                offer(player, ALTAR);
-                if (!((dev.jixue.ModBlocks.AltarEntity) player.level().getBlockEntity(ALTAR)).isRitualActive())
-                    throw new IllegalStateException("Altar rejected offering");
+                field = mode == Shot.CHALLENGE || mode == Shot.DUEL && player.level().getBlockEntity(ALTAR) == null;
+                if (!field) {
+                    offer(player, ALTAR);
+                    if (!((dev.jixue.ModBlocks.AltarEntity) player.level().getBlockEntity(ALTAR)).isRitualActive())
+                        throw new IllegalStateException("Altar rejected offering");
+                }
                 if (mode == Shot.DUEL)
                     tracing = this;
             }).get();
@@ -160,10 +200,16 @@ final class Duel {
             int written = 0;
             while (end == 0 || System.nanoTime() < end) {
                 long elapsed = System.nanoTime() - start;
-                if (elapsed > 115_000_000_000L || (mode == Shot.DUEL && boss == null && elapsed > 16_000_000_000L))
+                if (elapsed > 155_000_000_000L || (mode == Shot.DUEL && boss == null && elapsed > 16_000_000_000L))
                     throw new IllegalStateException("Duel timeout, hp=" + hp);
                 if (mode == Shot.DUEL)
                     server.submit(() -> advance(server.getPlayerList().getPlayers().getFirst())).get(8, TimeUnit.SECONDS);
+                if (ice != null && end == 0 && server.submit(() ->
+                        ice.inspect(server.getPlayerList().getPlayers().getFirst(), elapsed)).get())
+                    end = System.nanoTime() + 500_000_000L;
+                if (initiative != null && end == 0
+                        && server.submit(() -> initiative.inspect(server.getPlayerList().getPlayers().getFirst())).get())
+                    end = System.nanoTime() + 1_000_000_000L;
                 if (mode == Shot.BREACH && hits < 2 && elapsed >= (hits == 0 ? 900_000_000L : 4_700_000_000L)) {
                     float fraction = hits++ == 0 ? .45f : .56f;
                     server.submit(() -> DuelTrace.strike(server.getPlayerList().getPlayers().getFirst(),
@@ -172,7 +218,13 @@ final class Duel {
                 var shot = new CompletableFuture<NativeImage>();
                 mc.submit(() -> {
                     var target = mc.level.getEntity(id);
-                    if (mode == Shot.CIRCUIT) {
+                    if (initiative != null) {
+                        initiative.frame(mc, elapsed);
+                    } else if (sinew != null) {
+                        sinew.frame(mc, elapsed);
+                    } else if (mode == Shot.FALL && elapsed >= 6_000_000_000L && elapsed < 6_300_000_000L) {
+                        DuelTrace.checkLanding(mc);
+                    } else if (mode == Shot.CIRCUIT) {
                         // Identical lens and camera path for both forms, looking from the northwest.
                         float t = elapsed / 1e9f;
                         float rise = ease((t - 3) / 2.5f), pass = ease((t - 6) / 4);
@@ -183,15 +235,23 @@ final class Duel {
                         float u = ease((elapsed / 1e9f - 4.5f) / 8.0f);
                         mc.player.setYRot(6 + u * 3);
                         mc.player.setXRot(-5 - u * 23);
-                    } else if (target instanceof WhiteDragon dragon && dragon.isAlive()) {
+                    } else if (target instanceof WhiteDragon dragon) {
                         Vec3 camera = mc.player.getEyePosition();
-                        Vec3 v = DuelTrace.focus(dragon, camera).subtract(camera);
+                        Vec3 aim = ice != null ? ice.focus(dragon, camera)
+                                : field && mode == Shot.DUEL ? DuelTrace.fieldFocus(dragon, camera)
+                                : DuelTrace.focus(dragon, camera);
+                        Vec3 v = aim.subtract(camera);
                         float yaw = (float) Math.toDegrees(Math.atan2(-v.x, v.z));
                         float pitch = (float) -Math.toDegrees(Math.atan2(v.y, v.horizontalDistance()));
                         mc.player.setYRot(mc.player.getYRot() + Mth.wrapDegrees(yaw - mc.player.getYRot()) * .38f);
                         mc.player.setXRot(Mth.lerp(.38f, mc.player.getXRot(), Math.clamp(pitch, -76f, 45f)));
                     }
-                    log.println(elapsed / 1e9 + "," + hp + "," + mc.getFps() + "," + mc.getFrameTimeNs() / 1e6);
+                    log.print(elapsed / 1e9 + "," + hp + "," + mc.getFps() + "," + mc.getFrameTimeNs() / 1e6);
+                    if (target instanceof WhiteDragon d && d.isAlive())
+                        maxBuried = Math.max(maxBuried, DuelTrace.clearance(log, d, ALTAR, field, mc.player.getEyePosition()));
+                    else
+                        log.print(",,,,,,,");
+                    log.println();
                     if (!measure)
                         Screenshot.takeScreenshot(mc.gameRenderer.mainRenderTarget(), shot::complete);
                 }).get();
@@ -229,8 +289,18 @@ final class Duel {
                 TimeUnit.NANOSECONDS.sleep(start + written * 1_000_000_000L / rate - System.nanoTime());
             }
         } finally {
-            server.submit(() -> { tracing = null; }).get(8, TimeUnit.SECONDS);
-            mc.submit(() -> { lastFrame = 0; }).get();
+            server.submit(() -> {
+                tracing = null;
+                if (ice != null)
+                    ice.stop(server);
+            }).get(8, TimeUnit.SECONDS);
+            mc.submit(() -> {
+                lastFrame = 0;
+                if (sinew != null)
+                    mc.options.keyDown.setDown(false);
+                if (initiative != null)
+                    initiative.reset(mc);
+            }).get();
             if (mode == Shot.DUEL)
                 java.nio.file.Files.writeString(java.nio.file.Path.of(name + "-motion.csv"), motion);
             if (!measure && !video.waitFor(12, TimeUnit.SECONDS))
@@ -238,6 +308,10 @@ final class Duel {
         }
         if (!measure && video.exitValue() != 0)
             throw new IllegalStateException("ffmpeg failed");
+        if (sinew != null)
+            sinew.verify(mc);
+        if (mode == Shot.FALL)
+            mc.submit(DuelTrace::verifyLanding).get();
         if (mode == Shot.BREACH)
             server.submit(() -> DuelTrace.checkBreach(server.getPlayerList().getPlayers().getFirst(),
                     ALTAR, true)).get(8, TimeUnit.SECONDS);
@@ -246,8 +320,15 @@ final class Duel {
                     .get(8, TimeUnit.SECONDS);
         if (mode != Shot.DUEL)
             return;
-        if (phases != 7 || samples == 0)
-            throw new IllegalStateException("Incomplete battle or timing data");
+        server.submit(() -> DuelTrace.fallenTerrain(server.getPlayerList().getPlayers().getFirst(), ALTAR))
+                .get(8, TimeUnit.SECONDS);
+        if (!field && (!aftershock || lostRim < 900))
+            throw new IllegalStateException("Sky wheel check failed, challenge=" + challenge + " aftershock=" + aftershock
+                    + " lost=" + lostRim);
+        if (phases != 7 || samples == 0 || !victory || duelTicks == 0 || maxBuried != 0)
+            throw new IllegalStateException("Battle phases=" + phases + " samples=" + samples + " victory=" + victory
+                    + " melee=" + duelTicks + " buried=" + maxBuried);
+        System.out.printf("DUEL_PASS challenge=%b melee=%d victory=%b buried=%d%n", challenge, duelTicks, victory, maxBuried);
         java.util.Arrays.sort(frameTimes, 0, samples);
         System.out.printf("DUEL_PASS ice=%d aftershock=%b frames=%d p50=%.2fms p95=%.2fms p99=%.2fms%n",
                 bankCount, aftershock, samples, frameTimes[samples / 2] / 1e6, frameTimes[samples * 95 / 100] / 1e6,

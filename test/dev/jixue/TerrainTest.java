@@ -29,6 +29,45 @@ final class TerrainTest {
         check(firstLayer(.75, .1, false) == 0);
         check(firstLayer(-.75, -.1, true) == -2);
         check(firstLayer(-.75, -.1, false) == -1);
+        check(belowSupport(110, 111, false, true));
+        check(!belowSupport(111, 111, false, false));
+        check(belowSupport(109, 111, true, false));
+        check(!belowSupport(110, 111, true, false));
+        check(!belowSupport(109, 111, true, true));
+        check(belowSupport(108, 111, true, true));
+        check(belowSupport(-14, -13, false, false));
+        check(belowSupport(-64, Float.NEGATIVE_INFINITY, true, true));
+        check(terrace(true, true, true, true, true));
+        check(terrace(true, false, true, false, true));
+        check(!terrace(false, true, true, true, true));
+        check(!terrace(true, false, false, true, true));
+        check(!terrace(true, true, true, false, false));
+        check(PursuitPath.support(new double[] { 113, 111, 111, 101, 111 }, Float.NEGATIVE_INFINITY) == 111);
+        check(PursuitPath.support(new double[] { 110, 110, 110, 110, 110 }, 114) == 113);
+        check(PursuitPath.vertical(-3.65, .68, .38, true) > -.31);
+        check(PursuitPath.vertical(-2, -1, 2, false) == .85);
+        check(PursuitPath.vertical(-2, 18, 2, false) == -2);
+        check(PursuitPath.vertical(1, 1, 3, false) == 1);
+        for (double lateral : new double[] { -12, 0, 12 }) {
+            var delta = new net.minecraft.world.phys.Vec3(lateral, -34, 7);
+            for (int t = 14; t >= 0; t--) {
+                var step = PursuitPath.diveStep(new net.minecraft.world.phys.Vec3(.35, -2.2, -.2), delta, t, 3.65);
+                check(step.length() <= 3.651);
+                delta = delta.subtract(step);
+            }
+            check(delta.length() < .01);
+        }
+        check(PursuitPath.diveStep(net.minecraft.world.phys.Vec3.ZERO,
+                new net.minecraft.world.phys.Vec3(0, -20, 0), 0, 3.65).length() < 3.66);
+        // A short claw windup after circling high must hit on the first wave,
+        // even with the lateral drift measured at the end of the bank.
+        var claw = new net.minecraft.world.phys.Vec3(-.8, -18.8, 5.7);
+        for (int t = 9; t >= 0; t--) {
+            var step = PursuitPath.diveStep(new net.minecraft.world.phys.Vec3(-.18, -1.35, .45), claw, t, 2.95);
+            check(step.length() <= 2.951);
+            claw = claw.subtract(step);
+        }
+        check(claw.length() < .01);
         check(fractureRadius(-1) == -1);
         int nextRadius = 0;
         var cells = new java.util.HashSet<Integer>();

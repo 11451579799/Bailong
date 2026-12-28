@@ -85,7 +85,7 @@ public final class StormWispEntity extends Monster {
             return;
         }
         WhiteDragon owner = findOwner(level);
-        if (owner == null || !owner.isAlive()) {
+        if (owner == null || !owner.isAlive() || owner.lastStand()) {
             discard();
             return;
         }
@@ -102,6 +102,12 @@ public final class StormWispEntity extends Monster {
         }
         if (target == null)
             return;
+        // The player must be able to aim at the eye, dodge the rings and use
+        // the opening. Resume with a fresh warning, staggered across wisps.
+        if (Battle.Move.fromCast(owner.casting()) == Battle.Move.ECLIPSE || owner.staggerTicks() > 0) {
+            attackCooldown = Math.max(attackCooldown, 24 + Math.floorMod(getId() * 11, 23));
+            return;
+        }
         if (--attackCooldown == 14) {
             // Telegraph pulse so player can time Shield / Mirror Aegis deflect
             level.playSound(null, getX(), getY(), getZ(), SoundEvents.AMETHYST_BLOCK_RESONATE, SoundSource.HOSTILE,

@@ -32,3 +32,7 @@ item replace entity @p weapon.mainhand with jixue:eclipse_edict
 WAIT 1250
 DUEL battle
 PIC victory
+gamemode spectator @a
+tp @a 21 135 -8 34 34
+WAIT 1300
+PIC repose

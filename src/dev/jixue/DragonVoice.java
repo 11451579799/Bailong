@@ -17,6 +17,9 @@ final class DragonVoice {
     static final SoundEvent TEMPEST = voice("tempest", 48);
     static final SoundEvent SLAM = voice("slam", 32);
     static final SoundEvent DEATH = voice("death", 48);
+    static final SoundEvent BODY_FALL = voice("body_fall", 32);
+    static final SoundEvent STRAIN = voice("strain", 16);
+    static final SoundEvent UNBIND = voice("unbind", 32);
 
     private DragonVoice() {}
 

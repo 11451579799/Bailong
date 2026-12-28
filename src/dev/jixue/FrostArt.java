@@ -16,10 +16,15 @@ import dev.jixue.Battle.Move;
  * world/aim-aligned pixel floor patterns — paired with textured packed_ice clusters in {@link EclipseIce}.
  */
 final class FrostArt {
+    record Offering(Vec3 knot, Vec3 hand, int neck, double pull, double recoil) {}
+    record Fall(Vec3 origin, List<Flight.Touchdown> impacts, boolean persists) {}
+
     record Cue(Move move, double bodyYaw, double aimYaw, double age, double time, Vec3 anchor, List<Vec3> marks,
             int tier, double flash, double roar, double fade, double ox, double oy, double oz, Vec3 headOrigin,
             Vec3 headFwd, Vec3 headUp, Flight.RenderPose rig, boolean broken, boolean jade, Vec3 worldPos, int stance,
-            boolean engaged, boolean ascended, int lightCoords, boolean shaderMode, double camDistSq, int severed) {
+            boolean engaged, boolean ascended, int lightCoords, boolean shaderMode, double camDistSq, int severed,
+            boolean duel, Vec3 eyeFromMark, Offering offering, Fall fall, int cut, int clouds, double worldTime,
+            Vec3 cloudOffset) {
         boolean hasHorn(int side) {
             return (severed & (1 << side)) == 0;
         }
@@ -51,59 +56,102 @@ final class FrostArt {
         Vec3 worldPos = d.getPosition(partial);
         // Both ice and lightning consume the same aim-local coordinates.
         float yaw = move == null || move == Move.ECLIPSE ? 0 : (float) toRadians(d.aim());
-        Vec3 anchor = move == null ? Vec3.ZERO : d.castOrigin().subtract(worldPos);
+        Vec3 mark = move == null ? Vec3.ZERO : d.castOrigin();
+        Vec3 anchor = move == null ? Vec3.ZERO : mark.subtract(worldPos);
+        // Capture the actual viewer during extraction. The collector can run
+        // later, and third-person and spectator eyes need not be at the player.
+        Vec3 eye = net.minecraft.client.Minecraft.getInstance().gameRenderer.mainCamera().position()
+                .subtract(move == null ? worldPos : mark);
         return new Cue(move, toRadians(smoothYaw), yaw, d.tickCount + partial, smoothClock,
                 yaw == 0 ? anchor : anchor.yRot(yaw), move == null ? List.of() : d.sigils(yaw),
                 d.visualPhase(), d.flash() - partial,
                 d.posture() == Flight.ROARING ? d.clock() - partial : 0,
-                d.deathTime > 0 ? (d.deathTime + partial) / 20 : 0, ox, oy, oz, headOrigin, headFwd, headUp, pose,
+                d.deathTime > 0 ? sat((d.deathTime + partial) / Presentation.DEATH_TICKS) : 0,
+                ox, oy, oz, headOrigin, headFwd, headUp, pose,
                 d.posture() == 2, jade, BossHud.tracks(d) ? worldPos : null, d.stanceMeter(),
-                d.isEngaged(), d.isAscended(), lightCoords, shaderMode, camDistSq, d.severedHorns());
+                d.isEngaged(), d.isAscended(), lightCoords, shaderMode, camDistSq, d.severedHorns(), d.lastStand(),
+                yaw == 0 ? eye : eye.yRot(yaw), null, d.deathTime == 0 ? null
+                        : new Fall(worldPos, d.flight.landings(), d.remainsId() >= 0), d.cutChannels(),
+                d.cloudState(), d.level().getGameTime() + (double) partial,
+                BossAtmosphere.stormCenter() == null ? null : BossAtmosphere.stormCenter().subtract(worldPos));
+    }
+
+    static Cue marker(DragonRemains body, float tick) {
+        var marker = new Offering(body.knot().subtract(body.position()), null, body.neckLink(), 0, 0);
+        return new Cue(null, 0, 0, body.tickCount + tick, 0, Vec3.ZERO, List.of(), 0, 0, 0, 0, 0, 0, 0,
+                Vec3.ZERO, Z, Y, null, true, false, null, 0, false, body.ascended(), 0, false, 0, 0, false,
+                Vec3.ZERO, marker, null, 0, 0, 0, null);
+    }
+
+    static Cue remains(DragonRemains body, float tick, Flight.RenderPose pose, boolean jade,
+            int lightCoords, boolean shader, double distance) {
+        var head = Flight.joint(pose, Flight.HEAD, Flight.HEAD);
+        var fwd = Flight.skullForward(pose);
+        var up = Flight.skullUp(pose);
+        Vec3 at = new Vec3(head.x, head.y + Flight.RENDER_Y_OFFSET * pose.scale(), head.z);
+        Vec3 hand = null;
+        if (body.holder() >= 0 && body.level().getEntity(body.holder()) instanceof net.minecraft.world.entity.player.Player p) {
+            Vec3 forward = p.getLookAngle();
+            Vec3 side = new Vec3(-forward.z, 0, forward.x).normalize();
+            double sign = p.getMainArm() == net.minecraft.world.entity.HumanoidArm.LEFT ? -1 : 1;
+            hand = p.getPosition(tick).subtract(body.position()).add(0, p.getEyeHeight() - .38, 0)
+                    .add(forward.scale(.72)).add(side.scale(sign * .34));
+        }
+        var offering = new Offering(body.knot().subtract(body.position()), hand, body.neckLink(), body.pull() * .01,
+                body.released() ? Presentation.sinewRecoil(body.releaseTicks(tick)) : 0);
+        return new Cue(null, 0, 0, body.tickCount + tick, 0, Vec3.ZERO, List.of(), 0, 0, 0,
+                body.released() ? .2 + .8 * body.fade(tick) : 0, 0, 0, 0,
+                at, new Vec3(fwd.x, fwd.y, fwd.z), new Vec3(up.x, up.y, up.z), pose, true, jade, null, 0,
+                false, body.ascended(), lightCoords, shader, distance, body.severed(), false, Vec3.ZERO, offering, null, 0, 0, 0, null);
     }
 
     private static final net.minecraft.resources.Identifier STORM = net.minecraft.resources.Identifier.fromNamespaceAndPath(Jixue.MOD_ID, "textures/entity/storm_eye.png");
 
-    // One drifting cyclone above the arena. The eye is world-anchored even during diving attacks.
+    // All observers share a fixed court centre. Only the ultimate draws the eye to its strike point.
     private static void sky(Cue q, PoseStack poses, SubmitNodeCollector collector) {
-        Vec3 center = BossAtmosphere.stormCenter();
-        if (q.worldPos == null || center == null || !q.engaged)
+        if (q.worldPos == null || q.cloudOffset == null || !q.engaged && q.fade == 0)
             return;
-        Vec3 offset = center.subtract(q.worldPos);
+        Vec3 offset = q.cloudOffset;
         double power = BossAtmosphere.stormCover() * (1 - q.fade);
         if (power < .02 || offset.lengthSqr() > 75 * 75)
             return;
-        poses.pushPose();
-        double eclipse = q.move == Move.ECLIPSE
-                ? smooth((q.time + 33) / 18) * smooth((Battle.SLAM + 16 - q.time) / 20) : 0;
+        var sky = StormBanks.Sky.at(q.worldTime, q.move == Move.ECLIPSE, q.time);
+        double eclipse = sky.storm();
         Vec3 eye = offset.lerp(q.anchor, eclipse);
-        poses.translate(eye.x, eye.y + 43, eye.z);
-        poses.rotate(new Quaternionf().rotationY((float) (q.age * .0038)));
-        int tint = VoxelDraw.packArgb(VoxelDraw.shadeRgb(q.tier == 3 ? 0x736692 : 0x7395b1,
-                (float) (1 - .42 * eclipse)), power);
+        poses.pushPose();
+        poses.translate(eye.x, eye.y, eye.z);
+        StormClouds.submit(q, poses, collector, power, sky);
+        poses.translate(0, 53, 0);
+        poses.rotate(new Quaternionf().rotationY((float) (q.age * .0033)));
+        int tint = VoxelDraw.packArgb(VoxelDraw.shadeRgb(q.tier == 3 ? 0x8774ae : 0x8eacc9,
+                (float) (1 - .36 * eclipse)), power * .88);
         collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(STORM), (m, out) ->
-                VoxelDraw.texFace(m, out, q.lightCoords, -67, 0, -67, 67, 0, -67, 67, 0, 67, -67, 0, 67,
+                VoxelDraw.texFace(m, out, q.lightCoords, -83, 0, -83, 83, 0, -83, 83, 0, 83, -83, 0, 83,
                         tint, tint, 0, -1, 0));
-        if (eclipse > .01) {
-            // A smaller lower deck rolls against the upper spiral, then breaks open on impact.
-            poses.translate(0, -4, 0);
-            poses.rotate(new Quaternionf().rotationY((float) (-q.age * .024)));
-            int lower = VoxelDraw.packArgb(0x494065, eclipse * power * .86);
-            collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(STORM), (m, out) ->
-                    VoxelDraw.texFace(m, out, q.lightCoords, -46, 0, -46, 46, 0, -46, 46, 0, 46, -46, 0, 46,
-                            lower, lower, 0, -1, 0));
-        }
         poses.popPose();
     }
 
     static void submit(Cue q, PoseStack poses, SubmitNodeCollector collector) {
+        if (q.offering != null && q.offering.hand == null && q.fade == 0 && q.camDistSq > 42. * 42.)
+            return;
         sky(q, poses, collector);
+        if (q.fall != null && !q.fall.impacts.isEmpty()) {
+            var hits = q.fall.impacts;
+            if (q.fade * Presentation.DEATH_TICKS < hits.getLast().tick() + 21)
+                collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(StormClouds.SNOW),
+                        (matrix, vertices) -> new FrostArt(q, matrix, vertices).landing(q.fall));
+        }
+        var strokes = BossAtmosphere.strokes();
         collector.submitCustomGeometry(poses, RenderTypes.lightning(),
-                (matrix, vertices) -> new FrostArt(q, matrix, vertices).court());
+                (matrix, vertices) -> new FrostArt(q, matrix, vertices).court(strokes));
         if (q.move != null && !q.marks.isEmpty()) {
             poses.pushPose();
             if (q.aimYaw != 0)
                 poses.rotate(new Quaternionf().rotationY((float) -q.aimYaw));
             EclipseIce.submit(q, poses, collector);
+            if (FrostFloor.visible(q.move, q.time))
+                collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(StormClouds.SNOW),
+                        (matrix, vertices) -> FrostFloor.frostMarks(q, matrix, vertices));
             collector.submitCustomGeometry(poses, RenderTypes.lightning(),
                     (matrix, vertices) -> new FrostArt(q, matrix, vertices).drawMove());
             poses.popPose();
@@ -285,8 +333,17 @@ final class FrostArt {
         }
     }
 
-    /** Chunky stepped 3D voxel lightning: zero-allocation square prisms + joint cubes. */
     void stepBolt(Vec3 a, Vec3 b, double w, int col, double alpha, int segs, double seed) {
+        bolt(a, b, w, col, alpha, segs, seed, false);
+    }
+
+    void forkedBolt(Vec3 a, Vec3 b, double w, int col, double alpha, int segs, double seed) {
+        bolt(a, b, w, col, alpha, segs, seed, true);
+    }
+
+    // Join branches to the actual bent spine, never to its straight chord.
+    // The silhouette holds for a beat while the fine discharge flickers.
+    private void bolt(Vec3 a, Vec3 b, double w, int col, double alpha, int segs, double seed, boolean fork) {
         double effAlpha = alpha * opacity;
         if (effAlpha * 255 < 1)
             return;
@@ -315,60 +372,41 @@ final class FrostArt {
         p1z *= p1Inv;
         float p2x = vy * p1z - vz * p1y, p2y = vz * p1x - vx * p1z, p2z = vx * p1y - vy * p1x;
         float prevX = ax, prevY = ay, prevZ = az;
-        float stepUnit = max(0.18f, min(0.42f, len * 0.065f));
+        float stepUnit = min(1.32f, len * .068f);
         double tickSeed = floor(age * 0.5) + seed;
+        double trunk = floor(age * .125) + seed;
         boolean singleLayer = leanShaders || farLod;
-        float wSingle = (float) (w * 0.58);
-        float wOuter = (float) (w * 0.78), wCore = (float) (w * 0.31);
+        boolean branches = fork && !farLod && len > 2.5f && effAlpha > .09;
+        int fork1 = max(1, segs / 3), fork2 = segs * 2 / 3;
         for (int i = 1; i <= segs; i++) {
             float t = (float) i / segs;
             float px = ax + dx * t, py = ay + dy * t, pz = az + dz * t;
             if (i < segs) {
-                float q1 = (float) (round(sin(i * 11.7 + tickSeed * 3.3) * 2.0) * 0.5) * stepUnit;
-                float q2 = (float) (round(cos(i * 8.9 + tickSeed * 4.1) * 2.0) * 0.5) * stepUnit;
+                float q1 = (float) (.76 * sin(i * 2.72 + trunk * 1.81) + .24 * sin(i * 11.7 + tickSeed * 3.3)) * stepUnit;
+                float q2 = (float) (.76 * cos(i * 1.61 + trunk * 2.73) + .24 * cos(i * 8.9 + tickSeed * 4.1)) * stepUnit;
                 px += p1x * q1 + p2x * q2;
                 py += p1y * q1 + p2y * q2;
                 pz += p1z * q1 + p2z * q2;
             }
+            float width = (float) (w * (.69 + .31 * t));
             if (singleLayer) {
-                VoxelDraw.bar(pose, out, prevX, prevY, prevZ, px, py, pz, wSingle, (i & 1) == 0 ? WHITE : col,
-                        0.92 * effAlpha, 0.78 * effAlpha);
+                VoxelDraw.bar(pose, out, prevX, prevY, prevZ, px, py, pz, width * .55f, col,
+                        .86 * effAlpha, .83 * effAlpha);
             } else {
-                VoxelDraw.bar(pose, out, prevX, prevY, prevZ, px, py, pz, wOuter, col, 0.34 * effAlpha, 0.26 * effAlpha);
-                VoxelDraw.bar(pose, out, prevX, prevY, prevZ, px, py, pz, wCore, WHITE, 0.62 * effAlpha, 0.48 * effAlpha);
+                VoxelDraw.bar(pose, out, prevX, prevY, prevZ, px, py, pz, width * .93f, col, .25 * effAlpha, .24 * effAlpha);
+                VoxelDraw.bar(pose, out, prevX, prevY, prevZ, px, py, pz, width * .30f, WHITE, .67 * effAlpha, .59 * effAlpha);
+            }
+            if (branches && (i == fork1 || i == fork2 && !leanShaders)) {
+                double angle = seed * 2.1 + i * 3.71;
+                double side = min(3.6, len * .22), u = cos(angle) * side, v = sin(angle) * side;
+                Vec3 root = new Vec3(px, py, pz);
+                Vec3 tip = root.add(vx * side + p1x * u + p2x * v, vy * side + p1y * u + p2y * v,
+                        vz * side + p1z * u + p2z * v);
+                stepBolt(root, tip, w * .49, col, alpha * .62, 4, seed + 17. * i);
             }
             prevX = px;
             prevY = py;
             prevZ = pz;
-        }
-    }
-
-    /** Forked 3D voxel lightning with crisp blocky sub-branches. */
-    void forkedBolt(Vec3 a, Vec3 b, double w, int col, double alpha, int segs, double seed) {
-        stepBolt(a, b, w, col, alpha, segs, seed);
-        if (farLod)
-            return;
-        Vec3 d = b.subtract(a);
-        double len = d.length();
-        if (len < 1.8 || alpha < 0.08)
-            return;
-        Vec3 v = d.scale(1. / len);
-        Vec3 perp = v.cross(abs(v.y) > 0.9 ? X : Y).normalize();
-        Vec3 perp2 = v.cross(perp).normalize();
-        double tickSeed = floor(age * 0.5) + seed;
-        for (int k = 0; k < 2; k++) {
-            double frac = 0.28 + 0.34 * k + 0.08 * sin(tickSeed * 2.1 + k * 4.3);
-            Vec3 root = a.lerp(b, frac);
-            int quadrant = (int) abs(round(tickSeed * 1.7 + k * 2)) & 3;
-            Vec3 lat = switch (quadrant) {
-            case 0 -> perp;
-            case 1 -> perp2;
-            case 2 -> perp.scale(-1);
-            default -> perp2.scale(-1);
-            };
-            Vec3 branchDir = v.scale(0.55).add(lat.scale(0.84)).normalize();
-            Vec3 tip = root.add(branchDir.scale(min(3.8, len * 0.28)));
-            stepBolt(root, tip, w * 0.65, col, alpha * 0.82, 3, seed + 17. * (k + 1));
         }
     }
 
@@ -474,35 +512,6 @@ final class FrostArt {
         }
     }
 
-    /** Sweeping arc of staggered 3D voxel blade-blocks & trailing pixel cubes (for colossal TAIL swipe). */
-    void slashCrescent(Vec3 base, double r, double frontAngle, double trailSpan, double h, int col, double alpha) {
-        double effAlpha = alpha * opacity;
-        if (effAlpha <= 0.01)
-            return;
-        int blocks = 12;
-        float bx = (float) base.x, by = (float) base.y, bz = (float) base.z;
-        for (int i = 0; i < blocks; i++) {
-            double t = (double) i / blocks;
-            double a = frontAngle + trailSpan * t;
-            double env = (1. - t) * sin(PI * sat(0.18 + 0.82 * t));
-            if (env <= 0.04)
-                continue;
-            float dx = (float) sin(a), dz = (float) cos(a);
-            float bh = (float) max(0.14, h * env * 0.55);
-            float dist = (float) (r - 0.55 * t);
-            float px = bx + dx * dist, py = by + 0.25f + bh, pz = bz + dz * dist;
-            VoxelDraw.orientedBox(pose, out, px, py, pz,
-                    -dz, 0f, dx, 0f, 1f, 0f, dx, 0f, dz,
-                    (float) (0.58 * env + 0.16), bh, (float) (0.28 * env + 0.10),
-                    (i & 1) == 0 ? col : WHITE, effAlpha * env);
-            if ((i & 1) == 0) {
-                float hs = (float) (0.16 * env + 0.06);
-                VoxelDraw.box(pose, out, px + dx * 0.65f, py + bh + 0.25f, pz + dz * 0.65f,
-                        hs, hs, hs, WHITE, effAlpha * env * 0.92);
-            }
-        }
-    }
-
     /** Blocky aerodynamic shock-frame of 4 stepped voxel wind-fins + 8 glowing cubes around a lunging snout. */
     void machCone(Vec3 nose, Vec3 fwd, double radius, double len, int col, double alpha) {
         if (alpha <= 0.01)
@@ -537,9 +546,16 @@ final class FrostArt {
         VoxelDraw.box(pose, out, cx, cy + h1 + h2 + h3 * 0.5f, cz, r3, h3 * 0.5f, r3, WHITE, effAlpha * 0.95);
     }
 
-    /** Square pixel-frame Minecraft wind ring trailing a diving dragon. */
-    void windRing(Vec3 center, double r, double w, int col, double alpha) {
-        shockRing3D(center, Z, r, max(0.08, w * 1.4), 8, col, alpha);
+    // Two broken pressure fronts follow the actual dive, including the bank
+    // back across the first lane. The return yaw is not the original aim.
+    private void diveWake(Vec3 body, double fade) {
+        Vec3 forward = q.headFwd.yRot((float) q.aimYaw);
+        if (forward.lengthSqr() < .001)
+            forward = Z;
+        Vec3 base = body.add(0, 1.3, 0);
+        shockRing3D(base.subtract(forward.scale(1.3)), forward, 1.54, .14, 8, WHITE, .66 * fade);
+        if (!farLod)
+            shockRing3D(base.subtract(forward.scale(3.5)), forward, 2.05, .11, 8, CYAN, .42 * fade);
     }
 
     static double hailPulse(double clock) {
@@ -547,8 +563,14 @@ final class FrostArt {
     }
 
     static double hailHeight(double clock, int tier, boolean ascended) {
-        double duration = clock < 1 ? Battle.windupTicks(Move.HAIL, tier, ascended) : Battle.HAIL_REPEAT - 1;
-        return 1.2 + 13.5 * (1 - easeIn(1 + hailPulse(clock) / duration));
+        double duration = clock < 1 ? min(Presentation.warningLead(Move.HAIL), Battle.windupTicks(Move.HAIL, tier, ascended))
+                : Battle.HAIL_REPEAT - 1;
+        double fall = sat(1 + hailPulse(clock) / (duration * .62));
+        return 14.7 * (1 - fall * fall);
+    }
+
+    static double hailBurst(double t) {
+        return t < 0 ? 0 : easeOut((t + .5) / 2.5) * smooth((10 - t) / 6);
     }
 
     static double windupHaloAlpha(Move m, double clock, int tier, boolean ascended) {
@@ -707,6 +729,8 @@ final class FrostArt {
         Vec3 pearl = new Vec3(p.x + q.ox, p.y + q.oy + Flight.RENDER_Y_OFFSET * q.bodyScale(), p.z + q.oz);
         int tint = q.ascended ? GOLD : q.jade ? CYAN : 0xab91ff;
         for (int i = 0; i < 6; i++) {
+            if (Battle.cutRay(q.cut, i))
+                continue;
             double angle = i * TAU / 6 + age * .11;
             Vec3 pos = radial(pearl, angle, 1.0 + 1.15 * (1 - power), .75 * sin(angle * 2));
             spinningCube(pos, 0.12 + 0.08 * power, age * 0.14 + i, age * 0.09, i % 2 == 0 ? WHITE : tint, .90 * power);
@@ -723,7 +747,8 @@ final class FrostArt {
     }
 
     private Vec3 dorsalPoint(double link) {
-        int lo = (int) link;
+        link = clamp(link, 0., Flight.LINKS - 1.);
+        int lo = min((int) link, Flight.LINKS - 2);
         int a = Flight.segment[lo], b = Flight.segment[lo + 1];
         var p = Flight.joint(q.rig, a, a).lerp(Flight.joint(q.rig, b, b), (float) (link - lo));
         return new Vec3(p.x + q.ox, p.y + q.oy + Flight.RENDER_Y_OFFSET * q.bodyScale() + .65, p.z + q.oz);
@@ -752,7 +777,7 @@ final class FrostArt {
             starFlare(pearl, X, Y, 1.25 * pulse, 0.075, GOLD, 0.82 * pulse);
         }
         // 2. Engaged Sovereign Voxel Crown: rotating Conduit-style square voxel frame + orbiting cubes (P2+/Ascended)
-        if (q.engaged) {
+        if (q.engaged && !q.duel) {
             if (q.tier >= 2 || q.ascended) {
                 Vec3 fwd = q.headFwd.lengthSqr() > 1e-4 ? q.headFwd.normalize() : dir(q.bodyYaw);
                 Vec3 upRef = q.headUp.lengthSqr() > 1e-4 ? q.headUp.normalize() : Y;
@@ -809,7 +834,7 @@ final class FrostArt {
             }
         }
         // 3. Living spine blocky storm arcs hugging true dorsal segment joints (P2 engaged / P3 / Ascended)
-        if (q.tier == 3 || (q.engaged && (q.tier >= 2 || q.ascended))) {
+        if (!q.duel && (q.tier == 3 || (q.engaged && (q.tier >= 2 || q.ascended)))) {
             int strands = (q.tier == 3 || q.ascended) ? 2 : 1;
             for (int st = 0; st < strands; st++) {
                 // Slide over fractional joints and dim before wrapping from tail to neck.
@@ -827,8 +852,8 @@ final class FrostArt {
         boolean fastMove = q.move != null && clock >= 0
                 && (q.move == Move.DASH || q.move == Move.LANCE || q.move == Move.RING || q.move == Move.TAIL
                         || (q.move == Move.ECLIPSE && clock >= 34 && clock <= 50));
-        boolean stalkWake = q.engaged && (q.tier >= 2 || q.ascended) && !fastMove;
-        if (!farLod && (fastMove || stalkWake)) {
+        boolean stalkWake = q.engaged && !q.duel && (q.tier >= 2 || q.ascended) && !fastMove;
+        if (!farLod && q.camDistSq > 25 && (fastMove || stalkWake)) {
             Vec3 back = q.headFwd.lengthSqr() > 1e-4 ? q.headFwd.normalize().scale(-1.) : dir(q.bodyYaw).scale(-1.);
             Vec3 sideAxis = q.headUp.cross(q.headFwd).normalize();
             double trailLen = fastMove ? (q.move == Move.ECLIPSE ? 7.2 : 5.6) : 3.6;
@@ -928,16 +953,297 @@ final class FrostArt {
         }
     }
 
-    /** Windup voxel halo + Warden-style cubic roar sonic bursts + dissolution pillar. */
-    void court() {
+    // The last breath leaves the forehead seal, then rises through the clearing sky.
+    // The thin alternating shards stay legible against snow as well as dark stone.
+    private void lastBreath(double t) {
+        double glow = smooth((t - .06) / .16) * smooth((.82 - t) / .14);
+        if (glow <= 0)
+            return;
+        Vec3 seal = anchor(Flight.HEAD, Flight.SEAL);
+        double rise = smooth((t - .24) / .50);
+        Vec3 pearl = seal.add(0, .23 + 3.8 * rise, 0);
+        double beat = .8 + .2 * sin(t * 37);
+        spinningCube(pearl, (.17 + .15 * rise) * glow, age * .033, PI * .25, GOLD, glow);
+        starFlare(pearl, X, Y, .82 * beat * glow, .065, WHITE, .72 * glow);
+        int count = leanShaders || farLod ? 8 : 15;
+        for (int i = 0; i < count; i++) {
+            double u = (t * 2.9 + i / (double) count) % 1;
+            double a = i * 2.4 + u * 2.3;
+            Vec3 p = radial(pearl, a, (.55 + 2.7 * u) * sin(PI * u), 6 * u * u);
+            double k = sin(PI * u) * glow;
+            int color = (i & 1) == 0 ? 0xffb443 : 0x5cc6c4;
+            spinningCube(p, .115 * k, a, age * .04, color, k);
+            voxelBar(p, p.add(0, -.72 * u, 0), .046, color, k, 0);
+        }
+    }
+
+    // The snow leaves stationary contact patches, even while the neck is still
+    // sliding. Two lateral fans carry the impulse away from the local tangent.
+    private void landing(Fall fall) {
+        double tick = q.fade * Presentation.DEATH_TICKS;
+        for (Flight.Touchdown hit : fall.impacts) {
+            double elapsed = tick - hit.tick();
+            if (elapsed < 0 || elapsed > 21)
+                continue;
+            Vec3 root = hit.ground().subtract(fall.origin);
+            Vec3 side = hit.side(), tangent = new Vec3(-side.z, 0, side.x);
+            double force = (hit.link() == 0 ? 1.24 : 1) * (1 - .44 * hit.link() / Flight.LINKS);
+            int count = farLod || leanShaders ? 6 : 11;
+            for (int sign = -1; sign <= 1; sign += 2) {
+                double roll = elapsed / 14;
+                if (roll < 1) {
+                    Vec3 lip = root.add(side.scale(sign * (hit.radius() + 6.5 * force * easeOut(roll))));
+                    double a = sin(PI * roll);
+                    for (int j = -2; j <= 2; j++) {
+                        Vec3 p = lip.add(tangent.scale(j * 1.07)).add(side.scale(-sign * .23 * j * j));
+                        float height = (float) (.15 + (1.34 - abs(j) * .4) * force * a);
+                        VoxelDraw.texturedBox(pose, out, q.lightCoords, (float) p.x, (float) p.y + .045f,
+                                (float) p.z, (float) side.x * sign, (float) side.z * sign, 1.26f,
+                                height, height * .64f, argb(0x5389ac, a * .93), argb(0xd0f6ff, a * .76), false);
+                    }
+                }
+                for (int i = 0; i < count; i++) {
+                    int seed = hit.link() * 41 + i * 17 + sign * 13 + 41;
+                    double t = (elapsed - seed % 3) / (12 + seed % 8);
+                    if (t <= 0 || t >= 1)
+                        continue;
+                    double h = (1.35 + (seed % 11) * .31) * force;
+                    double speed = (3.2 + seed % 6) * force;
+                    Vec3 p = root.add(side.scale(sign * (hit.radius() + speed * t)))
+                            .add(tangent.scale(((i + .5) / count - .5) * (3.2 + 5.8 * t)))
+                            .add(0, .18 + h * 4 * t * (1 - t), 0);
+                    double alpha = smooth((1 - t) * 3.5);
+                    double spin = seed + t * 5;
+                    float w = (float) ((.21 + (seed % 5) * .085) * alpha);
+                    VoxelDraw.texturedBox(pose, out, q.lightCoords, (float) p.x, (float) p.y, (float) p.z,
+                            (float) sin(spin), (float) cos(spin), w, w * (i % 3 == 0 ? 1.85f : 1.08f), w * .4f,
+                            argb(i % 3 == 0 ? 0x437ba6 : 0x80b2d0, alpha), argb(WHITE, alpha), true);
+                }
+            }
+        }
+    }
+
+    // A loose train of gilded snow peels away where the actual joints disappear.
+    private void farewell() {
+        double t = q.fade;
+        if (q.rig == null)
+            return;
+        lastBreath(t);
+        if (t < .20)
+            return;
+        int n = leanShaders || farLod ? 28 : 54;
+        for (int i = 0; i < n; i++) {
+            double u = (i + .5) / n;
+            double drift = (t - .20 - .5 * u) / .26;
+            if (drift <= 0 || drift >= 1)
+                continue;
+            Vec3 link = dorsalPoint((Flight.LINKS - 1.01) * (1 - u));
+            double a = i * 2.40 + drift * 2.8, k = sin(PI * drift);
+            double h = drift * drift * (10 + 1.8 * (i % 7));
+            Vec3 p = radial(link, a, 1.2 + drift * (2 + i % 4), h);
+            int color = i % 3 == 0 ? WHITE : i % 3 == 1 ? GOLD : 0x60ced7;
+            spinningCube(p, (.10 + .04 * (i % 4)) * k, age * .06 + a, i, color, k);
+            voxelBar(p, p.add(0, -(.4 + 2.1 * drift), 0), .052, color, .75 * k, 0);
+            if (drift < .44)
+                voxelBar(link, p, .086, GOLD, k * .72, .12);
+        }
+        double rise = smooth((t - .65) / .15), fade = smooth((1 - t) / .2);
+        if (rise <= 0)
+            return;
+        Vec3 point = q.headOrigin;
+        beaconBeam(point, point.add(0, 52 * rise, 0), (.18 + .45 * rise) * fade, GOLD, rise * fade);
+        for (int i = 0; i < 3; i++) {
+            double u = sat((t - .69 - i * .035) / .22);
+            if (u > 0 && u < 1)
+                shockRing3D(point.add(0, 1.6 + u * (8 + 4 * i), 0), Y, 2 + 12 * easeOut(u),
+                        .12, 18, i == 1 ? WHITE : GOLD, sin(u * PI) * .72);
+        }
+    }
+
+    // A short free end curls back into the hand after the server commits the
+    // reward. Stop it before the near plane, including in first person.
+    private void recoil(Offering o) {
+        double t = o.recoil;
+        if (t >= 1)
+            return;
+        Vec3 along = o.hand.subtract(o.knot).normalize();
+        Vec3 side = Y.cross(along).normalize();
+        double strength = 1 - t;
+        Vec3 tip = o.knot.lerp(o.hand, t).add(0, 1.25 * sin(PI * t), 0);
+        Vec3 prev = tip;
+        for (int i = 1; i <= 14; i++) {
+            double u = i / 14., angle = TAU * (1.55 * u + 1.12 * t);
+            double r = .53 * sin(PI * u) * sin(PI * t);
+            Vec3 p = tip.lerp(o.hand, u).add(side.scale(r * cos(angle))).add(0, r * sin(angle), 0);
+            voxelBar(prev, p, (.05 - .03 * u) * strength, GOLD, strength, strength);
+            prev = p;
+        }
+        spinningCube(tip, .14 * strength, age, t * 8, WHITE, strength);
+        shockRing3D(o.knot, along, .18 + 2.2 * easeOut(t), .09 * strength, 14, GOLD, strength);
+        starFlare(o.knot, side, Y, 1.7 * strength, .06, WHITE, strength * strength);
+    }
+
+    // Follow the saved bends. The last segment leaves the neck and straightens as the player backs away.
+    private void sinew(Offering o) {
+        Vec3 knot = o.knot;
+        double pulse = .5 + .5 * sin(age * .12);
+        if (o.hand == null) {
+            spinningCube(knot, .14 + .025 * pulse, age * .046, PI / 4, GOLD, .9);
+            shockRing3D(knot, Y, .38 + pulse * .07, .043, 8, GOLD, .63);
+            for (int i = 0; i < 3; i++) {
+                double lift = (age * .016 + i / 3.) % 1;
+                Vec3 p = radial(knot, age * .05 + i * 2.1, .16, lift * 2.1);
+                voxelBar(p, p.add(0, -.38, 0), .032, WHITE, sin(PI * lift) * .8, 0);
+            }
+            return;
+        }
+        double pull = abs(o.pull);
+        boolean bow = o.pull < 0;
+        int color = bow ? CYAN : GOLD;
+        int steps = leanShaders || farLod ? 19 : 32;
+        Vec3 prev = knot;
+        // Gold is pulled from the tail back to the neck. The cyan farewell
+        // travels in the opposite direction and never reaches the hand.
+        double front = bow ? pull : 1 - pull;
+        double span = Flight.LINKS - 1. - o.neck;
+        for (int i = 1; i <= steps; i++) {
+            double u = (i - 1.) / (steps - 1), link = o.neck + u * span;
+            double crest = smooth(1 - abs(u - front) / .15);
+            double lift = .16 + crest * (bow ? 1.2 : .88);
+            Vec3 point = dorsalPoint(link).add(0, Flight.WORLD_RAD[(int) link] * q.bodyScale() + lift, 0);
+            double wave = .5 + .5 * cos(3 * TAU * u + (bow ? -1 : 1) * age * .43);
+            double weight = .14 + .22 * wave + .62 * crest;
+            voxelBar(prev, point, .043 + crest * .047, color, weight, weight);
+            if (crest > .32 || wave > .94)
+                spinningCube(point, .077 + .115 * crest, age * .08, i, WHITE, weight);
+            if (crest > .5)
+                voxelBar(point, point.add(0, .6 + 1.6 * crest, 0), .069, color, .81, 0);
+            prev = point;
+        }
+        if (bow) {
+            shockRing3D(knot.add(0, pull * 3, 0), Y, .4 + 2 * pull, .08, 16, CYAN, .72);
+            return;
+        }
+        prev = knot;
+        Vec3 lateral = Y.cross(o.hand.subtract(knot)).normalize();
+        double knotPulse = smooth(1 - abs(pull - .33) / .075) + smooth(1 - abs(pull - .66) / .075);
+        spinningCube(knot, .13 + .11 * knotPulse, age * .08, PI / 4, GOLD, .98);
+        if (knotPulse > 0)
+            shockRing3D(knot, o.hand.subtract(knot).normalize(), .38 + .45 * knotPulse, .058, 12, GOLD, knotPulse);
+        for (int i = 1; i <= 16; i++) {
+            double u = i / 16., slack = sin(PI * u) * (1 - pull);
+            Vec3 point = knot.lerp(o.hand, u).add(0, -.61 * slack, 0)
+                    .add(lateral.scale((.26 * slack + .11 * knotPulse * sin(PI * u)) * sin(age * .54 - TAU * u)));
+            double bead = smooth(1 - abs(u - (.97 * ((pull * 3) % 1))) / .15);
+            voxelBar(prev, point, .033 - .013 * u + .014 * bead, bead > .7 ? WHITE : GOLD, .95, .95);
+            if (bead > .52 && i < 15)
+                spinningCube(point, (.108 - .06 * u) * bead, age * .14, PI / 4, WHITE, .92);
+            prev = point;
+        }
+    }
+
+    /** Windup voxel halo and blocky roar bursts. */
+    private void splitCloud() {
+        double t = StormBanks.burstAge(q.clouds, q.worldTime);
+        if (t >= 13 || q.cloudOffset == null || q.duel)
+            return;
+        int tile = StormBanks.tile(q.clouds), arm = tile / StormBanks.STEPS, index = tile % StormBanks.STEPS;
+        var sky = StormBanks.Sky.at(q.worldTime, q.move == Move.ECLIPSE, clock);
+        Vec3 center = q.cloudOffset.lerp(q.anchor, sky.storm());
+        Vec3 at = center.add(sky.block(arm, index).base());
+        double flash = smooth(1 - t / 9.);
+        forkedBolt(at, q.headOrigin, .32, CYAN, .95 * flash, 10, arm);
+        stepBolt(at, q.headOrigin, .12, WHITE, flash, 10, arm);
+        for (int j = 0; j < StormBanks.STEPS; j++) {
+            double dt = t - abs(j - index) * .9;
+            if (dt < 0 || dt > 5)
+                continue;
+            var b = sky.block(arm, j);
+            Vec3 end = center.add(b.base()).add(0, -.18, 0);
+            if (j != index) {
+                var previous = sky.block(arm, j + Integer.signum(index - j));
+                stepBolt(center.add(previous.base()), end, .19, CYAN, 1 - dt / 5, 4, j);
+            }
+            Vec3 v = new Vec3(b.dz(), 0, -b.dx()).scale(b.width() * .43);
+            stepBolt(end.subtract(v), end.add(v), .14, WHITE, 1 - dt / 5, 6, j);
+        }
+    }
+
+    static double boltClearance(double distance) {
+        return smooth((distance - .8) / 3.4);
+    }
+
+    private void discharge(BossAtmosphere.Stroke strike) {
+        double t = (q.worldTime - strike.time()) / BossAtmosphere.STROKE_TICKS;
+        if (t < 0 || t >= 1)
+            return;
+        Vec3 at = strike.point().subtract(q.worldPos);
+        double angle = strike.point().x * 2.41 + strike.point().z * .81;
+        double strength = smooth(1 - t);
+        Vec3 bend = radial(at, angle, 1.5, 13);
+        Vec3 source = radial(at, angle + 1.9, 4, 34);
+        // Abort the bright core before the camera enters it. Keep the high
+        // fork and ground splash visible to the player under the bolt.
+        Vec3 viewer = q.eyeFromMark.add(q.anchor).yRot((float) -q.aimYaw);
+        double distance = at.subtract(viewer).horizontalDistance();
+        double clear = boltClearance(distance);
+        double width = (.085 + .095 * strength) * (leanShaders ? .8 : 1.);
+        int tint = q.tier == 3 ? LILAC : CYAN;
+        forkedBolt(source, bend, width, tint, .8 * strength, 9, angle);
+        stepBolt(bend, at.lerp(bend, .29 * (1 - clear)), width * 1.25, tint, strength, 7, angle + 4);
+        if (clear > .01)
+            shockRing3D(at.add(0, .18, 0), Y, .48 + 1.95 * easeOut(t), .07, 12, GOLD, clear * strength);
+    }
+
+    void court(List<BossAtmosphere.Stroke> strokes) {
+        if (q.fade > 0) {
+            if (q.fall != null) {
+                if (q.fall.persists) {
+                    lastBreath(q.fade);
+                    // The last light leaves the crown. Only a player choice
+                    // can start the later, tail-first dissolution.
+                    double rise = smooth((q.fade - .63) / .14);
+                    double beam = rise * smooth((.94 - q.fade) / .16);
+                    if (beam > 0) {
+                        Vec3 crown = anchor(Flight.HEAD, Flight.SEAL).add(0, 3.5, 0);
+                        beaconBeam(crown, crown.add(0, 42 * rise, 0), .27 * beam, GOLD, .84 * beam);
+                        shockRing3D(crown.add(0, 5 * rise, 0), Y, 1 + 8 * rise, .105, 22, WHITE, .73 * beam);
+                    }
+                    return;
+                }
+            } else if (q.offering != null && q.offering.hand != null && q.offering.pull > 0) {
+                recoil(q.offering);
+            }
+            farewell();
+            return;
+        }
+        if (q.offering != null) {
+            sinew(q.offering);
+            return;
+        }
         double env = windupHaloAlpha(q.move, clock, q.tier, q.ascended);
         crown(env);
         bodyPresence();
-        if (q.worldPos != null)
+        if (q.worldPos != null) {
+            for (var strike : strokes)
+                discharge(strike);
             impactEvents();
+            splitCloud();
+        }
         if (q.move == Move.ECLIPSE)
             stormPearl();
-        else if (env > 0.005) {
+        else if (q.move == Move.FROST && clock < 0 && env > .005) {
+            Vec3 front = q.headFwd.normalize(), side = q.headUp.cross(front).normalize();
+            Vec3 mouth = mouth();
+            for (int k = 0; k < (farLod ? 6 : 12); k++) {
+                double u = (age * .093 + k * .618) % 1, a = k * 2.4;
+                double radius = (1 - u) * 2.4;
+                Vec3 p = mouth.add(front.scale(radius * .65)).add(side.scale(cos(a) * radius))
+                        .add(q.headUp.scale(sin(a) * radius));
+                double w = .044 + .057 * u;
+                voxelBox(p, w, w, w, light, sin(PI * u) * env * .63);
+            }
+        } else if (q.move != Move.FROST && q.move != Move.HAIL && env > .005) {
             double haloAlpha = 0.82 * env;
             Vec3 fwd = q.headFwd.lengthSqr() > 1e-4 ? q.headFwd.normalize() : dir(q.bodyYaw);
             Vec3 upRef = q.headUp.lengthSqr() > 1e-4 ? q.headUp.normalize() : Y;
@@ -1009,9 +1315,8 @@ final class FrostArt {
                 }
             }
         }
-        // Voxel starburst + blocky ascension beacon pillar on phase shift / shatter / death
-        if (q.flash > 0 || q.fade > 0) {
-            double z = q.fade > 0 ? q.fade : 1 - (q.flash % 17) / 17;
+        if (q.flash > 0) {
+            double z = 1 - (q.flash % 17) / 17;
             Vec3 point = q.headOrigin;
             for (int i = 0; i < 12; i++) {
                 Vec3 v = dir(TAU * i / 12).add(0, .65 * sin(i * 1.9), 0).normalize();
@@ -1019,101 +1324,216 @@ final class FrostArt {
                 spinningCube(cPos, (0.24 * (1 - 0.5 * z)) * q.headSize(), age * 0.2 + i, i,
                         i % 2 == 0 ? accent : WHITE, 1 - z);
             }
-            if (q.fade > 0) {
-                double ascend = easeOut(z);
-                double fadeAlpha = (1. - z) * 0.94;
-                beaconBeam(point.subtract(0, 1.5, 0), point.add(0, 16.0 * ascend + 4.0, 0), 0.78 * (1. - 0.5 * z),
-                        GOLD, fadeAlpha);
-                for (int k = 0; k < 3; k++) {
-                    double ry = point.y + (k * 2.4 + ascend * 9.5);
-                    shockRing3D(new Vec3(point.x, ry, point.z), Y, 2.2 + 5.8 * ascend + k * 0.9, 0.20, 12,
-                            k == 1 ? GOLD : WHITE, fadeAlpha * (0.9 - k * 0.2));
-                }
-            }
         }
     }
 
-    /** Pixel-quantized floor runway + marching pixel chevrons + square beacon beam on strike. */
-    void lane(Vec3 c, Vec3 dirVec, double width, double len, double power, boolean strike) {
-        if (len <= 0.5)
+    // The second pass can cross a crater after the first charge. Keep the
+    // shoulder marks above a one-block lip without tracing terrain per frame.
+    private void lane(Vec3 c, Vec3 forward, double width, double len) {
+        if (len < .5)
             return;
-        // Rotate pixel floor around `c` so pixel grid aligns crisply with the corridor direction
-        Vec3 forward = dirVec.horizontalDistanceSqr() > 1e-4 ? new Vec3(dirVec.x, 0, dirVec.z).normalize() : Z;
-        Vec3 right = new Vec3(-forward.z, 0, forward.x);
-        if (abs(forward.x) < 1e-4 && forward.z > 0.99) {
-            FrostFloor floor = new FrostFloor(pose, out, c, opacity, coarseFloor);
-            floor.rect(width, 0, len, ice, 0.22);
-            floor.laneRails(width, 0, len, light, 0.88);
-            int nChev = max(2, (int) (len / 4.0));
-            for (int i = 0; i < nChev; i++) {
-                double dist = ((i * 4.0 + age * 0.34) % max(2.0, len));
-                double chevA = 0.85 * sin(PI * sat(dist / max(1.0, len)));
-                floor.chevron(width * 0.85, dist, accent, chevA);
-            }
-        } else {
-            // Oriented blocky lane tiles for rotated corridors (STAR / LANCE pass 2)
-            Vec3 end = c.add(forward.scale(len));
-            Vec3 side = right.scale(width);
-            quad(c.add(side), c.subtract(side), end.subtract(side), end.add(side), ice, 0.14, 0.24);
-            for (int j = -1; j <= 1; j += 2) {
-                Vec3 u = side.scale(j);
-                voxelBar(c.add(u).add(0, 0.05, 0), end.add(u).add(0, 0.05, 0), 0.08, light, 0.88, 0.88);
-            }
-            int nChev = max(2, (int) (len / 4.0));
-            for (int i = 0; i < nChev; i++) {
-                double dist = ((i * 4.0 + age * 0.34) % max(2.0, len));
-                Vec3 tip = c.add(forward.scale(dist)).add(0, 0.08, 0);
-                double chevA = 0.85 * sin(PI * sat(dist / max(1.0, len)));
-                voxelBoxOriented(tip, right, Y, forward, width * 0.55, 0.05, 0.16, accent, chevA);
+        Vec3 right = new Vec3(forward.z, 0, -forward.x);
+        Vec3 viewer = q.eyeFromMark.add(q.anchor);
+        int pairs = Math.clamp((int) (len / 4.5), 2, farLod ? 3 : leanShaders ? 5 : 6);
+        for (int sign = -1; sign <= 1; sign += 2) {
+            Vec3 a = c.add(right.scale(sign * (width - .08))).add(0, .04, 0);
+            voxelBar(a, a.add(forward.scale(len)), .055, light, .52, .67);
+            for (int i = 0; i < pairs; i++) {
+                double d = len * (i + .5) / pairs;
+                Vec3 post = a.add(forward.scale(d));
+                Vec3 tip = post.add(0, 1.26, 0);
+                double clear = smooth((tip.distanceTo(viewer) - 1.15) / 1.45);
+                if (clear < .02)
+                    continue;
+                double chase = .5 + .5 * cos(TAU * (d / len - age * .057));
+                double power = clear * (.4 + .45 * chase);
+                voxelBar(post, tip, .053, light, .11 * clear, .48 * power);
+                voxelBoxOriented(tip, right, Y, forward, .072, .092, .17, WHITE, power);
+                Vec3 back = tip.subtract(forward.scale(.27));
+                for (int step = -1; step <= 1; step += 2)
+                    voxelBoxOriented(back.add(0, step * .16, 0), right, Y, forward,
+                            .065, .083, .13, q.move == Move.LANCE && clock > 0 ? GOLD : CYAN, power);
             }
         }
-        if (strike) {
-            Vec3 end = c.add(forward.scale(len));
-            beaconBeam(c.add(0, .65, 0), end.add(0, .65, 0), .42, light, power);
-            for (int i = 2; i < len; i += 3)
-                crystal(c.add(forward.scale(i)), .42, 1.95 * power, 0, ice, power);
+        int count = Math.clamp((int) (len / 4), 2, farLod ? 4 : 8);
+        for (int i = 0; i < count; i++) {
+            double d = (age * .42 + len * i / count) % len;
+            Vec3 p = c.add(forward.scale(d)).add(0, .07, 0);
+            double alpha = .86 * sin(PI * d / len);
+            voxelBoxOriented(p, right, Y, forward, .29, .04, .13, WHITE, alpha);
+            if (d > .38 && !farLod)
+                for (int s = -1; s <= 1; s += 2)
+                    voxelBoxOriented(p.add(right.scale(.49 * s)).subtract(forward.scale(.26)),
+                            right, Y, forward, .22, .04, .13, accent, alpha);
         }
     }
 
-    /** Pixel-rasterized ground target burst (FrostFloor bands + contracting voxel square frame + stepped obelisks). */
-    void burst(Vec3 c, double r, boolean inside, double elapsed) {
-        boolean hit = elapsed >= 0;
-        double t = hit ? sat(1 - elapsed / 14.) : sat((elapsed + 32) / 32.);
-        FrostFloor floor = new FrostFloor(pose, out, c, opacity, coarseFloor);
-        if (inside)
-            floor.band(0, r, ice, 0.24);
-        else
-            floor.band(r, 11.3, ice, 0.22);
-        floor.rim(r, light, 0.92);
-        if (!inside)
-            floor.rim(11.3, accent, 0.90);
-        if (!hit) {
-            // Contracting blocky pixel square target-lock frame
-            double boxR = max(0.35, r * (1 - .78 * easeIn(t)));
-            floor.squareRim(boxR, accent, 0.94);
-            for (int k = 0; k < 4; k++) {
-                double sx = (k & 1) == 0 ? boxR : -boxR;
-                double sz = k < 2 ? boxR : -boxR;
-                voxelBox(c.add(sx, 0.22, sz), 0.16, 0.22, 0.16, WHITE, 0.88);
-            }
-        } else if (inside) {
-            for (int j = 0; j < 4 && t > 0; j++) {
-                double a = j * PI / 2 + PI / 4;
-                Vec3 root = radial(c, a, r * .75, 0);
-                stepBolt(root, root.add(0, 3.0 * t, 0), .10, light, .88 * t, 4, j + 12);
-                crystal(root, .32, 1.55 * easeOut(t), 0, light, easeOut(t));
-            }
-        } else {
-            for (int i = 0; i < 12; i++) {
-                double a = i * TAU / 12;
-                crystal(radial(c, a, 6.8 + sin(i * 2) * 1.5, 0), .48, 3.6 * t, 0, ice, t);
+    private void thunderMark(Vec3 pos, double pulse) {
+        double r = Battle.THUNDER_RADIUS;
+        double charge = smooth(1 + pulse / 12);
+        double flash = pulse < 0 ? 0 : 1 - smooth(pulse);
+        FrostFloor floor = new FrostFloor(pose, out, pos, opacity, coarseFloor);
+        floor.rim(r, GOLD, .23 + .34 * flash);
+        for (int i = 0; i < 4; i++) {
+            double a = i * PI / 2;
+            Vec3 tip = radial(pos, a, r - .3, .08);
+            if (pulse < 0) {
+                // Four broken conductors close on the contact point. No moving perimeter.
+                double d = .27 + (r - .83) * (1 - charge);
+                voxelBar(tip, radial(pos, a, d, .08), .075, GOLD, .28, .86);
+                voxelBox(radial(pos, a, d, .1), .12, .10, .12, WHITE, .91);
+            } else {
+                stepBolt(pos.add(0, .17, 0), tip, .1, WHITE, flash, 3, i * 9);
             }
         }
+        cloudburst(pos, pulse);
+    }
+
+    private void star(Vec3 c) {
+        if (!FrostFloor.visible(Move.STAR, clock))
+            return;
+        boolean second = Presentation.nextBloom(Move.STAR, clock);
+        double beat = second ? clock - Battle.SECOND_BLOOM : clock;
+        double level = smooth((4 - beat) / 4) * smooth((beat + Presentation.warningLead(Move.STAR) + 1) / 3);
+        for (int i = 0; i < 6; i++) {
+            Vec3 ray = dir(Battle.ray(i, second));
+            Vec3 side = new Vec3(ray.z, 0, -ray.x);
+            Vec3 tip = c.add(ray.scale(Battle.STAR_REACH));
+            if (beat < 0) {
+                // Segmented fuses run from the six tips into the common hub.
+                double head = 1.6 + 14.6 * (1 - smooth(1 + beat / Presentation.warningLead(Move.STAR)));
+                for (int j = 0; j < 5; j++) {
+                    double d = 2.8 + j * 3.35;
+                    voxelBoxOriented(c.add(ray.scale(d)).add(0, .05, 0), side, Y, ray,
+                            .10, .04, 1.13, second ? GOLD : CYAN, level * (d >= head ? .35 : .68));
+                }
+                voxelBoxOriented(c.add(ray.scale(head)).add(0, .10, 0), side, Y, ray,
+                        .53, .09, .23, WHITE, .89 * level);
+            } else {
+                Vec3 root = c.add(ray.scale(.45)).add(0, .23, 0);
+                stepBolt(root, tip.add(0, .23, 0), .14, second ? GOLD : CYAN, .94 * level, 7, 34 + i);
+                if (!farLod)
+                    for (int k = 0; k < 4; k++) {
+                        double h = (.26 + .3 * sin(k * 3.7 + i) + beat * .46) * level;
+                        Vec3 p = c.add(ray.scale(3 + k * 3.8 + beat * .52));
+                        voxelBoxOriented(p.add(0, h + .14, 0), side, Y, ray,
+                                .11, .13, .38, WHITE, .75 * level);
+                    }
+            }
+        }
+    }
+
+    private void bloom(Vec3 c, boolean ring) {
+        boolean outer = ring || Presentation.nextBloom(Move.PETAL, clock);
+        double beat = ring ? (clock < 5 ? clock : clock - 10) : outer ? clock - Battle.SECOND_BLOOM : clock;
+        if (beat >= 5)
+            return;
+        double inner = !outer ? 0 : ring ? Battle.RING_INNER : Battle.INNER;
+        double end = ring ? Battle.RING_OUTER : outer ? Battle.OUTER : Battle.INNER;
+        double flash = beat < 0 ? 0 : smooth(1 - beat / 5);
+        double alpha = beat < 0 ? .26 : .48 * flash;
+        FrostFloor floor = new FrostFloor(pose, out, c, opacity, coarseFloor);
+        if (outer)
+            floor.rim(inner, light, alpha);
+        floor.rim(end, light, alpha);
+        // Set into the danger side of each boundary. Leave the escape paths clear.
+        int n = ring ? 12 : 8;
+        for (int i = 0; i < n; i++) {
+            double a = i * TAU / n;
+            Vec3 axis = dir(a);
+            Vec3 side = new Vec3(axis.z, 0, -axis.x);
+            if (beat < 0) {
+                double close = smooth(1 + beat / (ring && clock >= 5 ? 5 : Presentation.warningLead(q.move)));
+                double r = outer ? end - 1 - close * (end - inner - 2) : .6 + close * (end - 1.1);
+                voxelBoxOriented(radial(c, a, r, .09), side, Y, axis, .4, .06, .16, WHITE, .62);
+                voxelBoxOriented(radial(c, a, r + (outer ? .47 : -.47), .065), side, Y, axis,
+                        .19, .05, .11, accent, .72);
+            } else if (flash > .02) {
+                double r = outer ? inner + 1 : .35;
+                stepBolt(radial(c, a, r, .12), radial(c, a, end - .36, .29), .09, light, flash, 3, i);
+            }
+        }
+    }
+
+    private void sweep(Vec3 c, double progress) {
+        if (clock >= 6)
+            return;
+        if (clock < 0) {
+            double r = 14.6 - 10.9 * progress;
+            new FrostFloor(pose, out, c, opacity, coarseFloor).sector(r - .32, r, Battle.SWEEP, light, .56, false);
+            return;
+        }
+        double fade = smooth(1 - clock / 6);
+        for (int i = 0; i < 13; i++) {
+            double a = Battle.SWEEP * (2 * i / 13. - 1);
+            double b = Battle.SWEEP * (2 * (i + 1) / 13. - 1);
+            double r = 11 + clock * .6;
+            voxelBar(radial(c, a, r, .27), radial(c, b, r, .27), .14, light, fade, fade);
+            if (!farLod)
+                voxelBar(radial(c, a, r - 4.6, .15), radial(c, b, r - 4.6, .15), .075, WHITE, fade * .63, fade);
+        }
+    }
+
+    private Vec3 mouth() {
+        if (q.rig != null) {
+            var p = Flight.breathOrigin(q.rig);
+            return new Vec3(p.x + q.ox, p.y + q.oy + Flight.RENDER_Y_OFFSET * q.bodyScale(), p.z + q.oz);
+        }
+        double size = Flight.HEAD_SIZE * q.bodyScale() * Flight.HEAD_FACTOR;
+        return q.headOrigin.add(q.headFwd.scale(1.92 * size)).subtract(q.headUp.scale(.48 * size));
+    }
+
+    private void breath(Vec3 ground, double progress) {
+        FrostFloor floor = new FrostFloor(pose, out, ground, opacity, coarseFloor);
+        double half = toRadians(Battle.FROST_EDGE);
+        double from = Battle.FROST_INNER, end = Battle.FROST_REACH;
+        floor.sector(from, end, half, light, clock < 0 ? .20 : .08, true);
+        if (clock < 0) {
+            double start = from + (end - from) * progress;
+            floor.sector(max(from, start - .45), start, half, light, .62, false);
+            return;
+        }
+        if (clock >= Move.FROST.duration())
+            return;
+        double angle = Battle.breathAngle(clock);
+        Vec3 muzzle = mouth().yRot((float) q.aimYaw);
+        Vec3 tip = radial(ground, angle, end - .5, .62);
+        Vec3 side = new Vec3(cos(angle), 0, -sin(angle));
+        Vec3 viewer = q.eyeFromMark.add(q.anchor);
+        // Stagger short square streaks from the jaw into the fan. Leave gaps
+        // in the outer spray and attenuate fragments crossing the camera.
+        int count = farLod ? 12 : leanShaders ? 22 : 30;
+        double power = smooth((clock + 1) / 3) * smooth((19 - clock) / 3);
+        for (int i = 0; i < count; i++) {
+            double u = (clock * .17 + i * .618034) % 1;
+            double back = max(0, u - (i % 3 == 0 ? .18 : .085));
+            double lateral = sin(2.4 * i) * (i % 3 == 0 ? .55 : 1.75);
+            double lift = cos(4.1 * i) * .56;
+            Vec3 a = streamPoint(muzzle, tip, side, back, lateral, lift);
+            Vec3 b = streamPoint(muzzle, tip, side, u, lateral, lift);
+            double clear = smooth((min(a.distanceTo(viewer), b.distanceTo(viewer)) - 1.4) / 2.6);
+            double alpha = power * clear * (.25 + .21 * sin(PI * u));
+            voxelBar(a, b, .115 + .13 * u, i % 3 == 0 ? WHITE : 0x4acde9, alpha * .43, alpha);
+            if (i % 2 == 1 && clear > .35) {
+                double w = .055 + .145 * u;
+                voxelBox(b, w, w, w, i % 3 == 0 ? light : CYAN, alpha * .75);
+            }
+        }
+    }
+
+    private static Vec3 streamPoint(Vec3 mouth, Vec3 tip, Vec3 side, double u, double lateral, double lift) {
+        double spread = u * (.32 + u);
+        return mouth.lerp(tip, u).add(side.scale(lateral * spread)).add(0, u * (lift - 1.8 * (1 - u)), 0);
     }
 
     void drawMove() {
         Move m = q.move;
-        double progress = sat(1 + clock / Battle.windupTicks(m, q.tier, q.ascended));
+        // The cast is retained for 14 recovery ticks. Debris can settle then,
+        // but extending the wave or a bite lane would advertise a phantom hit.
+        if (m != Move.ECLIPSE && clock >= m.duration())
+            return;
+        int wind = Battle.windupTicks(m, q.tier, q.ascended);
+        double progress = sat(1 + clock / (m == Move.ECLIPSE ? wind : min(wind, Presentation.warningLead(m))));
         opacity = smooth(progress * 4.2) * smooth(1 - max(0, clock - m.duration() + 1) / 14.);
         if (opacity <= 0.)
             return;
@@ -1127,168 +1547,58 @@ final class FrostArt {
         Vec3 body = new Vec3(q.ox, q.oy, q.oz).yRot((float) q.aimYaw);
         Vec3 mark = ground.add(q.marks.getFirst());
         boolean hit = clock >= 0;
-        double accelProg = easeIn(progress);
-        double flare = sat(1 - clock / 14.);
-        if (!hit) {
-            FrostFloor originFloor = new FrostFloor(pose, out, ground, opacity, coarseFloor);
-            originFloor.squareRim(1.8 + 0.6 * smooth(progress), light, 0.82);
-            // 4 converging rotating voxel cubes orbiting the charging dragon
-            for (int i = 0; i < 4; i++) {
-                Vec3 d = dir(i * PI / 2 + age * .075);
-                Vec3 pos = body.add(0, 1.65, 0).add(d.scale(3.2 - 2.0 * accelProg))
-                        .add(0, .28 * sin(age * .20 + i), 0);
-                spinningCube(pos, 0.22, age * 0.12 + i, age * 0.08, (i & 1) == 0 ? light : accent, 0.90);
-            }
-        }
         switch (m) {
         case DASH -> {
             if (!hit)
-                lane(ground, Z, Battle.rushWidth(m, q.bodyScale()), mark.horizontalDistance(), 1, false);
+                lane(ground, Z, Battle.rushWidth(m, q.bodyScale()), mark.horizontalDistance());
             else {
-                double streakFade = smooth(1 - max(0, clock - m.duration() + 1) / 10.);
-                for (int i = 0; i < 3; i++)
-                    windRing(body.add(0, 1.35, -1.2 - i * 2.2), 1.65 + i * 0.35, .10, i == 0 ? WHITE : light,
-                            (0.84 - i * 0.18) * streakFade);
-                // Stepped voxel lightning fissure running along the dive corridor floor
-                stepBolt(new Vec3(ground.x, ground.y + 0.25, ground.z), new Vec3(mark.x, ground.y + 0.25, mark.z),
-                        0.12, CYAN, 0.88 * streakFade, 7, 77);
+                double fade = smooth((m.duration() - clock) / 4);
+                diveWake(body, fade);
+                // Only the second beat discharges along the entire corridor.
+                if (clock >= 10)
+                    stepBolt(ground.add(0, .2, 0), new Vec3(mark.x, ground.y + .2, mark.z),
+                            .14, CYAN, .94 * fade, 7, 77);
             }
         }
-        case FROST -> {
-            double h = toRadians(Battle.FROST_EDGE);
-            FrostFloor floor = new FrostFloor(pose, out, ground, opacity, coarseFloor);
-            floor.sector(1.5, Battle.FROST_REACH, h, ice, 0.16 + 0.10 * accelProg, false);
-            floor.sector(1.5, Battle.FROST_REACH, h, light, 0.90, true);
-            if (!hit) {
-                floor.sector(max(1.5, 16.5 * accelProg - 0.35), 16.5 * accelProg, h, accent, 0.90, false);
-            } else {
-                double sweep = Battle.breathAngle(clock);
-                Vec3 ray = dir(sweep);
-                double env = smooth(clock / 2.) * smooth((18. - clock) / 4.);
-                Vec3 muzzleWorld = q.headOrigin.add(q.headFwd.normalize().scale(1.45 * q.headSize()));
-                Vec3 muzzle = q.rig != null ? muzzleWorld.yRot((float) q.aimYaw)
-                        : body.add(0, 1.25, 0).add(ray.scale(1.1));
-                Vec3 impact = ground.add(ray.scale(17)).add(0, 0.35, 0);
-                // Thick 4-sided square voxel cryogenic breath beam + helical orbiting frost cubes
-                beaconBeam(muzzle, impact, .52, light, 0.96 * env);
-                stepBolt(muzzle, impact, .11, accent, 0.90 * env, 6, 2.1);
-                Vec3 beamDelta = impact.subtract(muzzle);
-                if (beamDelta.lengthSqr() > 1.0) {
-                    Vec3 bv = beamDelta.normalize();
-                    Vec3 bu = bv.cross(abs(bv.y) > 0.9 ? X : Y).normalize();
-                    Vec3 bw = bv.cross(bu).normalize();
-                    for (int k = 1; k <= 10; k++) {
-                        double f = k / 10.;
-                        double rHelix = (0.45 + 0.72 * f) * env;
-                        double ang = f * TAU * 2.2 - age * 0.48;
-                        Vec3 hp = muzzle.lerp(impact, f).add(bu.scale(cos(ang) * rHelix))
-                                .add(bw.scale(sin(ang) * rHelix));
-                        spinningCube(hp, 0.16 * env + 0.05, age * 0.18 + k, k, (k & 1) == 0 ? WHITE : CYAN, 0.85 * env);
+        case FROST -> breath(ground, progress);
+        case TAIL -> sweep(ground, progress);
+        case RING -> bloom(ground, true);
+        case HAIL -> {
+            double pulse = hailPulse(clock);
+            for (Vec3 p : q.marks) {
+                Vec3 pos = ground.add(p);
+                FrostFloor floor = new FrostFloor(pose, out, pos, opacity, coarseFloor);
+                double radius = Battle.HAIL_RADIUS;
+                if (pulse < 0) {
+                    double lock = smooth(1 + pulse / 9);
+                    floor.rim(radius, light, .08 + .07 * lock);
+                    // Only the inset fragments close. The damage boundary stays put.
+                    for (int k = 0; k < 4; k++) {
+                        double a = k * PI / 2;
+                        Vec3 p1 = radial(pos, a, .42 + (radius - .62) * (1 - lock), .05);
+                        voxelBox(p1, .15 + .28 * abs(cos(a)), .045, .15 + .28 * abs(sin(a)), WHITE, .64);
                     }
                 }
-                shockRing3D(impact, Y, 1.6 + 0.6 * sin(age * 0.6), 0.16, 8, WHITE, 0.88 * env);
-                for (int i = 3; i <= 16; i += 3)
-                    crystal(ground.add(ray.scale(i)), .42, 1.85 * env, 0, ice, env);
+                double dt = clock < Battle.HAIL_REPEAT ? clock : clock - Battle.HAIL_REPEAT;
+                if (dt >= 0 && dt < 4)
+                    floor.rim(.32 + (radius - .32) * easeOut(dt / 4), WHITE, .92 * (1 - dt / 4));
             }
         }
-        case TAIL -> {
-            double s = Battle.SWEEP;
-            FrostFloor floor = new FrostFloor(pose, out, ground, opacity * flare, coarseFloor);
-            floor.sector(3, 15, s, ice, 0.14 + 0.14 * accelProg, false);
-            floor.sector(3, 15, s, accent, 0.88, true);
-            double uSweep = sat((clock + 6) / 12.);
-            double easedSweep = uSweep * 0.35 + smooth(uSweep) * 0.65;
-            double front = s * (1 - 2 * easedSweep);
-            if (clock >= -8) {
-                double bladeAlpha = smooth((clock + 8) / 3.) * smooth((15 - clock) / 7.);
-                slashCrescent(ground, 13.8, front, min(s - front, 1.15), 2.5, light, bladeAlpha * 0.94);
-                slashCrescent(ground, 9.2, front + 0.08, min(s - front, 0.95), 1.65, accent, bladeAlpha * 0.78);
-                for (int j = 0; j < 4; j++) {
-                    double r = 4.5 + 3.1 * j;
-                    crystal(radial(ground, front, r, 0), .24, .88, 0, WHITE, flare);
-                }
-            }
-        }
-        case RING -> {
-            FrostFloor floor = new FrostFloor(pose, out, ground, opacity, coarseFloor);
-            floor.band(3.25, 12, ice, 0.20);
-            floor.rim(3.25, light, 0.92);
-            floor.rim(12, accent, 0.92);
-            floor.rim(3.25 + accelProg * 8.75, WHITE, 0.82);
-            if (hit) {
-                double rPulse = clock < 10 ? sat(1 - clock / 10.) : sat(1 - (clock - 10) / 10.);
-                for (int i = 0; i < 12; i++) {
-                    double a = i * TAU / 12 + age * 0.05;
-                    crystal(radial(ground, a, 5.2 + 4.8 * (1 - rPulse), 0), .46, 3.0 * rPulse, 0, ice, rPulse);
-                }
-                for (int i = 0; i < 6; i++) {
-                    double a1 = age * 0.22 + i * TAU / 6, a2 = a1 + 0.55;
-                    stepBolt(radial(ground, a1, 7.6, .85),
-                            radial(ground, a2, 8.2, 1.25), .10, LILAC, 0.90 * rPulse, 3, i * 2.3);
-                }
-                // Spiraling 3D voxel cyclone cubes rising around the storm ring
-                for (int k = 0; k < 16; k++) {
-                    double frac = k / 16.;
-                    double ang = age * 0.22 + frac * TAU * 1.6;
-                    double rr = 11.4 - 2.6 * frac;
-                    Vec3 vp = radial(ground, ang, rr, .5 + 5.2 * frac);
-                    spinningCube(vp, 0.24 * (1.1 - 0.4 * frac), age * 0.16 + k, k,
-                            (k & 1) == 0 ? CYAN : WHITE, 0.82 * rPulse);
-                }
-            }
-        }
-        case HAIL, THUNDER -> {
-            double showPulse = m == Move.HAIL ? hailPulse(clock)
-                    : clock < 1 ? clock : clock < 16 ? clock - 15 : clock - 30;
-            double dropY = m == Move.HAIL && showPulse < 0 ? hailHeight(clock, q.tier, q.ascended) + .3 : 0;
-            for (int idx = 0; idx < q.marks.size(); idx++) {
-                Vec3 pos = ground.add(q.marks.get(idx));
-                burst(pos, m == Move.HAIL ? 2.85 : 2.62, true, showPulse);
-                if (m == Move.THUNDER) {
-                    cloudburst(pos, showPulse);
-                    if (showPulse >= 0) {
-                        double strikeA = sat(1 - showPulse / 9.);
-                        if (showPulse < 4.0)
-                            beaconBeam(pos, pos.add(0, 22, 0), 0.36 * (1. - showPulse / 4.0), LILAC,
-                                    0.90 * (1. - showPulse / 4.0));
-                        for (int k = 0; k < 4; k++) {
-                            double a = k * PI / 2 + idx * 0.7;
-                            stepBolt(pos.add(0, 0.22, 0),
-                                    radial(pos, a, 3.0 * (1. - 0.3 * strikeA), .22),
-                                    0.085, CYAN, strikeA * 0.85, 3, idx * 11 + k);
-                        }
-                    }
-                } else {
-                    if (showPulse < 0) {
-                        shockRing3D(pos.add(0, dropY, 0), Y, 1.05, 0.14, 6, CYAN, 0.82);
-                    } else {
-                        double strikeA = sat(1 - showPulse / 9.);
-                        forkedBolt(pos, pos.add(0, 16, 0), .13, CYAN, strikeA, 6, idx * 4.1);
-                        if (showPulse < 3.5)
-                            verticalWallRing(pos, 0.8 + showPulse * 0.85, 1.6 * (1. - showPulse / 3.5), 10, CYAN,
-                                    0.82 * (1. - showPulse / 3.5));
-                    }
-                }
-            }
-        }
+        case THUNDER -> thunderMark(mark, Presentation.thunderBeat(clock));
         case LANCE -> {
             Vec3 off = mark.subtract(ground);
             double len = max(4.0, off.horizontalDistance());
             Vec3 dir1 = off.horizontalDistanceSqr() > 1e-4 ? new Vec3(off.x, 0, off.z).normalize() : Z;
             if (!hit)
-                lane(ground, dir1, Battle.rushWidth(m, q.bodyScale()), len, 1, false);
+                lane(ground, dir1, Battle.rushWidth(m, q.bodyScale()), len);
             else {
-                double streakFade = smooth(1 - max(0, clock - m.duration() + 1) / 10.);
-                if (clock < 14 || clock >= Battle.RETURN_BITE) {
-                    for (int i = 0; i < 2; i++)
-                        windRing(body.add(0, 1.3, -1.2 - i * 2.2), 1.5 + i * 0.35, .09, CYAN,
-                                (0.84 - i * 0.2) * streakFade);
-                }
+                if (clock < 14 || clock >= Battle.RETURN_BITE)
+                    diveWake(body, smooth(((clock < 14 ? 14 : m.duration()) - clock) / 4));
                 boolean route = q.marks.size() == 4;
                 if (route) {
                     Vec3 start = q.marks.get(2).horizontal();
                     Vec3 path = q.marks.get(3).horizontal().subtract(start);
-                    lane(ground.add(start), path.normalize(), Battle.rushWidth(m, q.bodyScale()), path.length(), 1, false);
+                    lane(ground.add(start), path.normalize(), Battle.rushWidth(m, q.bodyScale()), path.length());
                 }
                 if (clock >= 5) {
                     int count = route ? 2 : q.marks.size();
@@ -1297,103 +1607,101 @@ final class FrostArt {
                         double wakeAge = clock - Battle.lanceWakeTick(idx);
                         if (wakeAge >= 12.)
                             continue;
-                        burst(pos, 2.55, true, wakeAge);
-                        if (wakeAge < 0)
-                            stepBolt(pos, pos.add(0, 12, 0), .075, LILAC, 0.65 * streakFade, 5, idx * 5.2);
+                        if (wakeAge < 0) {
+                            FrostFloor floor = new FrostFloor(pose, out, pos, opacity, coarseFloor);
+                            floor.rim(2.55, light, .78);
+                            floor.rim(.4 + 1.7 * sat(-wakeAge / 12), accent, .68);
+                        } else if (wakeAge < 5)
+                            stepBolt(pos, pos.add(0, 4, 0), .12, WHITE, smooth(1 - wakeAge / 5), 4, idx * 5.2);
                     }
                 }
             }
         }
-        case STAR -> {
-            boolean second = clock > 3.5;
-            double pulse = second ? clock - 24 : clock;
-            FrostFloor floor = new FrostFloor(pose, out, ground, opacity, coarseFloor);
-            floor.rim(6.4, light, 0.85);
-            floor.rim(17, accent, 0.88);
-            floor.squareRim(4.5, light, 0.72);
-            for (int i = 0; i < 6; i++) {
-                Vec3 ray = dir(Battle.ray(i, second));
-                double pwr = sat(1 - pulse / 13.);
-                lane(ground, ray, .88, 17, pwr, pulse >= 0);
-                if (pulse >= 0 && pwr > 0.08)
-                    forkedBolt(ground.add(0, 0.85, 0), ground.add(ray.scale(17)).add(0, 0.85, 0), 0.12,
-                            q.tier == 3 ? LILAC : CYAN, pwr * 0.88, 6, 401 + i);
-            }
-        }
+        case STAR -> star(ground);
         case WAVE -> waves(ground, clock);
-        case PETAL -> {
-            boolean outer = clock > 4;
-            double beat = outer ? clock - 24 : clock;
-            burst(mark, 3.95, !outer, beat);
-            // Blooming 8-pillar stepped voxel crystal lotus framing the inner/outer ring
-            double petalOpen = outer ? smooth((clock - 4) / 14.) : smooth(progress);
-            double petalFade = beat >= 0 ? sat(1. - beat / 12.) : 0.88;
-            for (int i = 0; i < 8; i++) {
-                double a = i * TAU / 8 + age * 0.015;
-                Vec3 rDir = dir(a);
-                double rad = (outer ? 7.8 : 3.6) * (0.55 + 0.45 * petalOpen);
-                Vec3 pillarPos = mark.add(rDir.scale(rad));
-                crystal(pillarPos, 0.34, (1.45 + 0.55 * (i & 1)) * petalOpen, 0,
-                        (i & 1) == 0 ? light : accent, 0.88 * petalFade);
-            }
-            if (beat >= 0 && beat < 8) {
-                double strikeA = sat(1. - beat / 8.);
-                if (!outer) {
-                    forkedBolt(mark, mark.add(0, 20, 0), 0.15, LILAC, strikeA, 6, 701);
-                } else {
-                    for (int i = 0; i < 4; i++) {
-                        Vec3 p = radial(mark, i * PI / 2, 7.5, 0);
-                        forkedBolt(p, p.add(0, 20, 0), 0.14, LILAC, strikeA, 6, 711 + i);
-                    }
-                }
-            }
-        }
+        case PETAL -> bloom(mark, false);
         }
     }
 
     // A slit of daylight in the storm closes just before impact. Both lids track the fixed dive target.
     private void skyEye(Vec3 ground, Vec3 target) {
-        double cloud = smooth((clock + 33) / 17) * smooth((Battle.SLAM + 9 - clock) / 12);
+        double cloud = EclipseIce.eyeFade(clock);
         if (cloud <= 0)
             return;
-        double open = smooth((clock + 30) / 25) * smooth((Battle.SLAM - 1 - clock) / 15);
-        Vec3 c = ground.add(0, 37, 0);
-        // Build the lids in contiguous two-block steps. Only the opening animates.
-        double half = 1 + 8.5 * open;
-        for (int x = -19; x <= 19; x += 2) {
-            double arch = 1 - x*x / 400.;
-            double z = half * (round(arch * 10) * .1);
-            double depth = .52 + .0045 * abs(x) * half;
-            for (int side = -1; side <= 1; side += 2)
-                voxelBox(c.add(x, -.5 * round(arch * 3), side * z), 1, .42, depth,
-                        abs(x) < 6 ? WHITE : GOLD, .94 * cloud);
+        Vec3 c = ground.add(0, Battle.EYE_HEIGHT - .85, 0);
+        double half = EclipseIce.aperture(clock);
+        // Glints travel along the bevels. Keep the central aiming area free.
+        for (int sign = -1; sign <= 1; sign += 2) {
+            for (int side = -1; side <= 1; side += 2) {
+                double u = .28 + .65 * (.5 + .5 * cos((clock + 7 * sign) * .08));
+                double arch = 1 - u * u;
+                Vec3 tip = ground.add(20 * u * side, 40.1 - 1.8 * arch, sign * half * arch * (.8 + arch * .2));
+                double glint = cloud * smooth((half - 2) / 5);
+                starFlare(tip, X, Z, .7 + .38 * arch, .068, GOLD, .82 * glint);
+            }
         }
-        for (int i = -4; i <= 4; i++) {
-            double width = (3 - abs(i) / 2) * open;
-            if (width > .02)
-                voxelBox(c.add(0, -2.35, i * half / 4.5), width, .5, half / 9,
-                        abs(i) < 2 ? WHITE : GOLD, cloud * open);
+        var sky = StormBanks.Sky.at(q.worldTime, true, clock);
+        Vec3 center = q.cloudOffset == null ? ground : q.cloudOffset.lerp(q.anchor, sky.storm());
+        if (clock >= Battle.OPEN_EYE && clock < Battle.CLOSE_EYE) {
+            // The six separated gilt arcs are a live indicator of the remaining channels.
+            for (int k = 0; k < 6; k++) {
+                if (Battle.cutRay(q.cut, k))
+                    continue;
+                double angle = Battle.ray(k, false);
+                double pulse = .68 + .2 * cos(clock * .21 + k * 2.1);
+                double radius = 3.42 + .14 * pulse;
+                Vec3 p = radial(c, angle - .405, radius, 0);
+                for (int j = 1; j <= 4; j++) {
+                    Vec3 n = radial(c, angle - .405 + j * .2025, radius, 0);
+                    voxelBar(p, n, .082, GOLD, pulse, pulse);
+                    p = n;
+                }
+                Vec3 tip = radial(c, angle, 4.48, 0);
+                quad(radial(c, angle, 3.31, 0), radial(c, angle-.085, 3.93, 0),
+                        tip, radial(c, angle+.085, 3.93, 0), GOLD, .98, .48);
+            }
         }
-        // Broad lightning forks stay above the court so only a real strike touches the floor.
-        for (int k = 0; k < 6; k++) {
-            double a = k * PI / 3 + age * .012;
-            Vec3 from = radial(c, a, 14, 2);
-            Vec3 to = radial(c, a + .62, 32, -6 - 4 * sin(a));
-            double pulse = .5 + .5 * cos(clock * .33 + k * 2.1);
-            Vec3 last = from;
-            for (int j = 1; j <= 6; j++) {
-                Vec3 p = from.lerp(to, j / 6.);
-                Vec3 corner = new Vec3(p.x, last.y, last.z);
-                voxelBar(last, corner, .21, LILAC, cloud * pulse, cloud * pulse);
-                voxelBar(corner, p, .18, WHITE, cloud * pulse, cloud * pulse);
-                if (j == 3)
-                    voxelBox(p.add(0, -1.4, 0), .24, 1.4, .24, LILAC, cloud * pulse);
+        // Each filament starts on the underside of its moving bank. Severed
+        // spokes disappear in pairs, even before the floor has lit up.
+        double hush = 1 - smooth((clock - 24) / 4) * smooth((37 - clock) / 3);
+        for (int arm = 0; arm < StormBanks.ARMS && clock < Battle.CLOSE_EYE; arm++) {
+            int k = sky.spoke(arm);
+            if (Battle.cutRay(q.cut, k) || StormBanks.missing(q.clouds, arm))
+                continue;
+            double a = Battle.ray(k, false);
+            Vec3 from = radial(c, a, 4.5, 0);
+            Vec3 to = center.add(sky.block(arm, 0).base());
+            double flash = Presentation.leader(clock, k);
+            if (flash > .01) {
+                Vec3 eave = center.add(sky.block(arm, 3).base());
+                forkedBolt(eave, to, .16, CYAN, flash, 7, k + 13);
+                stepBolt(to, from, .15, GOLD, flash, 7, k + 59);
+            }
+            double travel = ((clock + 96) * .053 + k / 3.) % 1;
+            Vec3 last = to;
+            for (int j = 1; j <= 7; j++) {
+                double u = j / 7., bend = sin(PI * u);
+                Vec3 p = to.lerp(from, u).add(-cos(a) * bend * 1.55, -1.8 * bend, sin(a) * bend * 1.55);
+                double crest = smooth(1 - abs(u - travel) * 4);
+                double bright = cloud * hush * (.28 + .64 * crest);
+                voxelBar(last, p, .056 + .067 * crest, crest > .4 ? WHITE : GOLD, bright, bright);
                 last = p;
             }
-            if (clock > 31 && clock < Battle.SLAM)
-                stepBolt(to, q.headOrigin, .16, CYAN, smooth((clock - 31) / 10) * cloud, 10, k);
         }
-        double gust = Battle.gale(clock, 12) / .18;
+        // Six converging channels contract in one beat, then peel away from the descending head.
+        if (clock >= 35 && clock < Battle.SLAM) {
+            double u = (clock - 35) / (Battle.SLAM - 35);
+            double strength = smooth(u * 4) * smooth((1 - u) * 3.5);
+            for (int k = 0; k < 6; k++) {
+                if (Battle.cutRay(q.cut, k))
+                    continue;
+                stepBolt(radial(c, k * PI / 3, 19 - 12 * u, -3),
+                        q.headOrigin.add(0, 1 + 7 * u * u, 0), .20,
+                        (k & 1) == 0 ? GOLD : CYAN, strength, leanShaders ? 5 : 9, k);
+            }
+        }
+        double gust = Battle.gale(clock, 12) / .18 * Battle.channelPower(q.cut)
+                * CombatMechanics.galeStrength(q.severed);
         if (gust < .01)
             return;
         // Torn snow streamers spiral inward at player height, leaving the escape ring clear.
@@ -1416,34 +1724,44 @@ final class FrostArt {
         double flash = beat < 0 ? 0 : smooth(1 - beat / 5.);
         double phase = clock < 1 ? 0 : clock < 16 ? 2.1 : 4.2;
         Vec3 joint = pos.add(0, 13 + 7 * (1 - charge), 0);
-        for (int i = 0; i < 3; i++) {
-            Vec3 start = radial(pos, phase + TAU * i / 3, 16 + 4 * i, 39);
+        var sky = StormBanks.Sky.at(q.worldTime, false, 0);
+        Vec3 offset = q.cloudOffset == null ? null : q.cloudOffset.yRot((float) q.aimYaw);
+        int branches = 0;
+        for (int i = 0; i < StormBanks.ARMS && branches < 3; i++) {
+            int arm = (i * 2 + i / 3 + (clock < 1 ? 0 : clock < 16 ? 2 : 4)) % StormBanks.ARMS;
+            if (StormBanks.missing(q.clouds, arm))
+                continue;
+            Vec3 start = offset == null ? radial(pos, phase + TAU * i / 3, 16 + 4 * i, 39)
+                    : offset.add(sky.block(arm, 1).base().yRot((float) q.aimYaw));
+            branches++;
             Vec3 bend = radial(start.lerp(joint, .57), phase + 1 + TAU * i / 3, 4.5, 0);
             double a = .16 + .42 * charge + .4 * flash;
             stepBolt(start, bend, .14 + .18 * flash, LILAC, a, 5, i + 2);
             forkedBolt(bend, joint, .17 + .18 * flash, CYAN, a, 6, i + 6);
         }
         if (beat < 0) {
-            stepBolt(joint, pos, .07 + .055 * charge, LILAC, .42 + .35 * charge, 9, 3.7);
+            double clear = boltClearance(pos.subtract(q.anchor).subtract(q.eyeFromMark).horizontalDistance());
+            stepBolt(joint, pos.lerp(joint, .28 * (1 - clear)), .07 + .055 * charge, LILAC, .42 + .35 * charge, 9, 3.7);
             starFlare(joint, X, Z, 1.8 + charge * 3, .16, WHITE, charge * .7);
-        } else
-            forkedBolt(joint, pos, .46, WHITE, flash, 8, 9.2);
+        }
     }
 
     private void eclipse(Vec3 ground, Vec3 target) {
         skyEye(ground, target);
+        if (clock < -Presentation.warningLead(Move.ECLIPSE))
+            return;
         FrostFloor iceFloor = new FrostFloor(pose, out, clock < 29 ? target : ground, opacity, coarseFloor);
         int frost = q.ascended ? 0xb580ff : q.jade ? 0x52e7cf : 0x7abaff;
         if (clock < 29) {
             boolean outer = clock > 4;
             double beat = outer ? clock - 24 : clock;
-            double charge = outer ? sat((clock - 4) / 20.) : sat(1 + clock / (Move.ECLIPSE.wind - 4. * (q.tier - 1)));
-            double inner = outer ? 3.95 : 0, radius = outer ? 11.3 : 3.95;
+            double charge = outer ? sat((clock - 4) / 20.) : sat(1 + clock / Presentation.warningLead(Move.ECLIPSE));
+            double inner = outer ? Battle.INNER : 0, radius = outer ? Battle.OUTER : Battle.INNER;
             iceFloor.band(inner, radius, frost, .21 + .21 * charge);
-            iceFloor.rim(3.95, frost, .9);
+            iceFloor.rim(Battle.INNER, frost, .9);
             if (outer)
-                iceFloor.rim(11.3, frost, .87);
-            double runner = outer ? 11.3 - 7.35 * charge : 3.95 * (1 - charge);
+                iceFloor.rim(Battle.OUTER, frost, .87);
+            double runner = outer ? Battle.OUTER - (Battle.OUTER - Battle.INNER) * charge : Battle.INNER * (1 - charge);
             if (beat < 0)
                 iceFloor.rim(runner, WHITE, .67);
             else
@@ -1452,6 +1770,22 @@ final class FrostArt {
             return;
         }
 
+        if (q.cut != 0) {
+            iceFloor.shelter(q.cut);
+            double a = smooth((clock - 29) / 5) * smooth((Battle.AFTERSHOCK + 3 - clock) / 5);
+            for (int i = 0; i < 6; i++) {
+                if (!Battle.cutRay(q.cut, i))
+                    continue;
+                // Paired low rails bound the real gap. Keep the lane itself clear.
+                for (int side = -1; side <= 1; side += 2) {
+                    Vec3 edge = dir(Battle.ray(i, false) + side * atan(Battle.SAFE_SLOPE));
+                    Vec3 start = ground.add(edge.scale(Battle.FAULT_START)).add(0, .12, 0);
+                    Vec3 end = ground.add(edge.scale(Battle.SLAM_EDGE)).add(0, .12, 0);
+                    iceFloor.vein(start, end, CYAN, .87 * a, false);
+                    voxelBar(start, end, .045, CYAN, .85 * a, .46 * a);
+                }
+            }
+        }
         double t = clock - EclipseIce.IMPACT;
         double pressure = smooth((t + 19) / 17);
         double burst = smooth((t + 2) / 3) * smooth((9 - t) / 7);
@@ -1464,15 +1798,17 @@ final class FrostArt {
                 iceFloor.band(0, 1.2, WHITE, .42 * pressure);
             }
         }
+        if (Battle.columnOpen(clock))
+            stormColumn(ground, t);
         if (burst > 0) {
-            // Sky-to-ground cataclysmic square beacon pillar + erupting voxel shockwave pillars
-            if (t >= 0 && t < 11) {
-                double slamA = smooth((11 - t) / 8.);
-                beaconBeam(ground, ground.add(0, 26, 0), 0.96 * slamA, frost, slamA * 0.94);
-                verticalWallRing(ground, 1.8 + t * 0.95, 3.6 * slamA, 16, WHITE, slamA * 0.90);
+            if (t >= 0 && q.cut == 0) {
+                double slamA = smooth((9 - t) / 8.);
+                verticalWallRing(ground, Battle.wave(t), 2.7 * slamA, 16, WHITE, slamA * .72);
             }
-            for (int i = 0; i < 7; i++) {
-                Vec3 ray = dir(TAU * (i + .17) / 7);
+            for (int i = 0; i < 6; i++) {
+                if (Battle.cutRay(q.cut, i))
+                    continue;
+                Vec3 ray = dir(Battle.ray(i, false));
                 Vec3 base = ground.add(ray.scale(1.1));
                 Vec3 elbow = ground.add(ray.scale(3.6)).add(0, 1.4 + .85 * cos(7.4 * i), 0);
                 Vec3 end = ground.add(ray.scale(5.8 + 1.1 * sin(i * 9.))).add(0, .15, 0);
@@ -1489,6 +1825,8 @@ final class FrostArt {
             if (t > 2 && t < 16) {
                 double heave = smooth((t - 2) / 5) * smooth((16 - t) / 5);
                 for (int i = 0; i < 6; i++) {
+                    if (Battle.cutRay(q.cut, i))
+                        continue;
                     Vec3 ray = dir(i * TAU / 6);
                     Vec3 start = ground.add(ray.scale(min(9, r - 1.6))).add(0, .14, 0);
                     Vec3 top = start.add(ray.scale(1.35)).add(0, (2.4 + .88 * sin(i * 4.4)) * heave, 0);
@@ -1502,6 +1840,25 @@ final class FrostArt {
             returnLightning(ground, iceFloor, frost);
     }
 
+    private void stormColumn(Vec3 ground, double t) {
+        double radius = CombatMechanics.UPDRAFT_RADIUS, height = CombatMechanics.UPDRAFT_HEIGHT;
+        double fade = smooth((Battle.AFTERSHOCK - clock) / 4);
+        // The rider must still be able to see the head through the column.
+        double outside = smooth((q.eyeFromMark.horizontalDistance() - radius) / 2);
+        if (outside > .01)
+            beaconBeam(ground.add(0, .08, 0), ground.add(0, height, 0), .31, CYAN, .53 * fade * outside);
+        shockRing3D(ground.add(0, .12, 0), Y, radius, .083, 16, CYAN, .84 * fade);
+        for (int i = 0; i < 6; i++) {
+            double h = (t * .60 + i * 2.6) % height;
+            double a = i * PI / 3 + .075 * t;
+            Vec3 p = radial(ground, a, radius, h);
+            double alpha = .76 * fade * smooth((height - h) / 3)
+                    * smooth((p.subtract(ground).distanceToSqr(q.eyeFromMark) - .9) / 3);
+            voxelBar(p, p.add(0, 1.15, 0), .087, CYAN, .08 * alpha, alpha);
+            voxelBox(p.add(0, 1.25, 0), .13, .15, .13, GOLD, alpha);
+        }
+    }
+
     private void returnLightning(Vec3 ground, FrostFloor floor, int frost) {
         double dt = clock - Battle.AFTERSHOCK;
         double charge = sat((clock - Battle.FAULT_WARNING) / (Battle.AFTERSHOCK - Battle.FAULT_WARNING));
@@ -1509,6 +1866,8 @@ final class FrostArt {
         floor.faults(dt < 0 ? frost : WHITE, (.19 + .27 * charge) * fade);
         double runner = Battle.FAULT_END - (Battle.FAULT_END - Battle.FAULT_START) * charge;
         for (int i = 0; i < 6; i++) {
+            if (Battle.cutRay(q.cut, i))
+                continue;
             Vec3 ray = dir(Battle.ray(i, false));
             Vec3 root = ground.add(ray.scale(Battle.FAULT_START));
             Vec3 tip = ground.add(ray.scale(Battle.FAULT_END));
@@ -1529,6 +1888,8 @@ final class FrostArt {
     private void fractures(FrostFloor iceFloor, Vec3 center, double inner, double outer, double power, int color) {
         for (int i = 0; i < 12; i++) {
             Vec3 radial = dir(i * TAU / 12 + (i % 2 == 0 ? 0 : .11 * sin(i * 17.)));
+            if (clock >= 29 && Battle.shelter(q.cut, radial.x * 10, radial.z * 10))
+                continue;
             Vec3 side = radial.cross(Y);
             Vec3 prev = center.add(radial.scale(inner));
             for (int k = 1; k <= 6; k++) {
@@ -1544,26 +1905,19 @@ final class FrostArt {
         }
     }
 
-    /** Pixel-rasterized shockwave ring + erupting blocky voxel pillars (paired with packed_ice slabs in EclipseIce). */
-    void waves(Vec3 base, double tick) {
-        double r = tick < 0 ? 1.1 : Battle.wave(q.move == Move.WAVE ? Battle.waveTick(tick) : tick);
+    private void waves(Vec3 base, double tick) {
+        double wt = Battle.waveTick(max(0, tick));
+        double r = Battle.wave(wt);
         FrostFloor floor = new FrostFloor(pose, out, base, opacity, coarseFloor);
-        floor.band(max(0, r - .75), r + .75, ice, 0.28);
-        floor.rim(r, WHITE, 0.94);
-        if (tick >= 0) {
-            double wt = q.move == Move.WAVE ? Battle.waveTick(tick) : tick;
-            if (wt < 12.) {
-                double wallA = smooth((12. - wt) / 7.);
-                verticalWallRing(base, r, 1.85 * wallA, 14, light, wallA * 0.88);
-            }
-        } else {
-            double boxR = 3.2 + 0.45 * sin(age * .12);
-            floor.squareRim(boxR, accent, 0.92);
-            for (int k = 0; k < 4; k++) {
-                double sx = (k & 1) == 0 ? boxR : -boxR;
-                double sz = k < 2 ? boxR : -boxR;
-                crystal(base.add(sx, 0, sz), 0.24, 0.95, 0, accent, 0.88);
-            }
+        // The leading edge, rather than the centre, is when a jump matters.
+        floor.rim(r + Battle.WAVE_HALF - .16, WHITE, .74);
+        if (r > 1.5)
+            floor.rim(r - Battle.WAVE_HALF + .16, CYAN, .35);
+        double before = tick < 0 ? -tick : Battle.SECOND_CLAW - tick;
+        if (before > 0 && before <= Presentation.warningLead(Move.WAVE)) {
+            double gap = .46 + 2.2 * smooth(before / Presentation.warningLead(Move.WAVE));
+            for (int i = -1; i <= 1; i++)
+                voxelBar(base.add(i * .64, .1, -gap), base.add(i * .64, .1, gap), .10, light, .3, .90);
         }
     }
 }

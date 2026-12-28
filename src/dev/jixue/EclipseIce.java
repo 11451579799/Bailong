@@ -19,6 +19,7 @@ import dev.jixue.Battle.Move;
 final class EclipseIce {
     static final int IMPACT = Battle.SLAM;
     private static final Identifier PACKED_ICE = Identifier.withDefaultNamespace("textures/block/packed_ice.png");
+    private static final Identifier IRIS = Jixue.id("textures/entity/storm_iris.png");
     private static final double TAU = PI * 2;
     private static final int SIDES = 9;
     private final VertexConsumer out;
@@ -32,6 +33,13 @@ final class EclipseIce {
         Move m = cue.move();
         if (m == Move.ECLIPSE) {
             double t = cue.time() - IMPACT;
+            if (cue.time() >= Battle.OPEN_EYE && cue.time() < Battle.CLOSE_EYE) {
+                collector.submitCustomGeometry(poses, RenderTypes.entityTranslucentEmissive(IRIS),
+                        (matrix, vertices) -> iris(cue, matrix, vertices));
+            }
+            if (eyeFade(cue.time()) > .01)
+                collector.submitCustomGeometry(poses, RenderTypes.entityTranslucentEmissive(StormClouds.SNOW),
+                        (matrix, vertices) -> lids(cue, matrix, vertices));
             if (t < -14 || t >= 20)
                 return;
             collector.submitCustomGeometry(poses, RenderTypes.entityCutoutCull(PACKED_ICE),
@@ -40,15 +48,71 @@ final class EclipseIce {
         }
         double t = cue.time();
         boolean visible = switch (m) {
-            case HAIL -> t >= -Battle.windupTicks(m, cue.tier(), cue.ascended()) && t < Battle.HAIL_REPEAT + 12;
-            case TAIL -> t > -5 && t < 17;
+            case HAIL -> t >= -Presentation.warningLead(m) && t < Battle.HAIL_REPEAT + 10;
+            case TAIL -> t >= 0 && t < 13;
+            case STAR -> t >= 0 && (t < 7 || t >= Battle.SECOND_BLOOM && t < m.duration());
             case FROST -> t > 0 && t < 22;
-            case RING, PETAL, WAVE, DASH, LANCE -> t >= 0 && t <= m.duration() + 8;
+            case RING, PETAL, WAVE, DASH, LANCE -> t >= 0 && t < m.duration();
             default -> false;
         };
         if (visible)
             collector.submitCustomGeometry(poses, RenderTypes.entityCutoutCull(PACKED_ICE),
                     (matrix, vertices) -> new EclipseIce(cue, matrix, vertices, t).drawMoveVoxelIce());
+    }
+
+    private static void iris(FrostArt.Cue cue, PoseStack.Pose pose, VertexConsumer out) {
+        Vec3 c = cue.anchor();
+        // Keep the luminous disc anchored to the whole six-block target, even as the lids close.
+        float x = (float) c.x, y = (float) (c.y + Battle.EYE_HEIGHT - .72), z = (float) c.z;
+        VoxelDraw.texFace(pose, out, LightCoordsUtil.FULL_BRIGHT,
+                x-3, y, z-3, x+3, y, z-3, x+3, y, z+3, x-3, y, z+3, -1, -1, 0, -1, 0);
+    }
+
+    static double eyeFade(double clock) {
+        return FrostArt.smooth((clock - Battle.OPEN_EYE + 8) / 10) * FrostArt.smooth((Battle.SLAM - clock) / 9);
+    }
+
+    static double aperture(double clock) {
+        // Leave the entire iris clear as soon as arrows can strike it.
+        return (3.85 + 4.35 * FrostArt.smooth((clock - Battle.OPEN_EYE) / 24))
+                * FrostArt.smooth((clock - Battle.OPEN_EYE + 6) / 6)
+                * FrostArt.smooth((Battle.SLAM - clock) / (Battle.SLAM - Battle.CLOSE_EYE));
+    }
+
+    // A recessed storm-blue socket and two curved, bevelled lids. All strips
+    // share endpoints so that the opening has no sawtooth gaps at oblique angles.
+    private static void lids(FrostArt.Cue cue, PoseStack.Pose pose, VertexConsumer out) {
+        double half = aperture(cue.time()), fade = eyeFade(cue.time());
+        float cx = (float) cue.anchor().x, cy = (float) (cue.anchor().y + 39), cz = (float) cue.anchor().z;
+        int ink = VoxelDraw.packArgb(cue.ascended() ? 0x291e47 : 0x101f3e, .9 * fade);
+        int recess = VoxelDraw.packArgb(0x142446, .36 * fade);
+        int jade = VoxelDraw.packArgb(cue.ascended() ? 0xb597e6 : 0x54c2c9, .77 * fade);
+        int rim = VoxelDraw.packArgb(0xffcc70, .98 * fade);
+        int edge = VoxelDraw.packArgb(0xac5726, .85 * fade);
+        int wash = VoxelDraw.packArgb(0x315778, 0);
+        for (int sign = -1; sign <= 1; sign += 2) {
+            float x = cx - 20, y = cy + 1.5f, z = cz, w = 0;
+            for (int i = 1; i <= 32; i++) {
+                float u = (i - 16) / 16f, arch = 1 - u * u;
+                float nx = cx + u * 20, ny = cy + 1.5f - arch * 1.8f;
+                float nz = cz + sign * (float) (half * arch * (.8 + arch * .2));
+                float nw = sign * arch * (1.32f - .45f * arch);
+                VoxelDraw.texFace(pose, out, LightCoordsUtil.FULL_BRIGHT,
+                        x, cy+1, cz, nx, cy+1, cz, nx, ny, nz, x, y, z, recess, ink, 0, -1, 0);
+                VoxelDraw.texFace(pose, out, LightCoordsUtil.FULL_BRIGHT,
+                        x, y, z, nx, ny, nz, nx, ny-.32f, nz+nw*.45f, x, y-.32f, z+w*.45f, rim, edge, 0, -1, 0);
+                VoxelDraw.texFace(pose, out, LightCoordsUtil.FULL_BRIGHT,
+                        x, y-.32f, z+w*.45f, nx, ny-.32f, nz+nw*.45f,
+                        nx, ny+.45f, nz+nw*2.2f, x, y+.45f, z+w*2.2f, ink, jade, 0, -1, 0);
+                VoxelDraw.texFace(pose, out, LightCoordsUtil.FULL_BRIGHT,
+                        x, y+.45f, z+w*2.2f, nx, ny+.45f, nz+nw*2.2f,
+                        nx, ny+2, nz+nw*4, x, y+2, z+w*4, jade, wash, 0, -1, 0);
+                x = nx;
+                y = ny;
+                z = nz;
+                w = nw;
+            }
+        }
     }
 
     private EclipseIce(FrostArt.Cue cue, PoseStack.Pose pose, VertexConsumer out, double t) {
@@ -69,14 +133,32 @@ final class EclipseIce {
         Move m = cue.move();
         double clk = time;
         switch (m) {
+        case STAR -> {
+            // A broken spine of packed ice lifts along each struck ray.
+            // Keep the hub clear, and finish before the next pattern appears.
+            boolean second = clk >= Battle.SECOND_BLOOM;
+            double beat = second ? clk - Battle.SECOND_BLOOM : clk;
+            double end = second ? m.duration() - Battle.SECOND_BLOOM : 7;
+            double power = FrostArt.easeOut((beat + .6) / 2.3) * FrostArt.smooth((end - beat) / (end - 1));
+            int n = cue.shaderMode() || cue.camDistSq() > 32 * 32 ? 3 : 5;
+            for (int i = 0; i < 6; i++) {
+                double a = Battle.ray(i, second);
+                for (int k = 1; k <= n; k++) {
+                    double u = (double) k / n;
+                    double h = power * (.44 + 1.65 * u * u);
+                    if (h > .08)
+                        block(sin(a), cos(a), 2.0 + 13.8 * u, -.12, .39 + .19 * u, h, -.36, base, crest);
+                }
+            }
+        }
         case WAVE -> {
             double wt = Battle.waveTick(clk);
             double r = Battle.wave(wt);
-            double power = FrostArt.smooth((18 - wt) / 4) * FrostArt.easeOut((wt + 0.5) / 2.0);
+            double power = .48 + .52 * FrostArt.smooth((15 - wt) / 9);
             if (power <= 0.01)
                 return;
             // Expanding ring of blocky textured packed_ice shockwave teeth
-            int teeth = 24;
+            int teeth = Math.clamp((int) (r * 3.8), 8, cue.shaderMode() || cue.camDistSq() > 32 * 32 ? 20 : 32);
             for (int i = 0; i < teeth; i++) {
                 double a = i * TAU / teeth;
                 double h = (0.72 + 0.45 * cos(i * 3.7)) * power;
@@ -96,99 +178,80 @@ final class EclipseIce {
             }
         }
         case TAIL -> {
-            double s = Battle.SWEEP;
-            double uSweep = FrostArt.sat((clk + 6) / 12.);
-            double eased = uSweep * 0.35 + FrostArt.smooth(uSweep) * 0.65;
-            double front = s * (1 - 2 * eased);
-            double fade = FrostArt.smooth((clk + 5) / 3.) * FrostArt.smooth((17 - clk) / 6.);
-            // Sweeping crescent of erupting voxel ice slabs & flying shattered blocks
-            for (int k = 0; k < 12; k++) {
-                double a = front + k * 0.11;
-                if (a > s)
-                    break;
-                double decay = (1.0 - k / 12.0) * fade;
-                double rad = 5.5 + (k % 3) * 3.2;
-                double h = (1.45 + 0.55 * (k % 2)) * decay;
-                if (h > 0.08)
-                    ridge(sin(a), cos(a), rad, 0.56, h, 0.42);
-                double y = 0.25 + 1.8 * decay + 0.35 * sin(k * 2.1);
-                cube(rad + 0.9, a + 0.06, y, 0.26 * decay, clk * 0.28 + k);
+            // The whole fan hits at once. The trailing chips fly away from the contact arc.
+            double power = FrostArt.easeOut((clk + 1) / 3) * FrostArt.smooth((10 - clk) / 6);
+            int n = cue.shaderMode() || cue.camDistSq() > 32 * 32 ? 10 : 16;
+            for (int k = 0; k < n; k++) {
+                double a = Battle.SWEEP * (2.0 * (k + .5) / n - 1);
+                double r = 9.5 + 2.2 * sin(k * 2.2);
+                if (power > .05)
+                    block(sin(a), cos(a), r, -.11, .54, (.9 + .45 * cos(k * 3.7)) * power, .4, base, crest);
+                double y = .18 + (.31 + .11 * sin(k * 3.1)) * clk - .035 * clk * clk;
+                if (y > 0)
+                    cube(r + .31 * clk, a - .025 * clk, y, .26 * min(1, y * 2), k + clk * .25);
             }
         }
         case HAIL -> {
-            double showPulse = FrostArt.hailPulse(clk);
-            double dropY = FrostArt.hailHeight(clk, cue.tier(), cue.ascended());
-            for (int idx = 0; idx < cue.marks().size(); idx++) {
-                Vec3 local = cue.marks().get(idx);
-                if (showPulse < 0) {
-                    // Looming blocky 3D voxel ice meteor falling from the storm sky
-                    double spin = cue.age() * 0.08 + idx * 1.3;
-                    voxelMeteor(local.x, local.y + dropY, local.z, 0.78, spin);
-                } else if (showPulse < 12) {
-                    double burst = FrostArt.easeOut((showPulse + 0.5) / 2.2) * FrostArt.smooth((12 - showPulse) / 5);
-                    for (int k = 0; k < 6; k++) {
-                        double a = k * TAU / 6 + idx;
-                        double dx = sin(a), dz = cos(a);
-                        box(local.x + dx * 1.4, local.y - 0.1, local.z + dz * 1.4, dx, dz, 0.48, (1.45 + 0.35 * cos(k * 3)) * burst,
-                                0.35 * burst, base, crest);
-                        double y = 0.1 + 0.46 * showPulse - 0.042 * showPulse * showPulse;
-                        if (y > 0)
-                            box(local.x + dx * (0.8 + showPulse * 0.36), local.y + y, local.z + dz * (0.8 + showPulse * 0.36),
-                                    sin(showPulse * 0.3 + k), cos(showPulse * 0.3 + k), 0.26, 0.26, 0, middle, crest);
-                    }
-                }
+            double pulse = FrostArt.hailPulse(clk);
+            double height = FrostArt.hailHeight(clk, cue.tier(), cue.ascended());
+            double since = clk < Battle.HAIL_REPEAT ? clk : clk - Battle.HAIL_REPEAT;
+            for (int i = 0; i < cue.marks().size(); i++) {
+                Vec3 p = cue.marks().get(i);
+                if (pulse < 0)
+                    meteor(p, height, clk < 0 ? clk + Presentation.warningLead(m) : clk - 1, i);
+                // The first impact keeps breaking up while the second core forms overhead.
+                if (since >= 0 && since < 10)
+                    shatter(p, since, i + (clk >= Battle.HAIL_REPEAT ? 3.1 : 0));
             }
         }
-        case FROST -> {
-            double sweep = Battle.breathAngle(min(clk, 17));
-            double env = FrostArt.smooth(clk / 2.0) * FrostArt.smooth((22 - clk) / 5.0);
-            double dx = sin(sweep), dz = cos(sweep);
-            // Jagged stepped voxel ice ridges crystallizing right beneath the sweeping breath beam
-            for (int d = 3; d <= 16; d += 2) {
-                double side = (d % 4 == 1 ? 0.55 : -0.55);
-                double px = dx * d + dz * side, pz = dz * d - dx * side;
-                double h = (1.15 + 0.45 * sin(d * 1.7 + clk * 0.2)) * env;
-                box(px, -0.1, pz, dx, dz, 0.58, h, 0.22 * h, base, crest);
-                if (d % 4 == 3)
-                    box(px, h + 0.45, pz, cos(clk * 0.2 + d), sin(clk * 0.2 + d), 0.24, 0.24, 0, middle, crest);
-            }
-        }
+        case FROST -> frozenWake();
         case RING, PETAL -> {
-            double pulse = m == Move.RING
-                    ? (clk < 10 ? FrostArt.sat(1 - clk / 10.) : FrostArt.sat(1 - (clk - 10) / 10.))
-                    : (clk < 24 ? FrostArt.sat(1 - clk / 12.) : FrostArt.sat(1 - (clk - 24) / 12.));
-            if (pulse <= 0.02)
+            boolean ring = m == Move.RING;
+            boolean second = clk >= (ring ? 10 : Battle.SECOND_BLOOM);
+            double beat = second ? clk - (ring ? 10 : Battle.SECOND_BLOOM) : clk;
+            double power = FrostArt.easeOut((beat + .65) / 3) * FrostArt.smooth((9 - beat) / 6);
+            if (power <= .02)
                 return;
-            Vec3 c = m == Move.PETAL ? cue.marks().getFirst() : Vec3.ZERO;
-            double rad = m == Move.RING ? 7.8 + 3.0 * (1 - pulse) : (clk >= 24 ? 7.6 : 3.2);
-            int count = m == Move.RING ? 12 : 8;
-            for (int i = 0; i < count; i++) {
-                double a = i * TAU / count + cue.age() * 0.04;
+            Vec3 c = ring ? Vec3.ZERO : cue.marks().getFirst();
+            int n = ring ? 12 : 8;
+            // Paired counter-leaning facets split along the outer bank on the second beat.
+            double radius = ring ? (second ? 9.8 : 5.2) : second ? 7.6 : 2.45;
+            for (int i = 0; i < n; i++) {
+                double a = TAU * (i + (second ? .5 : 0)) / n;
                 double dx = sin(a), dz = cos(a);
-                double h = (2.2 + 0.6 * cos(i * 2.3)) * pulse;
-                box(c.x + dx * rad, -0.1, c.z + dz * rad, dx, dz, 0.56, h, 0.28 * h, base, crest);
-                box(c.x + dx * (rad + 0.8), 1.0 + 1.8 * (1 - pulse), c.z + dz * (rad + 0.8),
-                        cos(cue.age() * 0.15 + i), sin(cue.age() * 0.15 + i), 0.28, 0.28, 0, middle, crest);
+                double h = (1.35 + .54 * (i & 1) + .43 * sin(3.7 * i)) * power;
+                double x = c.x + dx * radius, z = c.z + dz * radius;
+                double lean = (second ? .55 : -.28) * h;
+                box(x, c.y - .14, z, dx, dz, .66, h, lean, base, middle);
+                box(x + dx * lean, c.y + h - .15, z + dz * lean,
+                        dx, dz, .32, .41 * h, .29 * lean, middle, crest);
+                if (cue.camDistSq() < 32 * 32)
+                    box(x - dz * .65, c.y - .12, z + dx * .65, dx, dz, .37, .58 * h, -.5 * lean, base, crest);
             }
         }
         case DASH, LANCE -> {
-            Vec3 mark = cue.marks().getFirst();
-            double len = max(4.0, mark.horizontalDistance());
-            Vec3 dir1 = mark.horizontalDistanceSqr() > 1e-4 ? new Vec3(mark.x, 0, mark.z).normalize()
-                    : new Vec3(0, 0, 1);
-            double fade = FrostArt.smooth(1 - max(0, clk - m.duration() + 2) / 9.);
-            if (fade <= 0.02)
+            boolean back = m == Move.LANCE && clk >= Battle.RETURN_BITE;
+            // After the first pass marks are wake contacts, no longer the original goal.
+            if (back && cue.marks().size() != 4 || m == Move.LANCE && !back && clk >= 5)
                 return;
-            // Ground-heave voxel ice blocks jutting along the supersonic dive corridor
-            for (double d = 2.0; d <= min(len, 20.0); d += 2.6) {
-                double reveal = FrostArt.smooth((clk * 1.4 - d * 0.45) / 2.5);
-                if (reveal <= 0.02)
+            Vec3 start = back ? cue.marks().get(2).horizontal() : Vec3.ZERO;
+            Vec3 path = (back ? cue.marks().get(3) : cue.marks().getFirst()).horizontal().subtract(start);
+            double len = path.length();
+            if (len < .5)
+                return;
+            Vec3 axis = path.scale(1 / len);
+            double age = back ? clk - Battle.RETURN_BITE : clk;
+            double width = Battle.rushWidth(m, cue.bodyScale()) - .32;
+            double fade = FrostArt.smooth(((m == Move.DASH ? 14 : 5) - age) / 3);
+            for (double d = 1.5; d < min(len, 24); d += 2.7) {
+                double lift = FrostArt.smooth((age * .27 - d / len) * 2) * fade;
+                if (lift <= .02)
                     continue;
-                for (int side = -1; side <= 1; side += 2) {
-                    double px = dir1.x * d + dir1.z * (1.85 * side);
-                    double pz = dir1.z * d - dir1.x * (1.85 * side);
-                    double h = (1.1 + 0.35 * sin(d * 2.1 + side)) * reveal * fade;
-                    box(px, -0.1, pz, dir1.z * side, -dir1.x * side, 0.48, h, 0.30 * h, base, crest);
+                for (int s = -1; s <= 1; s += 2) {
+                    double x = start.x + axis.x * d + axis.z * width * s;
+                    double z = start.z + axis.z * d - axis.x * width * s;
+                    double h = (.74 + .28 * sin(d * 2.1 + s)) * lift;
+                    box(x, -.1, z, axis.z * s, -axis.x * s, .43, h, .43 * h, base, crest);
                 }
             }
         }
@@ -197,13 +260,65 @@ final class EclipseIce {
         }
     }
 
-    /** Multi-block stepped voxel ice meteor cluster (authentic Minecraft cube silhouette). */
-    private void voxelMeteor(double x, double y, double z, double s, double spin) {
-        double c = cos(spin), sn = sin(spin);
-        box(x, y, z, sn, c, s * 1.25, s * 1.25, 0, base, middle);
-        box(x, y + s * 1.05, z, c, -sn, s * 0.78, s * 0.78, 0, middle, crest);
-        box(x + c * s * 0.55, y + s * 0.25, z + sn * s * 0.55, sn, c, s * 0.52, s * 0.52, 0, middle, crest);
-        box(x - c * s * 0.55, y + s * 0.35, z - sn * s * 0.55, sn, c, s * 0.46, s * 0.46, 0, base, crest);
+    private void meteor(Vec3 p, double height, double gather, int index) {
+        double form = FrostArt.smooth(gather / 4.);
+        if (form < .01)
+            return;
+        double spin = cue.age() * .066 + index * 1.91;
+        double x = p.x, y = p.y + height, z = p.z;
+        double c = cos(spin), s = sin(spin);
+        box(x, y, z, s, c, .96 * form, 1.25 * form, 0, base, middle);
+        box(x, y + 1.19 * form, z, s, c, .59 * form, .48 * form, 0, middle, crest);
+        // Jagged plates share the core's axes and lock together before the fall.
+        for (int i = 0; i < 4; i++) {
+            double a = spin + i * PI / 2;
+            double r = .51 + 1.5 * (1 - form);
+            double h = .42 + .16 * ((i + index) % 3);
+            box(x + r * sin(a), y + (.18 + .13 * i) * form, z + r * cos(a), s, c,
+                    .43 * form, h * form, 0, middle, crest);
+        }
+    }
+
+    private void shatter(Vec3 p, double t, double seed) {
+        int count = cue.shaderMode() || cue.camDistSq() > 42 * 42 ? 5 : 7;
+        for (int k = 0; k < count; k++) {
+            double a = seed * 1.73 + (k + .18 * sin(k * 7 + seed)) * TAU / count;
+            double dx = sin(a), dz = cos(a), size = .5 + .5 * cos(3.7 * k + seed);
+            double r = .82 + .84 * size, grow = FrostArt.hailBurst(t - .88 * size);
+            double h = (.54 + .91 * size) * grow;
+            if (h > .03) {
+                double x = p.x + dx * r, z = p.z + dz * r;
+                box(x, p.y - .12, z, dx, dz, .5 * grow, h, .21 * h, base, middle);
+                if (size > .45)
+                    box(x + dx * .2 * h, p.y + .83 * h - .12, z + dz * .2 * h, dx, dz,
+                            .28 * grow, .44 * h, .12 * h, middle, crest);
+            }
+            double y = t * (.31 + .18 * size - .052 * t);
+            if (y > 0) {
+                double d = .57 + t * (.18 + .104 * size), spin = a + t * .4;
+                box(p.x + dx * d, p.y + y, p.z + dz * d, sin(spin), cos(spin), .21, .16, 0, middle, crest);
+            }
+        }
+    }
+
+    // Plant each shard at the angle of its birth, so the trail melts in place
+    // instead of sliding sideways with the head. Four ticks of history at most.
+    private void frozenWake() {
+        int now = (int) floor(time);
+        for (int tick = max(0, now - 3); tick <= min(now, Move.FROST.duration() - 1); tick++) {
+            double t = time - tick;
+            double strength = FrostArt.easeOut((t + .45) / 1.4) * FrostArt.smooth((4 - t) / 3.);
+            double angle = Battle.breathAngle(tick), dx = sin(angle), dz = cos(angle);
+            for (int i = 0; i < 5; i++) {
+                double d = 3.1 + i * 3 + .8 * sin(tick * 1.72 + i);
+                double side = d * .133 * cos(tick * 4.1 + i * 2.4);
+                double x = dx * d + dz * side, z = dz * d - dx * side;
+                double h = strength * (.64 + .38 * sin(tick * 2.04 + i));
+                box(x, -.08, z, dx, dz, .48 * strength, h, .32 * h, base, t < 1.5 ? crest : middle);
+                if (t < 2 && i % 2 == 1)
+                    box(x + dx * t * .35, h + .26 + t * .25, z + dz * t * .35, dx, dz, .16, .16, 0, middle, crest);
+            }
+        }
     }
 
     private void drawEclipse() {
@@ -212,6 +327,8 @@ final class EclipseIce {
             double a = TAU * i / SIDES + .13 * sin(i * 13.13);
             double dx = sin(a), dz = cos(a);
             double variation = cos(i * 4.1);
+            if (Battle.shelter(cue.cut(), dx * 10, dz * 10))
+                continue;
             double r = 2.6 + .48 * variation;
             double t = time - .8 * (1 + variation);
             double rise = FrostArt.easeOut((t + .8) / 3.7) * FrostArt.smooth((16 - t) / 8);
@@ -244,6 +361,8 @@ final class EclipseIce {
             double radius = Battle.wave(time);
             // Secondary heave travels down the six cracks, behind the leading edge.
             for (int i = 0; i < 6; i++) {
+                if (Battle.cutRay(cue.cut(), i))
+                    continue;
                 for (int j = 0; j < 3; j++) {
                     double r = 5 + j * 2;
                     double t = radius - r;
@@ -262,6 +381,8 @@ final class EclipseIce {
             int count = 42;
             for (int i = 0; i < count; i++) {
                 double a = i * TAU / count;
+                if (Battle.shelter(cue.cut(), sin(a) * radius, cos(a) * radius))
+                    continue;
                 double h = (.49 + .26 * cos(9.2 * i)) * power;
                 if (h > .03)
                     block(sin(a), cos(a), radius, -.15, width, h, .44, middle, crest);
@@ -289,9 +410,13 @@ final class EclipseIce {
 
     private void box(double x, double y, double z, double dx, double dz, double width, double h, double offset,
             int tint, int cap) {
+        Vec3 eye = cue.eyeFromMark();
+        double scale = Presentation.iceScale(x - eye.x, y - eye.y, z - eye.z, width, h, offset);
+        if (scale <= .01)
+            return;
         VoxelDraw.texturedBox(pose, out, packedLight,
                 (float) (origin.x + x), (float) (origin.y + y), (float) (origin.z + z),
-                (float) dx, (float) dz, (float) width, (float) h, (float) offset,
+                (float) dx, (float) dz, (float) (width * scale), (float) (h * scale), (float) (offset * scale),
                 tint, cap, y > 0);
     }
 }

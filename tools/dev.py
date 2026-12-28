@@ -19,7 +19,7 @@ import verify
 CACHE = ROOT / "build/dev"
 STATE = CACHE / "state.json"
 LOG = CACHE / "latest.log"
-CLIENT = {"BossAtmosphere", "BossHud", "CameraImpulse", "EclipseIce", "FrostArt",
+CLIENT = {"BossAtmosphere", "BossHud", "CameraImpulse", "EclipseIce", "FrostArt", "StormClouds",
           "FrostFloor", "IrisCompat", "JixueClient", "JixueRenderers", "PlanScreen", "VoxelDraw"}
 
 def digest(path):
@@ -36,7 +36,7 @@ def snapshot(build):
     files = [*Path("src").rglob("*.java"), *Path("test").rglob("*.java"),
              *tree(Path("resources")), *Path("art/src/materials").glob("*.py"),
              *map(Path, ("BossEnv.py", "build.py", "tools/dev.py", "tools/verify.py",
-                         "art/src/content_pack.py", "art/src/dragon_colors.py", "art/src/flight_storage.py",
+                         "art/src/content_pack.py", "art/src/dragon_colors.py", "art/src/flight_storage.py", "art/src/form.py",
                          "art/work/flight.bin", "art/work/dragon.json", "art/work/uv.json"))]
     inputs = {f.as_posix(): digest(f) for f in files}
     libs = build.classpath() + [build.fab(), build.jdk.parent / "release"]
@@ -77,7 +77,7 @@ def execute(args, temp):
     shared = force or "@java" in changed or "common" in invalid or bool(java - {p.as_posix() for p in client})
     render = shared or bool(java) or "client" in invalid
     models = force or any(k.startswith("art/src/materials/") or k in {
-        "art/src/dragon_colors.py", "art/work/dragon.json", "art/work/uv.json", "@parts"
+        "art/src/dragon_colors.py", "art/src/form.py", "art/work/dragon.json", "art/work/uv.json", "@parts"
     } for k in changed) or bool(invalid - {"common", "client", "tests", "jar", "motion", "assets"})
     motion = force or "motion" in invalid or bool(changed & {"art/work/flight.bin", "art/src/flight_storage.py"})
     assets = force or "assets" in invalid or any(k.startswith("resources/") or k == "art/src/content_pack.py"

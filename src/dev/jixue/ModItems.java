@@ -37,6 +37,8 @@ public final class ModItems {
     // Boss loot crafting materials
     public static final Item FROST_SCALE = register("frost_scale", p -> new Item(p.rarity(Rarity.RARE)));
     public static final Item THUNDER_HORN = register("thunder_horn", p -> new Item(p.rarity(Rarity.EPIC)));
+    public static final Item DRAGON_SINEW = register("dragon_sinew",
+            p -> new DragonSinewItem(p.stacksTo(1).rarity(Rarity.EPIC).fireResistant()));
 
     // Three zero-filler signature relics
     public static final Item CLOUD_CLEAVER = register("cloud_cleaver",
@@ -70,6 +72,7 @@ public final class ModItems {
             output.accept(ModBlocks.DRAGON_TROPHY);
             output.accept(FROST_SCALE);
             output.accept(THUNDER_HORN);
+            output.accept(DRAGON_SINEW);
             output.accept(HEART);
             output.accept(CLOUD_CLEAVER);
             output.accept(SKY_PEARL);

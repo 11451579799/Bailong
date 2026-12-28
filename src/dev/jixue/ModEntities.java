@@ -20,9 +20,15 @@ public final class ModEntities {
             EntityType.Builder.of(WhiteDragon::new, MobCategory.MONSTER).sized(1.95F * Flight.SIZE, 2.25F * Flight.SIZE)
                     .eyeHeight(1.68F * Flight.SIZE).fireImmune().noLootTable().clientTrackingRange(10)
                     .updateInterval(1));
+    public static final EntityType<DragonRemains> REMAINS = entity("dragon_remains",
+            EntityType.Builder.of(DragonRemains::new, MobCategory.MISC).sized(1.9F, 2.7F)
+                    .noSummon().fireImmune().noLootTable().clientTrackingRange(10).updateInterval(20));
     public static final EntityType<DragonPart> PART = entity("dragon_part",
             EntityType.Builder.of(DragonPart::new, MobCategory.MISC).sized(2.0F, 2.0F)
                     .noSummon().noSave().fireImmune().noLootTable().clientTrackingRange(10).updateInterval(2));
+    public static final EntityType<StormEye> STORM_EYE = entity("storm_eye",
+            EntityType.Builder.of(StormEye::new, MobCategory.MISC).sized(6F, 2.4F)
+                    .noSummon().noSave().fireImmune().noLootTable().clientTrackingRange(10).updateInterval(20));
     public static final EntityType<SkyPearlEntity> SKY_PEARL = entity("sky_pearl",
             EntityType.Builder.of(SkyPearlEntity::new, MobCategory.MISC).sized(0.85F, 0.85F)
                     .fireImmune().noLootTable().clientTrackingRange(8).updateInterval(1));

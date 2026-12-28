@@ -23,6 +23,15 @@ with ZipFile(jar) as z:
     assert z.testzip()==None
     assert not any('Probe' in x or '/preview/' in x or 'SelfTest' in x for x in z.namelist())
     from art.src.content_pack import MODELS, ITEM_SPRITES
+    from art.src.dragon_voice import EVENTS
+    bank = json.loads(z.read('assets/jixue/sounds.json'))
+    languages = [json.loads(z.read(f'assets/jixue/lang/{lang}.json')) for lang in ('en_us', 'zh_cn')]
+    for event, variants in EVENTS.items():
+        entry = bank['entity.white_dragon.' + event]
+        assert all(entry['subtitle'] in lang for lang in languages), event
+        assert [s['name'] for s in entry['sounds']] == ['jixue:dragon/' + key for key in variants], event
+        for key in variants:
+            assert z.read(f'assets/jixue/sounds/dragon/{key}.ogg').startswith(b'OggS'), key
     import io
     from PIL import Image
     pickaxe = json.loads(z.read('data/minecraft/tags/block/mineable/pickaxe.json'))['values']
@@ -59,6 +68,11 @@ with ZipFile(jar) as z:
             assert pack.testzip() is None and pack.read(path)==z.read(path)
             assert pack.read('assets/jixue/dragon_palette.txt').decode().strip()==style
         parts=json.loads(z.read(f'assets/jixue/items/{item}.json'))['model']['entries']
+        lids='dragon_lids_jade' if style=='jade' else 'dragon_lids'
+        assert json.loads(z.read(f'assets/jixue/items/{lids}.json'))['model']['model']==f'jixue:item/{lids}'
+        shell=json.loads(z.read(f'assets/jixue/models/item/{lids}.json'))
+        assert shell['textures']['atlas']==texture and len(shell['elements'])==6
+        assert not any(e.get('light_emission', 0) for e in shell['elements'])
         assert len(parts)==unpack('>i',z.read('dev/jixue/flight.bin')[:4])[0]
         for i,entry in enumerate(parts):
             key=entry['model']['model'].removeprefix('jixue:')
@@ -68,7 +82,7 @@ with ZipFile(jar) as z:
             if style=='jade':assert mesh['parent']==f'jixue:item/motion/dragon/p{i}'
             else:assert mesh['elements']
 files = [jar, Path("README.md"), Path("build.py"), Path("BossEnv.py"), Path("release.py"),
-         Path("art/src/content_pack.py"), Path("art/src/dragon_colors.py"),
+         Path("art/src/content_pack.py"), Path("art/src/dragon_colors.py"), Path("art/src/form.py"),
          Path("art/src/flight_storage.py"), Path("art/src/dragon_voice.py")]
 for pattern in ("src/**/*.java", "resources/**/*", "test/**/*.java", "art/src/materials/*.py",
                 "tools/*.py", "tools/preview/*.java", "tools/preview/*.txt", "PROJECT_MAP.md", "AGENTS.md"):
