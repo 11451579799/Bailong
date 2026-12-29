@@ -135,11 +135,11 @@ public final class StormTrial {
             RuinCourt.raise(s, altar, dragon.getUUID());
             return;
         }
-        if (beat.equals("DISC")) {
+        if (beat.equals("DISC") || beat.equals("HIFI")) {
             var pos = altar.offset(2, 0, -4);
             s.setBlock(pos, Blocks.JUKEBOX.defaultBlockState(), 3);
             jukebox = (JukeboxBlockEntity) s.getBlockEntity(pos);
-            jukebox.setTheItem(new ItemStack(ModItems.DISC));
+            jukebox.setTheItem(new ItemStack(beat.equals("HIFI") ? ModItems.DISC_HIFI : ModItems.DISC));
             if (!jukebox.getSongPlayer().isPlaying() || jukebox.getComparatorOutput() != 13)
                 throw new IllegalStateException("Disc did not start");
             return;
@@ -156,7 +156,10 @@ public final class StormTrial {
             return;
         }
         if (beat.equals("FAREWELL")) {
-            dragon.kill(s);
+            // The distant camera can unload the arena and replace the original entity instance.
+            if (!(s.getEntity(dragon.getUUID()) instanceof WhiteDragon current))
+                throw new IllegalStateException("Preview dragon has not reloaded");
+            current.kill(s);
             return;
         }
         String[] args = beat.split(" ");
@@ -188,7 +191,8 @@ public final class StormTrial {
 
     public static void mix(Minecraft mc, String mode) {
         for (var id : List.of("music.approach", "music.battle", "music.eclipse_hush", "music.last_stand",
-                "music_disc.frost_thunder", "sfx.parry_clang", "sfx.double_parry", "sfx.reversal_catch",
+                "music_disc.frost_thunder", "music_disc.frost_thunder_hifi",
+                "sfx.parry_clang", "sfx.double_parry", "sfx.reversal_catch",
                 "sfx.reversal_release", "sfx.horn_break", "sfx.frost_shatter"))
             if (mc.getSoundManager().getSoundEvent(Jixue.id(id)) == null)
                 throw new IllegalStateException("Unresolved event " + id);

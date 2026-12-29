@@ -195,7 +195,7 @@ public final class JixueClient implements ClientModInitializer {
             } else if (stack.is(ModItems.DRAGON_SINEW)) {
                 lines.add(Component.translatable("tip.jixue.sinew.aim").withStyle(net.minecraft.ChatFormatting.GOLD));
                 lines.add(Component.translatable("tip.jixue.sinew.glide").withStyle(net.minecraft.ChatFormatting.DARK_AQUA));
-            } else if (stack.is(ModItems.DISC)) {
+            } else if (stack.is(ModItems.DISC) || stack.is(ModItems.DISC_HIFI)) {
                 lines.add(Component.translatable("tip.jixue.disc"));
             } else if (stack.is(ModItems.FROST_SCALE)) {
                 lines.add(Component.translatable("tip.jixue.scale"));

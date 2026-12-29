@@ -63,11 +63,10 @@ final class SpectacleTest {
     void soundAndDiscResources() throws Exception {
         var sounds = json("assets/jixue/sounds.json");
         var lang = json("assets/jixue/lang/en_us.json");
-        for (String name : new String[] {"approach", "battle", "eclipse_hush", "last_stand", "disc_frost_thunder",
+        for (String name : new String[] {"approach", "battle", "eclipse_hush", "last_stand",
                 "parry_clang", "double_parry", "reversal_catch", "reversal_release", "horn_break", "frost_shatter"}) {
-            boolean disc = name.startsWith("disc_");
-            boolean music = disc || sounds.has("music." + name);
-            String event = disc ? "music_disc.frost_thunder" : (music ? "music." : "sfx.") + name;
+            boolean music = sounds.has("music." + name);
+            String event = (music ? "music." : "sfx.") + name;
             var sound = sounds.getAsJsonObject(event);
             var clip = sound.getAsJsonArray("sounds").get(0).getAsJsonObject();
             String file = (music ? "music/" : "sfx/") + name;
@@ -77,13 +76,47 @@ final class SpectacleTest {
                 assertTrue(ogg.read() == 'O' && ogg.read() == 'g' && ogg.read() == 'g' && ogg.read() == 'S');
             }
         }
-        var song = json("data/jixue/jukebox_song/frost_thunder.json");
-        assertTrue(song.get("sound_event").getAsString().equals("jixue:music_disc.frost_thunder"));
+        checkDisc(sounds, "frost_thunder", "disc_frost_thunder_mono", 1);
+        checkDisc(sounds, "frost_thunder_hifi", "disc_frost_thunder", 2);
+    }
+
+    private static void checkDisc(JsonObject sounds, String id, String file, int channels) throws Exception {
+        var song = json("data/jixue/jukebox_song/" + id + ".json");
+        String event = "music_disc." + id;
+        assertTrue(song.get("sound_event").getAsString().equals("jixue:" + event));
         assertTrue(song.get("length_in_seconds").getAsDouble() == 84.553 && song.get("comparator_output").getAsInt() == 13);
-        assertTrue(lang.has(song.getAsJsonObject("description").get("translate").getAsString()));
-        for (String file : new String[] {"items/music_disc_frost_thunder.json", "models/item/music_disc_frost_thunder.json",
-                "textures/item/music_disc_frost_thunder.png"})
-            assertTrue(SpectacleTest.class.getResource("/assets/jixue/" + file) != null);
+        var clip = sounds.getAsJsonObject(event).getAsJsonArray("sounds").get(0).getAsJsonObject();
+        assertTrue(clip.get("stream").getAsBoolean() && clip.get("name").getAsString().equals("jixue:music/" + file));
+        try (var ogg = SpectacleTest.class.getResourceAsStream("/assets/jixue/sounds/music/" + file + ".ogg")) {
+            var header = ogg.readNBytes(27);
+            assertTrue(new String(header, 0, 4, java.nio.charset.StandardCharsets.US_ASCII).equals("OggS"));
+            ogg.skipNBytes(header[26] & 255); // First page segment table
+            assertTrue(new String(ogg.readNBytes(7), java.nio.charset.StandardCharsets.US_ASCII).equals("\001vorbis"));
+            ogg.skipNBytes(4); // Vorbis version
+            org.junit.jupiter.api.Assertions.assertEquals(channels, ogg.read(), id);
+        }
+        String item = "music_disc_" + id;
+        for (String locale : new String[] {"en_us", "zh_cn"}) {
+            var lang = json("assets/jixue/lang/" + locale + ".json");
+            assertTrue(lang.has("item.jixue." + item) && lang.has(song.getAsJsonObject("description").get("translate").getAsString()));
+        }
+        for (String path : new String[] {"items/" + item + ".json", "models/item/" + item + ".json", "textures/item/" + item + ".png"})
+            assertTrue(SpectacleTest.class.getResource("/assets/jixue/" + path) != null);
+    }
+
+    @Test
+    void discSpriteHasCenteredOpaqueFaceAndClearMargin() throws Exception {
+        var disc = javax.imageio.ImageIO.read(SpectacleTest.class.getResource(
+                "/assets/jixue/textures/item/music_disc_frost_thunder.png"));
+        assertTrue(disc.getWidth() == 16 && disc.getHeight() == 16);
+        int[] inset = {8, 8, 8, 5, 3, 2, 1, 1};
+        for (int y = 0; y < 16; y++) {
+            int edge = inset[Math.min(y, 15 - y)];
+            for (int x = 0; x < 16; x++) {
+                int alpha = disc.getRGB(x, y) >>> 24;
+                assertTrue(alpha == (x >= edge && x < 16 - edge ? 255 : 0), "Pixel " + x + "," + y);
+            }
+        }
     }
 
     @Test

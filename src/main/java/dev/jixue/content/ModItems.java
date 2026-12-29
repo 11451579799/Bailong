@@ -37,8 +37,9 @@ public final class ModItems {
             p -> new AstrolabeItem(p.stacksTo(1).rarity(Rarity.RARE)));
 
     // Boss loot crafting materials
-    public static final Item DISC = register("music_disc_frost_thunder", p -> new Item(p.stacksTo(1)
-            .rarity(Rarity.RARE).jukeboxPlayable(ResourceKey.create(Registries.JUKEBOX_SONG, Jixue.id("frost_thunder")))));
+    public static final Item DISC = disc("frost_thunder");
+    // Command-only stereo pressing. Keep out of creative tabs and loot.
+    public static final Item DISC_HIFI = disc("frost_thunder_hifi");
     public static final Item FROST_SCALE = register("frost_scale", p -> new Item(p.rarity(Rarity.RARE)));
     public static final Item THUNDER_HORN = register("thunder_horn", p -> new Item(p.rarity(Rarity.EPIC)));
     public static final Item DRAGON_SINEW = register("dragon_sinew",
@@ -48,6 +49,11 @@ public final class ModItems {
     public static final Item PARRY_JADE = charm("parry_jade");
     public static final Item GALE_PLUME = charm("gale_plume");
     public static final Item THUNDER_SEAL = charm("thunder_seal");
+
+    private static Item disc(String song) {
+        return register("music_disc_" + song, p -> new Item(p.stacksTo(1).rarity(Rarity.RARE)
+                .jukeboxPlayable(ResourceKey.create(Registries.JUKEBOX_SONG, Jixue.id(song)))));
+    }
 
     private static Item charm(String id) {
         return register(id, p -> new Item(p.stacksTo(1).rarity(Rarity.RARE)));

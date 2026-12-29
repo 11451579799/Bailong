@@ -11,6 +11,7 @@ public final class BossSounds {
     public static final SoundEvent ECLIPSE_HUSH = register("music.eclipse_hush");
     public static final SoundEvent LAST_STAND = register("music.last_stand");
     static final SoundEvent DISC_FROST_THUNDER = register("music_disc.frost_thunder");
+    static final SoundEvent DISC_FROST_THUNDER_HIFI = register("music_disc.frost_thunder_hifi");
     public static final SoundEvent PRESSURE = register("sfx.pressure");
     public static final SoundEvent ARRIVAL_CALL = register("sfx.arrival_call");
     public static final SoundEvent BRONZE = register("sfx.bronze");

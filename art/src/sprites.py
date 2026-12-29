@@ -27,6 +27,7 @@ PAL = {
     'E': 'b4c6c2', 'F': 'dde5d8', 'G': '8c6942', 'H': 'c19b5c', 'I': 'ead293',
     'J': '306463', 'K': '48978a', 'L': '9cd5bd', 'M': '2a3541',
     'm': '3c2564',  # deep dusk purple
+    '0': '131216', '1': '242328', '2': '343338', '3': '454449', '4': '5b5a60',  # vinyl
 }
 
 
@@ -123,10 +124,16 @@ def _mirror(*rows):
 
 ITEM_SPRITES = {
     'music_disc_frost_thunder': (False, [
-        '.....kkkkkk.....', '...knaaaannkk...', '..kaihnkkkkknk..', '.kaianknnnkkknk.',
-        '.khaknddddbnkkk.', 'kankdbtlwytdnknk', 'kaknbllwybbdnknk', 'knkndtwkkytdnknk',
-        'knkndbykkwldnknk', 'knknbdbywltbnkak', 'kknkndtywtdnkaik', '.kkknnddddnkaih.',
-        '.knkkknnnnkahik.', '..knkkkkknaauk..', '...kknnnnaakk...', '.....kkkkkk.....',
+        '................', '................', '................', '.....000000.....',
+        '...0033222200...', '..034322222210..', '.03322ilht21110.', '.02221t00b12220.',
+        '.02221b00t12220.', '.01112tlii22330.', '..011222223430..', '...0011222200...',
+        '.....000000.....', '................', '................', '................',
+    ]),
+    'music_disc_frost_thunder_hifi': (False, [
+        '................', '.....kkkkkk.....', '...kknaaaankk...', '..knuukkkknnnk..',
+        '..kunknnnnknnk..', '.knuknbtlwknknk.', '.kaknbltwytknnk.', '.kaknltkkbbknnk.',
+        '.knnkbbkktlnkak.', '.knnktywtlbnkak.', '.knknkwltbnkunk.', '..knnknnnnknuk..',
+        '..knnnkkkkuunk..', '...kknaaaankk...', '.....kkkkkk.....', '................',
     ]),
     'dragon_sinew': (False, [
         '................', '.......kkkkk....', '.....kkwwyygk...', '....kwygkkkygk..',

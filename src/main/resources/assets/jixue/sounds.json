@@ -168,6 +168,14 @@
   "music_disc.frost_thunder": {
     "sounds": [
       {
+        "name": "jixue:music/disc_frost_thunder_mono",
+        "stream": true
+      }
+    ]
+  },
+  "music_disc.frost_thunder_hifi": {
+    "sounds": [
+      {
         "name": "jixue:music/disc_frost_thunder",
         "stream": true
       }

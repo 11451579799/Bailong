@@ -26,6 +26,8 @@
   "combat.jixue.ward": "§6Ward §f· Twin reversal, snare, shoot the eye or sever a horn.",
   "hud.jixue.pray": "Pray empty-handed · Jixue’s Blessing",
   "item.jixue.music_disc_frost_thunder": "Music Disc",
+  "item.jixue.music_disc_frost_thunder_hifi": "Music Disc (HiFi)",
+  "jukebox_song.jixue.frost_thunder_hifi": "Jixue — Thunder on the Frostwind (HiFi)",
   "jukebox_song.jixue.frost_thunder": "Jixue — Thunder on the Frostwind",
   "tip.jixue.disc": "Play in a jukebox to hear the thunder above the sea of clouds.",
   "subtitles.jixue.parry_clang": "Perfect parry rings out",

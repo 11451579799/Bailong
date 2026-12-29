@@ -26,6 +26,8 @@
   "combat.jixue.ward": "§6苍穹龙鳞结界 §f· 双雷对返  雷链截龙  射破天眼  登背断角",
   "hud.jixue.pray": "空手祈福 · 霁雪遗风",
   "item.jixue.music_disc_frost_thunder": "音乐唱片",
+  "item.jixue.music_disc_frost_thunder_hifi": "音乐唱片（HiFi）",
+  "jukebox_song.jixue.frost_thunder_hifi": "霁雪 · 霜天听雷（HiFi）",
   "jukebox_song.jixue.frost_thunder": "霁雪 · 霜天听雷",
   "tip.jixue.disc": "置于唱片机，重听云海之上的雷声。",
   "subtitles.jixue.parry_clang": "照返，金铁交鸣",
