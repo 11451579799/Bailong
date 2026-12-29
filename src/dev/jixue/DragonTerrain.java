@@ -8,6 +8,7 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.*;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -21,11 +22,22 @@ final class DragonTerrain {
     static final class Budget {
         int tick = -1, probes, edits;
         long spent;
+        private LevelChunk lastChunk;
+
+        // Swept faces visit many consecutive cells in the same chunk. Read live states
+        // so a breach is visible to the next segment even within this tick.
+        LevelChunk chunkAt(ServerLevel level, int x, int z) {
+            int cx = x >> 4, cz = z >> 4;
+            if (lastChunk == null || lastChunk.getPos().x() != cx || lastChunk.getPos().z() != cz)
+                lastChunk = level.getChunkSource().getChunkNow(cx, cz);
+            return lastChunk;
+        }
 
         void begin(int now) {
             if (tick == now)
                 return;
             tick = now;
+            lastChunk = null;
             probes = edits = 0;
             spent = 0;
         }
@@ -45,7 +57,7 @@ final class DragonTerrain {
     private record Crack(int due, BlockPos offset) {}
     private final java.util.PriorityQueue<Crack> cracks =
             new java.util.PriorityQueue<>(java.util.Comparator.comparingInt(Crack::due));
-    private BlockPos epicenter;
+    private BlockPos epicenter, ridgeCourt;
     boolean shapedArena;
     private int firstPart, firstLink, rumbleTick = -10;
     private long start;
@@ -81,7 +93,7 @@ final class DragonTerrain {
     // deeply supported ledge must keep its upper surface for the next link.
     private boolean backed(ServerLevel level, int x, int y, int z) {
         budget.probes++;
-        var chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+        var chunk = budget.chunkAt(level, x, z);
         return chunk == null || !chunk.getBlockState(probe.set(x, y, z)).getCollisionShape(level, probe).isEmpty();
     }
 
@@ -104,7 +116,7 @@ final class DragonTerrain {
         cursor.set(x, y, z);
         if (!level.isInsideBuildHeight(y))
             return;
-        var chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+        var chunk = budget.chunkAt(level, x, z);
         if (chunk == null)
             return;
         var state = chunk.getBlockState(cursor);
@@ -176,9 +188,10 @@ final class DragonTerrain {
                 continue;
             budget.probes++;
             BlockPos pos = altar.offset(crack.offset);
-            if (!level.isLoaded(pos))
+            var chunk = budget.chunkAt(level, pos.getX(), pos.getZ());
+            if (chunk == null)
                 continue;
-            var state = level.getBlockState(pos);
+            var state = chunk.getBlockState(pos);
             if (ModBlocks.isRuinBlock(state))
                 breakMasonry(level, dragon, altar, pos, state);
         }
@@ -310,7 +323,7 @@ final class DragonTerrain {
         if (!active() || !level.isInsideBuildHeight(y))
             return;
         budget.probes++;
-        var chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+        var chunk = budget.chunkAt(level, x, z);
         if (chunk != null && chunk.getBlockState(cursor.set(x, y + 1, z)).isAir() && active())
             strike(level, dragon, x, y, z, true, true);
     }
@@ -351,38 +364,59 @@ final class DragonTerrain {
         return fractureZ(ray, radius) + (ray == 0 ? 0 : side);
     }
 
+    // Keep the altar's four radial lanes and outer walkway open.
+    static boolean ridgeSite(int dx, int dy, int dz) {
+        return dy >= -3 && dy <= -1 && dx != 0 && dz != 0 && Math.abs(dx) < 15 && Math.abs(dz) < 15
+                && dx * dx + dz * dz <= 14 * 14;
+    }
+
     // A column follows the passing wave. Never lift an entity, fill a sheltered space,
     // force a chunk load or replace an existing block. A skipped column stays skipped.
     private void raise(ServerLevel level, int x, int y, int z, int height) {
         if (!active() || !level.isInsideBuildHeight(y) || !level.isInsideBuildHeight(y + height + 2))
             return;
-        var chunk = level.getChunkSource().getChunkNow(x >> 4, z >> 4);
+        var chunk = budget.chunkAt(level, x, z);
         if (chunk == null || budget.probes + height + 3 > MAX_PROBES)
             return;
         budget.probes += height + 3;
         var floor = chunk.getBlockState(cursor.set(x, y, z));
+        boolean terrace = ridgeCourt != null && y < ridgeCourt.getY() && y >= ridgeCourt.getY() - 3;
+        if (terrace && !ridgeSite(x - ridgeCourt.getX(), y - ridgeCourt.getY(), z - ridgeCourt.getZ()))
+            return;
         if (floor.hasBlockEntity() || floor.is(BlockTags.DRAGON_IMMUNE) || !floor.getFluidState().isEmpty()
                 || !(floor.is(BlockTags.BASE_STONE_OVERWORLD) || floor.is(BlockTags.BASE_STONE_NETHER)
                 || floor.is(BlockTags.DIRT) || floor.is(BlockTags.SAND) || floor.is(Blocks.GRAVEL)
                 || floor.is(Blocks.SANDSTONE) || floor.is(Blocks.END_STONE) || floor.is(Blocks.SNOW_BLOCK)
-                || floor.is(Blocks.ICE)) || !floor.isCollisionShapeFullBlock(level, cursor))
+                || floor.is(Blocks.ICE) || terrace && (floor.is(Blocks.DEEPSLATE_TILES)
+                || floor.is(Blocks.POLISHED_DEEPSLATE) || floor.is(Blocks.SMOOTH_QUARTZ)
+                || floor.is(Blocks.TUFF_BRICKS) || floor.is(Blocks.POLISHED_TUFF) || floor.is(Blocks.STONE_BRICKS)
+                || floor.is(Blocks.CRACKED_STONE_BRICKS) || floor.is(Blocks.MOSSY_STONE_BRICKS)))
+                || !floor.isCollisionShapeFullBlock(level, cursor))
             return;
         if (!level.canSeeSky(cursor.set(x, y + 1, z)))
             return;
         for (int dy = 1; dy <= height + 2; dy++)
             if (!chunk.getBlockState(cursor.set(x, y + dy, z)).isAir())
                 return;
-        var box = new AABB(x, y + 1, z, x + 1, y + height + 1, z + 1).inflate(.1);
+        int top = height == 3 ? height + 1 : height;
+        var box = new AABB(x, y + 1, z, x + 1, y + top + 1, z + 1).inflate(.1);
         if (!level.getEntities((net.minecraft.world.entity.Entity) null, box).isEmpty())
             return;
-        for (int dy = 1; dy <= height && active(); dy++) {
+        for (int dy = 1; dy <= top && active(); dy++) {
             cursor.set(x, y + dy, z);
-            if (!chunk.getBlockState(cursor).isAir())
-                break;
-            if (!level.setBlockAndUpdate(cursor.immutable(), Blocks.PACKED_ICE.defaultBlockState()))
+            var state = ridgeBlock(height, dy).defaultBlockState();
+            if (!chunk.getBlockState(cursor).isAir() || !state.canSurvive(level, cursor)
+                    || !level.setBlockAndUpdate(cursor.immutable(), state))
                 break;
             budget.edits++;
         }
+    }
+
+    // Fragile footholds flank the solid spine. Crystal tips grow only on the tallest packed ice.
+    static Block ridgeBlock(int height, int dy) {
+        if (height == 1)
+            return Blocks.BRITTLE_ICE;
+        return dy > height ? Blocks.ICE_CRYSTAL : Blocks.PACKED_ICE;
     }
 
     // A sparse wake behind the head. Use vanilla thaw scheduling, never replace flowing water or structures.
@@ -394,10 +428,10 @@ final class DragonTerrain {
         int x = dragon.getBlockX(), z = dragon.getBlockZ();
         for (int i = -1; i <= 1 && active(); i++) {
             int bx = x + 2 * i, bz = z + ((dragon.tickCount / 4 + i) % 3) - 1;
-            var chunk = level.getChunkSource().getChunkNow(bx >> 4, bz >> 4);
+            var chunk = budget.chunkAt(level, bx, bz);
             if (chunk == null)
                 continue;
-            int y = level.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, bx, bz);
+            int y = chunk.getHeight(net.minecraft.world.level.levelgen.Heightmap.Types.MOTION_BLOCKING, bx, bz) + 1;
             if (y < dragon.getY() - 25 || y > dragon.getY() + 1 || !level.isInsideBuildHeight(y))
                 continue;
             BlockPos top = new BlockPos(bx, y, bz);
@@ -502,6 +536,7 @@ final class DragonTerrain {
             if (eclipseTick == 0 && !shapedArena) {
                 // Only the server-confirmed contact can start a travelling fracture.
                 epicenter = new BlockPos(x, y, z);
+                ridgeCourt = dragon.sanctumAltar(level);
                 shapedArena = true;
             } else
                 for (int r = 0; r <= 2 && budget.available(); r++)

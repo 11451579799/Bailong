@@ -1,0 +1,18 @@
+package dev.jixue.mixin;
+
+import dev.jixue.RainCourt;
+import net.minecraft.client.sounds.SoundEngine;
+import net.minecraft.sounds.SoundSource;
+import org.spongepowered.asm.mixin.Mixin;
+import org.spongepowered.asm.mixin.injection.At;
+import org.spongepowered.asm.mixin.injection.Inject;
+import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
+
+@Mixin(SoundEngine.class)
+abstract class RitualSoundMixin {
+    @Inject(method = "calculateVolume(FLnet/minecraft/sounds/SoundSource;)F", at = @At("RETURN"), cancellable = true)
+    private void jixue$hush(float volume, SoundSource category, CallbackInfoReturnable<Float> result) {
+        if (category == SoundSource.AMBIENT || category == SoundSource.WEATHER)
+            result.setReturnValue(result.getReturnValueF() * RainCourt.ambientGain());
+    }
+}

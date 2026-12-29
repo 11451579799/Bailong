@@ -70,11 +70,33 @@ public final class ModBlocks {
 
     private static final Map<Level, PylonIndex> LOADED_PYLONS = new WeakHashMap<>();
 
+    static final Block JADE_SEAL = registerTechnicalBlock("jade_seal", Blocks.CHISELED_TUFF_BRICKS,
+            props -> new Block(props.noLootTable().strength(3, 120).lightLevel(s -> s.getValue(LIT) ? 9 : 0)) {
+                {
+                    registerDefaultState(stateDefinition.any().setValue(LIT, false));
+                }
+
+                @Override
+                protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+                    builder.add(LIT);
+                }
+            });
+    static final Block BROKEN_STELE = registerTechnicalBlock("broken_stele", Blocks.POLISHED_TUFF,
+            props -> new Block(props.noLootTable().noOcclusion().strength(3, 120)) {
+                private final VoxelShape profile = Shapes.or(box(0,0,0,16,6,16), box(0,6,0,12,9,16),
+                        box(0,9,0,9,12,16), box(0,12,0,5,15,16));
+
+                @Override
+                protected VoxelShape getShape(BlockState state, BlockGetter level, BlockPos pos, CollisionContext ctx) {
+                    return profile;
+                }
+            });
+
     static final Block WIND_EYE = registerTechnicalBlock("wind_eye", Blocks.SEA_LANTERN,
             props -> new WindEye(props.noLootTable().strength(6, 1200)));
 
     // A scheduled tick survives a chunk unload. No item, drops, water or movable permanent walls.
-    static final Block RIME_BANK = registerTechnicalBlock("rime_bank", Blocks.PACKED_ICE,
+    static final Block RIME_BANK = registerTechnicalBlock("rime_bank", Blocks.BRITTLE_ICE,
             props -> new RimeBankBlock(props.noLootTable().strength(1.5F, 100.0F)
                     .pushReaction(net.minecraft.world.level.material.PushReaction.POPPED)));
 
@@ -120,12 +142,12 @@ public final class ModBlocks {
 
     public static final Block FROST_ALTAR = registerBlock("frost_altar", Blocks.DEEPSLATE_BRICKS,
             props -> new FrostAltarBlock(props.strength(12.0F, 1200.0F)
-                    .lightLevel(s -> s.getValue(LIT) || s.getValue(BLESSED) ? 15 : 8)),
+                    .lightLevel(s -> s.getValue(LIT) || s.getValue(BLESSED) ? 15 : 0)),
             Rarity.EPIC);
 
     public static final Block STORM_PYLON = registerBlock("storm_pylon", Blocks.AMETHYST_BLOCK,
             props -> new StormPylonBlock(props.strength(6.0F, 36.0F)
-                    .lightLevel(s -> s.getValue(LIT) ? 15 : 5)),
+                    .lightLevel(s -> s.getValue(LIT) ? 15 : 0)),
             Rarity.RARE);
 
     public static final Block DRAGON_TROPHY = registerBlock("dragon_trophy", Blocks.AMETHYST_BLOCK,
@@ -176,9 +198,18 @@ public final class ModBlocks {
         return block;
     }
 
-    private static final class RimeBankBlock extends Block {
+    private static final class RimeBankBlock extends net.minecraft.world.level.block.BrittleIceBlock {
         RimeBankBlock(Properties props) {
             super(props);
+        }
+
+        // Vanilla stepOn skips blocks with a pending tick. Ours always has one for expiry.
+        // Sample pressure four times in 32 ticks, keeping vanilla eligibility, cracks and propagation.
+        @Override
+        public void stepOn(Level level, BlockPos pos, BlockState state, net.minecraft.world.entity.Entity entity) {
+            if (level instanceof ServerLevel server && (server.getGameTime() & 7) == 0
+                    && shouldEntityIncreaseCracking(entity, pos, server) && slightlyMelt(state, server, pos))
+                propagateMelting(server, pos, server.getRandom());
         }
 
         @Override
@@ -393,7 +424,7 @@ public final class ModBlocks {
                 if (state.getValue(BLESSED) && sp.getMainHandItem().isEmpty()) {
                     sp.addEffect(new MobEffectInstance(ModEffects.LEGACY, 600));
                     sp.addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING, 600));
-                    sp.setTicksFrozen(0);
+                    ModEffects.thaw(sp);
                     sp.playSound(SoundEvents.AMETHYST_BLOCK_CHIME, .85F, 1.2F);
                     sp.sendOverlayMessage(Component.translatable("effect.jixue.snow_blessing"));
                 } else
@@ -406,13 +437,27 @@ public final class ModBlocks {
     public static final class AltarEntity extends BlockEntity {
         int ritualTicks;
         boolean ascendedRitual;
+        private float arrivalYaw;
         long raisedAt = -1;
         private ItemStack offering = ItemStack.EMPTY;
         int bestTicks;
         int bestParries;
         boolean clearedNoHit;
         int totalClears;
-        private boolean sanctum, indexed;
+        private boolean sanctum, indexed, grove, finishCanopy;
+        private java.util.UUID expectedDragon;
+
+        boolean grove() {
+            return grove;
+        }
+
+        int duration() {
+            return grove ? Descent.SPAWN : 100;
+        }
+
+        boolean awaiting(java.util.UUID guardian) {
+            return ritualTicks > 0 && guardian.equals(expectedDragon);
+        }
         private BlockPos openingPin;
 
         private void chooseEntry(ServerLevel s, ServerPlayer player, BlockPos pin) {
@@ -422,8 +467,9 @@ public final class ModBlocks {
             player.sendOverlayMessage(Component.translatable("combat.jixue.ring"));
         }
 
-        void markSanctum() {
-            sanctum = true;
+        void markSanctum(boolean generated) {
+            finishCanopy = generated;
+            sanctum = grove = true;
             setChanged();
         }
 
@@ -476,7 +522,10 @@ public final class ModBlocks {
             }
             if (!player.hasInfiniteMaterials())
                 offering = stack.split(1);
-            ritualTicks = 100;
+            arrivalYaw = (float)Math.toDegrees(Math.atan2(center.x - player.getX(), player.getZ() - center.z));
+            ritualTicks = duration();
+            expectedDragon = null;
+            raisedAt = -1;
             openingPin = null;
             ascendedRitual = ascended;
             level.setBlock(worldPosition, getBlockState().setValue(LIT, true), 3);
@@ -486,9 +535,9 @@ public final class ModBlocks {
                     ascended ? 0.82F : 0.96F);
             player.sendOverlayMessage(Component.translatable(hasCourt(level) ? "altar.jixue.court"
                     : ascended ? "altar.jixue.ascend" : "altar.jixue.jade"));
-            // Pulse nearby Storm Pylons as ceremonial prelude
-            for (PylonEntity p : nearbyPylons(level, center, 36.0))
-                p.charge(level, 120);
+            if (!grove)
+                for (PylonEntity p : nearbyPylons(level, center, 36.0))
+                    p.charge(level, 120);
             return true;
         }
 
@@ -512,25 +561,45 @@ public final class ModBlocks {
                 bestParries = parries;
             if (noHit)
                 clearedNoHit = true;
+            if (grove && level instanceof ServerLevel server)
+                BambooGrove.afterVictory(server, worldPosition);
             setChanged();
         }
 
         void serverTick(ServerLevel level, BlockPos pos, BlockState state) {
+            if (finishCanopy && level.getGameTime() % 20 == 0 && BambooGrove.finishCanopy(level, pos)) {
+                finishCanopy = false;
+                setChanged();
+            }
             if (!indexed && (sanctum || (level.getGameTime() % 40 == 0 && hasCourt(level)))) {
                 CloudseaSanctum.remember(level, pos);
+                RuinLayout.prepare();
                 indexed = true;
             }
             if (ritualTicks <= 0)
                 return;
             Vec3 c = Vec3.atCenterOf(pos);
-            int elapsed = 100 - ritualTicks;
-            double progress = elapsed / 100.0;
-            // The four cardinal seals answer in sequence, winding towards the offering.
-            if (elapsed < 64 && elapsed % 16 == 0) {
-                int i = elapsed / 16;
+            int elapsed = duration() - ritualTicks;
+            double progress = elapsed / (double)duration();
+            if (grove && elapsed == 90 && expectedDragon == null && !RuinCourt.occupied(level, pos)) {
+                // Reserve a single court before the dragon appears. The saved altar owns the reservation.
+                expectedDragon = java.util.UUID.randomUUID();
+                raisedAt = level.getGameTime();
+                RuinCourt.raise(level, pos, expectedDragon);
+                setChanged();
+                level.sendBlockUpdated(pos, state, state, 3);
+            }
+            if (grove && elapsed < 40) {
+                ritualTicks--;
+                return;
+            }
+            // The jade runs reach the four pylons before the broken stones rise.
+            int beat = elapsed - (grove ? 62 : 0), gap = grove ? 6 : 16;
+            if (beat >= 0 && beat < gap * 4 && beat % gap == 0) {
+                int i = beat / gap;
                 BlockPos source = pos.offset(i == 0 ? 11 : i == 2 ? -11 : 0, 1, i == 1 ? 11 : i == 3 ? -11 : 0);
                 if (level.isLoaded(source) && level.getBlockEntity(source) instanceof PylonEntity pylon) {
-                    pylon.charge(level, ritualTicks);
+                    pylon.charge(level, ritualTicks + 20);
                     Vec3 tip = Vec3.atCenterOf(source).add(0, .7, 0);
                     LightningBeam.send(level, tip, c.add(0, 1 + progress * 3, 0));
                     level.playSound(null, source, SoundEvents.AMETHYST_BLOCK_RESONATE, SoundSource.BLOCKS,
@@ -538,7 +607,7 @@ public final class ModBlocks {
                 }
             }
             // Spiral convergence particles rising above the altar
-            if (ritualTicks % 2 == 0) {
+            if (!grove && ritualTicks % 2 == 0) {
                 double r = 4.6 * (1.0 - 0.65 * progress);
                 double a = elapsed * 0.24;
                 for (int i = 0; i < 3; i++) {
@@ -552,11 +621,18 @@ public final class ModBlocks {
                 level.sendParticles(ParticleTypes.END_ROD, c.x, c.y + 1.2 + progress * 2.5, c.z, 2, 0.25, 0.25, 0.25,
                         0.04);
             }
-            if (ritualTicks == 55) {
+            if (grove && elapsed == 94) {
+                for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+                    var pin = pos.relative(dir, 11).above();
+                    if (level.isLoaded(pin) && level.getBlockState(pin).is(STORM_PYLON))
+                        LightningBeam.send(level, Vec3.atCenterOf(pin).add(0,.6,0), c.add(0,4.5,0));
+                }
+            }
+            if (!grove && ritualTicks == 55) {
                 level.playSound(null, c.x, c.y, c.z, DragonVoice.TEMPEST, SoundSource.HOSTILE, 1.2F,
                         ascendedRitual ? 0.86F : 1.0F);
             }
-            if (ritualTicks == 30 || ritualTicks == 15) {
+            if (!grove && (ritualTicks == 30 || ritualTicks == 15)) {
                 double ang = ritualTicks * 0.4;
                 spawnVisualBolt(level, c.add(Math.cos(ang) * 7.0, 0, Math.sin(ang) * 7.0));
                 level.playSound(null, c.x, c.y, c.z, SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.HOSTILE, 0.95F,
@@ -567,6 +643,7 @@ public final class ModBlocks {
                     offering = ItemStack.EMPTY;
                 else
                     refund(level, pos);
+                expectedDragon = null;
                 setChanged();
                 level.setBlock(pos, state.setValue(LIT, false), 3);
                 level.sendBlockUpdated(pos, getBlockState(), getBlockState(), 3);
@@ -574,36 +651,48 @@ public final class ModBlocks {
         }
 
         private boolean summon(ServerLevel level, BlockPos pos, Vec3 center) {
-            // Another altar may have completed during the five-second ritual.
+            // Another altar may have completed during the ritual.
             if (level.getDifficulty() == Difficulty.PEACEFUL || Jixue.find(level, center) != null)
                 return false;
             WhiteDragon dragon = ModEntities.DRAGON.create(level, EntitySpawnReason.TRIGGERED);
             if (dragon == null)
                 return false;
+            if (expectedDragon != null) {
+                if (!RuinCourt.active(level, pos, expectedDragon))
+                    return false;
+                dragon.setUUID(expectedDragon);
+            }
             dragon.configureEncounter(ascendedRitual, pos);
             boolean court = hasCourt(level);
             boolean high = court && pos.getY() + 57 <= level.getMaxY();
-            Vec3 at = center.add(0, high ? 48 : 11, 0);
-            dragon.snapTo(at, high ? -109F : 180F, 0F);
+            Vec3 at = grove && high ? center.add(Descent.path(Descent.SPAWN, arrivalYaw))
+                    : center.add(0, high ? 48 : 11, 0);
+            dragon.snapTo(at, high ? grove ? arrivalYaw : -109F : 180F, 0F);
             if (high && !level.noCollision(dragon)) {
                 high = false;
                 at = center.add(0, 11, 0);
                 dragon.snapTo(at, 180F, 0F);
             }
-            dragon.face(high ? -109F : 180F);
+            dragon.face(high ? grove ? arrivalYaw : -109F : 180F);
             if (!level.isInWorldBounds(dragon.blockPosition())
                     || !level.getWorldBorder().isWithinBounds(dragon.getBoundingBox())
                     || !level.noCollision(dragon) || !level.addFreshEntity(dragon))
                 return false;
             if (court) {
-                raisedAt = level.getGameTime();
-                RuinCourt.raise(level, pos, dragon.getUUID());
-                if (high)
+                if (expectedDragon == null) {
+                    raisedAt = level.getGameTime();
+                    RuinCourt.raise(level, pos, dragon.getUUID());
+                }
+                if (high && grove)
+                    dragon.descend(level, arrivalYaw);
+                else if (high)
                     dragon.enterCourt(level);
             }
             if (openingPin != null && level.isLoaded(openingPin) && level.getBlockState(openingPin).is(STORM_PYLON))
                 dragon.ringPylon(level, openingPin);
             openingPin = null;
+            if (grove && high)
+                return true;
             spawnVisualBolt(level, center);
             level.playSound(null, center.x, center.y, center.z, SoundEvents.LIGHTNING_BOLT_THUNDER,
                     SoundSource.HOSTILE, 1.4F, .66F);
@@ -641,9 +730,16 @@ public final class ModBlocks {
         protected void saveAdditional(ValueOutput out) {
             super.saveAdditional(out);
             out.putBoolean("Sanctum", sanctum);
+            out.putBoolean("BambooGrove", grove);
+            if (finishCanopy)
+                out.putBoolean("FinishCanopy", true);
+            if (expectedDragon != null)
+                out.store("ExpectedDragon", net.minecraft.core.UUIDUtil.CODEC, expectedDragon);
             if (raisedAt >= 0)
                 out.putLong("CourtStart", raisedAt);
             out.putInt("RitualTicks", ritualTicks);
+            if (ritualTicks > 0)
+                out.putFloat("ArrivalYaw", arrivalYaw);
             if (ritualTicks > 0 && openingPin != null)
                 out.putLong("OpeningPin", openingPin.asLong());
             if (!offering.isEmpty())
@@ -659,8 +755,12 @@ public final class ModBlocks {
         protected void loadAdditional(ValueInput in) {
             super.loadAdditional(in);
             sanctum = in.getBooleanOr("Sanctum", false);
+            grove = in.getBooleanOr("BambooGrove", false);
+            finishCanopy = in.getBooleanOr("FinishCanopy", false);
+            expectedDragon = in.read("ExpectedDragon", net.minecraft.core.UUIDUtil.CODEC).orElse(null);
             raisedAt = in.getLongOr("CourtStart", -1L);
             ritualTicks = in.getIntOr("RitualTicks", 0);
+            arrivalYaw = in.getFloatOr("ArrivalYaw", 0);
             openingPin = ritualTicks > 0 ? in.getLong("OpeningPin").map(BlockPos::of).orElse(null) : null;
             offering = ritualTicks > 0 ? in.read("Offering", ItemStack.CODEC).orElse(ItemStack.EMPTY) : ItemStack.EMPTY;
             ascendedRitual = in.getBooleanOr("AscendedRitual", false);

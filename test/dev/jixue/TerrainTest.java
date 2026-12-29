@@ -97,6 +97,10 @@ final class TerrainTest {
                     blocks += h;
                 }
         check(blocks == 42 && cells.size() == 72);
+        check(ridgeSite(1, -1, 8) && ridgeSite(-4, -1, -8));
+        check(!ridgeSite(0, -1, 8) && !ridgeSite(6, -1, 0));
+        check(ridgeSite(1, -2, 8) && ridgeSite(-3, -3, 7) && !ridgeSite(1, -4, 8));
+        check(!ridgeSite(0, -3, 7) && !ridgeSite(1, 0, 8) && !ridgeSite(10, -1, 11));
         Budget b = new Budget();
         b.begin(4);
         b.edits = MAX_EDITS - 1;

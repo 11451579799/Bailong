@@ -74,7 +74,7 @@ public final class DragonPart extends Entity {
     }
 
     void syncToCenter(Vec3 center) {
-        if (!centerInit) {
+        if (!centerInit || center.distanceToSqr(curCenter) > 64) {
             prevCenter = curCenter = center;
             centerInit = true;
         } else {

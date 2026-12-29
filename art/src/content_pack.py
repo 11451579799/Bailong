@@ -336,6 +336,58 @@ def _ruin_png(rows):
     return buf.getvalue()
 
 
+def _grove_blocks(z):
+    # Bronze thunder scroll cut into grey-green stone. The upper edge is invaded by moss.
+    PAL.update({'1':'343b39', '2':'4a504a', '3':'5a625c', '4':'6a7269', '5':'848980',
+                '6':'404e2a', '7':'586d34', '8':'778d40', '9':'919e50'})
+    script = [
+        '8778655445345788', '7642111111111277', '6421GGGGG1GG1246', '341G12322231G133',
+        '431G21KKK124G143', '341G3111J132G142', '341121KJKJ121144', '231G13K1K1K1G143',
+        '331G21J1K1J1G134', '431G2311J132G133', '341G421HKH12G143', '431G3221J132G134',
+        '3411G1322321G143', '33211GGG1GGG1234', '3422111111112234', '2213223323232212',
+    ]
+    seal = _tile('67885543','78721111','6311GGGG','341G1222','341G21JJ','431G1JK1','331G1K1G','341G1J1H')
+    fracture = [
+        '7688745447654433', '8676655537645534', '6753465336434334', '6534414334345434',
+        '3433215532124334', '3343244131445434', '4432334213554323', '3423543324255434',
+        '3312233212433243', '4415323341355243', '3415334243135334', '3313241333134434',
+        '2341113333111234', '3454544454445544', '3233334233433233', '2122232322212212',
+    ]
+    for name, side, top in [('jade_seal', script, seal), ('broken_stele', fracture, fracture)]:
+        base = 'jixue:block/' + name
+        for suffix, rows in [('', side), ('_top', top)]:
+            z.writestr('assets/jixue/textures/block/' + name + suffix + '.png', _png_from_rows(rows))
+        model = {'parent': 'minecraft:block/cube_column', 'textures': {'end': base+'_top', 'side': base}}
+        if name == 'broken_stele':
+            elements = []
+            for y, width, height in [(0,16,6), (6,12,3), (9,9,3), (12,5,3)]:
+                faces = {f: {'texture':'#end' if f in ('up','down') else '#side'}
+                         for f in ('up','down','east','west','north','south')}
+                elements.append({'from':[0,y,0], 'to':[width,y+height,16], 'faces':faces})
+            model.update(parent='minecraft:block/block', elements=elements)
+            model['textures']['particle'] = base
+        _stamp(z, 'assets/jixue/models/block/' + name + '.json', model)
+        states = {'': {'model': base}}
+        if name == 'jade_seal':
+            states = {'lit=false': {'model':base}, 'lit=true': {'model':base+'_lit'}}
+            for suffix, rows in [('_lit', side), ('_top_lit', top)]:
+                ice = [row.translate(str.maketrans('JKH', 'tls')) for row in rows]
+                z.writestr('assets/jixue/textures/block/'+name+suffix+'.png', _png_from_rows(ice))
+            # Ice grows out of the seams. Leave the entire walking surface and collision box intact.
+            faces = {d: {'texture':'#ice', 'uv':[1, 2, 5, 10]} for d in ('north','south','west','east','up')}
+            elements = [{'from':[0,0,0], 'to':[16,16,16], 'faces':{
+                d: {'texture':'#end' if d in ('up','down') else '#side', 'cullface':d}
+                for d in ('up','down','north','south','west','east')}}]
+            for x, z0, w, h, angle in [(1,11,2,4,-22.5),(3,12,1,2,0),(12,2,2,3,22.5),(14,1,1,2,0)]:
+                elements.append({'from':[x,15.5,z0], 'to':[x+w,16+h,z0+w], 'faces':faces,
+                                 'rotation':{'origin':[x,16,z0], 'axis':'z', 'angle':angle}})
+            _stamp(z, 'assets/jixue/models/block/jade_seal_lit.json', {
+                'parent':'minecraft:block/block', 'elements':elements,
+                'textures':{'particle':base, 'side':base+'_lit', 'end':base+'_top_lit',
+                            'ice':'minecraft:block/blue_ice'}})
+        _stamp(z, 'assets/jixue/blockstates/' + name + '.json', {'variants':states})
+
+
 def _ruin_blocks(z):
     """Native 16x16 pixel-art blocks, models, and blockstates for the 16 architectural ruin blocks."""
     stone = (
@@ -864,6 +916,7 @@ def write_all(z, voice_captions):
     z.writestr('assets/jixue/textures/entity/storm_iris.png', _storm_material(True))
     z.writestr('assets/jixue/textures/entity/storm_bank.png', _storm_material(False))
     _ruin_blocks(z)
+    _grove_blocks(z)
     # 1. Item sprites & models
     for key, (handheld, rows) in ITEM_SPRITES.items():
         _item_pixel(z, key, rows, handheld=handheld)
@@ -874,7 +927,8 @@ def write_all(z, voice_captions):
     z.writestr('assets/jixue/textures/block/wind_eye.png', _png_from_rows(_tile(
         'GHABJJKL', 'HGABJLss', 'AABKtslt', 'BBKlslbJ', 'JJtsbJAH', 'JLslJGHs', 'KslbAHsl', 'LstJHslt')))
     _stamp(z, 'assets/jixue/blockstates/rime_bank.json',
-           {'variants': {'': {'model': 'jixue:block/rime_bank'}}})
+           {'variants': {f'age={age}': {'model': f'minecraft:block/brittle_ice_{age}' if age else 'jixue:block/rime_bank'}
+                         for age in range(4)}})
     _stamp(z, 'assets/jixue/models/block/rime_bank.json',
            {'parent': 'minecraft:block/cube_all', 'textures': {'all': 'jixue:block/rime_bank'}})
     z.writestr('assets/jixue/textures/block/rime_bank.png', _png_from_rows(_mirror(
@@ -1034,6 +1088,8 @@ def write_all(z, voice_captions):
         'book.jixue.page.5': '卷尾\u3000雪霁\n\n龙眠，颈下留一逆鳞。执而却行，抽筋可越千仞。\n\n余独俯身长揖，送龙归云。翌年重来，空手叩坛，仍有清风托我。',
         'entity.jixue.frost_sentinel': '镇龙石傀',
         'block.jixue.wind_eye': '风眼',
+        'block.jixue.broken_stele': '镇龙残碑',
+        'block.jixue.jade_seal': '青玉篆石',
         'effect.jixue.snow_blessing': '霁雪遗风',
         'item.jixue.frost_smithing_template': '霜天锻造模板',
         'item.jixue.parry_jade': '照返玉佩',
@@ -1146,7 +1202,7 @@ def write_all(z, voice_captions):
         'command.jixue.peaceful': '和平难度下白龙不会应战。',
         'command.jixue.reload': '§b霁雪配置 §8· §f已热重载 jixue-boss.properties。',
         'command.jixue.reload_failed': '无法重载 jixue-boss.properties。',
-        'command.jixue.sanctum': '§b云海霜天台 §8· §f已于 (%s, %s, %s) 凝筑完成。',
+        'command.jixue.sanctum': '§b竹海遗坛 §8· §f已于 (%s, %s, %s) 显现。',
         'command.jixue.setsu': '召唤龙娘需要安装独立模组霁雪（setsu），龙珠不会消耗。',
         'command.jixue.space': '前方空间不足，换一处开阔地。',
         'command.jixue.summon': '§b霁雪 §8· §f击中龙首。留意地面的霜纹，避开蓄势区。',
@@ -1240,17 +1296,17 @@ def write_all(z, voice_captions):
         'nav.jixue.altar': '§b霜天祭坛',
         'nav.jixue.arrived': '已抵达',
         'nav.jixue.back': '↓ 回头',
-        'nav.jixue.disabled': '§7霜天台自然生成已关闭，未发现已知祭坛',
+        'nav.jixue.disabled': '§7竹海遗坛自然生成已关闭，未发现已知祭坛',
         'nav.jixue.forward': '↑ 直行',
         'nav.jixue.guide': '%s  §f%s  §e%s格%s  §7X %s  Z %s',
         'nav.jixue.higher': ' ↑%s格',
         'nav.jixue.left': '← 左转 %s°',
         'nav.jixue.level': '水平已到达',
         'nav.jixue.lower': ' ↓%s格',
-        'nav.jixue.missing': '§7附近未发现霜天台，向雪原或山地前进后重试',
+        'nav.jixue.missing': '§7附近未发现竹海遗坛，向竹林前进后重试',
         'nav.jixue.overworld': '§b寻龙星盘 §7· 请回主世界寻龙',
         'nav.jixue.pending': '等待确认',
-        'nav.jixue.predicted': '§7霜天台·推测',
+        'nav.jixue.predicted': '§7竹海遗坛·推测',
         'nav.jixue.right': '→ 右转 %s°',
         'palette.jixue.auto': '跟随资源包',
         'palette.jixue.jade': '碧霄 · 金角碧瞳',
@@ -1333,7 +1389,7 @@ def write_all(z, voice_captions):
         'effect.jixue.frost_mark': '寒霜印记',
         'effect.jixue.storm_resonance': '雷返共鸣',
         'advancements.jixue.root.title': '叩玉寻云',
-        'advancements.jixue.root.description': '铸就唤龙玉或寻龙星盘，踏上寻访云海霜天台之路',
+        'advancements.jixue.root.description': '铸就唤龙玉或寻龙星盘，踏上寻访竹海遗坛之路',
         'advancements.jixue.awaken.title': '云海初醒',
         'advancements.jixue.awaken.description': '直面凌空盘踞的霁雪白龙',
         'advancements.jixue.double_parry.title': '照返惊雷',
@@ -1365,6 +1421,8 @@ def write_all(z, voice_captions):
         'book.jixue.page.5': 'V · Clear skies\n\nGrip the neck scale and draw back for sinew. I bowed instead, and she went home to the clouds. At her altar my empty hands still find the wind.',
         'entity.jixue.frost_sentinel': 'Frost Sentinel',
         'block.jixue.wind_eye': 'Wind Eye',
+        'block.jixue.broken_stele': 'Broken Stele',
+        'block.jixue.jade_seal': 'Jade Inscription',
         'effect.jixue.snow_blessing': 'Jixue’s Blessing',
         'item.jixue.frost_smithing_template': 'Frost Smithing Template',
         'item.jixue.parry_jade': 'Parry Jade',
@@ -1477,7 +1535,7 @@ def write_all(z, voice_captions):
         'command.jixue.peaceful': 'The White Dragon will not fight on Peaceful.',
         'command.jixue.reload': '§bJixue §8· §fReloaded jixue-boss.properties.',
         'command.jixue.reload_failed': 'Could not reload jixue-boss.properties.',
-        'command.jixue.sanctum': '§bCloudsea Sanctum §8· §fRaised at (%s, %s, %s).',
+        'command.jixue.sanctum': '§bBamboo Sanctuary §8· §fRaised at (%s, %s, %s).',
         'command.jixue.setsu': 'Install the standalone Setsu mod to summon the maiden. Your pearl is safe.',
         'command.jixue.space': 'The path is blocked. Seek open ground.',
         'command.jixue.summon': '§bJixue §8· §fStrike the head. Keep clear of the frost sigils.',
@@ -1578,7 +1636,7 @@ def write_all(z, voice_captions):
         'nav.jixue.left': '← Left %s°',
         'nav.jixue.level': 'Above or below',
         'nav.jixue.lower': ' ↓%s blocks',
-        'nav.jixue.missing': '§7No sanctum found. Try the snowy plains or mountains.',
+        'nav.jixue.missing': '§7No sanctum found. Try the bamboo jungle.',
         'nav.jixue.overworld': '§bDragonseeker §7· Seek the dragon in the Overworld.',
         'nav.jixue.pending': 'Awaiting confirmation',
         'nav.jixue.predicted': '§7Possible Sanctum',

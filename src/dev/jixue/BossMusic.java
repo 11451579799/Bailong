@@ -89,6 +89,11 @@ final class BossMusic {
                 }
         boolean mute = mc.options.getFinalSoundSourceVolume(SoundSource.MUSIC) <= 0;
         boolean record = !records.isEmpty() && mc.options.getFinalSoundSourceVolume(SoundSource.RECORDS) > 0;
+        if (RainCourt.hushed()) {
+            if (mc.getMusicManager().getCurrentMusicTranslationKey() != null)
+                mc.getMusicManager().stopPlaying();
+            target = null;
+        }
         if (mute || record)
             target = null;
         if (target != null && mc.getMusicManager().getCurrentMusicTranslationKey() != null)

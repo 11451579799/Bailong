@@ -9,11 +9,81 @@ import org.joml.Quaternionf;
 import org.joml.Vector3f;
 
 final class FlightTest {
+    private static void testDescent() {
+        for (int i = 0; i <= 10; i++) {
+            double link = i*.1, speed = 1;
+            for (int t = 200; t < Descent.ROAR; t++) {
+                double step = Descent.stroke(t+1, link) - Descent.stroke(t, link);
+                if (step < 0 || step > speed + .00001 || t >= Descent.STOP && step != 0)
+                    throw new AssertionError("Arrival stroke reaccelerated at " + t);
+                speed = step;
+            }
+        }
+        for (double link : new double[]{0, .5, 1}) {
+            double speed = 1;
+            for (int i = 0; i < Descent.ROAR - Descent.STOP; i++) {
+                double delta = Descent.coast(i+1, link)-Descent.coast(i, link);
+                if (!(delta > 0 && delta < speed))
+                    throw new AssertionError("Driven motion during passive coast");
+                speed = delta;
+            }
+            if (speed > .005)
+                throw new AssertionError("Tail still swinging at roar");
+        }
+        for (float yaw : new float[]{0, 90, -60, 180}) {
+            var previous = Descent.path(Descent.SPAWN, yaw);
+            double low = previous.y;
+            for (int i = Descent.SPAWN * 4 + 1; i <= Descent.END * 4; i++) {
+                var p = Descent.path(i*.25, yaw);
+                if (!(previous.distanceTo(p) < .36))
+                    throw new AssertionError("Arrival discontinuity at " + i*.25);
+                previous = p;
+                low = Math.min(low, p.y);
+            }
+            Vec3 prior = Descent.path(Descent.END - 10, yaw).subtract(Descent.path(Descent.END - 11, yaw));
+            for (int t = Descent.END - 9; t <= Descent.END; t++) {
+                var step = Descent.path(t, yaw).subtract(Descent.path(t-1, yaw));
+                if (step.length() < .22 || step.distanceTo(prior) > .08 || step.dot(prior) <= 0)
+                    throw new AssertionError("Roar exit stalled at " + t + " yaw=" + yaw);
+                prior = step;
+            }
+            if (prior.distanceTo(Descent.exitVelocity(yaw)) > 1e-6 || prior.horizontalDistance() < .45 || prior.y < .30)
+                throw new AssertionError("Opening momentum lost");
+            if (low < 6 || low >= 6.4 || Descent.path(Descent.STOP, yaw).y != 6.5
+                    || Descent.path(Descent.TEAR, yaw).y < 27)
+                throw new AssertionError("Missing brake or rebound " + low);
+        }
+        double shade = 1;
+        for (int i = Descent.ROAR; i <= Descent.SKY_END + 1; i++) {
+            double next = Presentation.skyCover(.32, Descent.ink(i));
+            if (next > shade || next < .4 || shade - next > .02)
+                throw new AssertionError("Storm handoff at " + i);
+            shade = next;
+        }
+        if (shade != Presentation.skyCover(.32, 0) || Presentation.skyCover(0, 0) != 0)
+            throw new AssertionError("Ritual sky outlived its transition");
+        for (double normal : new double[]{4, 12, 21}) {
+            double previous = Descent.bankHeight(0, normal);
+            for (int i = 1; i <= Descent.BANK_TICKS; i++) {
+                double h = Descent.bankHeight(i, normal);
+                if ((i <= 64 && h < 18) || h < normal || h > previous || previous - h > .85)
+                    throw new AssertionError("Grove bank clearance at " + i);
+                previous = h;
+            }
+            if (previous != normal)
+                throw new AssertionError("First orbit never released");
+        }
+    }
+
     static void run() {
+        testDescent();
         testEncounterScales();
         testEyeHits();
         testClientTimeline();
+        testInterruptedSweep();
         testSnapshotIsolation();
+        testMaterialMotion();
+        testLocalImpact();
         testWindupContinuity();
         testCoreFlight();
         testWorldAndSelfCollision();
@@ -140,6 +210,127 @@ final class FlightTest {
         }
     }
 
+    private static float waveStrength(float speed, float acceleration, float climb) {
+        var flow = new BodyFlow();
+        var socket = new Vector3f();
+        flow.reset();
+        for (int i = 0; i < 40; i++) {
+            flow.load(speed, acceleration, climb, 0, 1);
+            flow.advance(Vec3.ZERO, socket, null, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 1);
+        }
+        // Hold the carrier phase and all other pose inputs fixed.
+        float sum = 0;
+        for (int i = 20; i < Flight.LINKS; i++) {
+            var dir = new Vector3f(0, 0, -1);
+            flow.shape(i, dir, 1, 1, 1, 0, 0, 0, 1, 1, 1);
+            sum += Math.abs(dir.x);
+        }
+        return sum;
+    }
+
+    private static void testMaterialMotion() {
+        float drive = waveStrength(.48f, .06f, 0), cruise = waveStrength(.48f, 0, 0);
+        float glide = waveStrength(.48f, 0, -.42f), brake = waveStrength(.48f, -.07f, 0);
+        float hover = waveStrength(0, 0, 0);
+        if (!(drive > cruise && cruise > glide && glide > hover && hover > 0 && brake < glide))
+            throw new AssertionError("Unexpected thrust / glide / brake response");
+        System.out.println("Wave strength: drive=" + drive + " cruise=" + cruise + " glide=" + glide
+                + " brake=" + brake + " hover=" + hover);
+
+        int lastPeak = -1;
+        for (double u : new double[]{.12, .5, .94}) {
+            int peak = 0;
+            float high = 0, low = 0;
+            for (int t = Descent.STOP - 6; t <= Descent.ROAR; t++) {
+                float value = Descent.flex(t, u);
+                if (value > high) {
+                    high = value;
+                    peak = t;
+                }
+                low = Math.min(low, value);
+            }
+            if (peak <= lastPeak || high < .025 || low >= 0 || -low > .22 * high || Descent.flex(Descent.ROAR, u) != 0)
+                throw new AssertionError("Invalid brake propagation at " + u);
+            lastPeak = peak;
+        }
+
+        SilkFlow flow = new SilkFlow();
+        Quaternionf[] rotations = new Quaternionf[7];
+        for (int i = 3; i <= 6; i++)
+            rotations[i] = new Quaternionf();
+        float[] bend = new float[SilkFlow.SIZE];
+        float mid = 0, tip = 0;
+        int midPeak = -1, tipPeak = -1;
+        for (int step = 0; step < 72; step++) {
+            flow.advance(rotations, rotations, new Vector3f(0, step < 3 ? .24f : 0, 0), new Vector3f());
+            flow.snapshot(bend);
+            for (int part = 3; part <= 6; part++) {
+                var root = new Vector3f(Flight.pivotRef(part));
+                SilkFlow.deform(bend, part, SilkFlow.weight(part, root), root);
+                if (!root.equals(Flight.pivotRef(part)))
+                    throw new AssertionError("Moving strand socket");
+                Vector3f end = new Vector3f();
+                SilkFlow.deform(bend, part, 4, end);
+                if (!end.isFinite() || end.length() > .8f || step == 71 && end.length() > .001f)
+                    throw new AssertionError("Unstable strand " + part + " at " + step);
+                if (part != 5)
+                    continue;
+                var half = new Vector3f();
+                SilkFlow.deform(bend, part, 2, half);
+                if (half.length() > mid) {
+                    mid = half.length();
+                    midPeak = step;
+                }
+                if (end.length() > tip) {
+                    tip = end.length();
+                    tipPeak = step;
+                }
+            }
+        }
+        if (!(mid > .01f && tip > mid && tipPeak > midPeak))
+            throw new AssertionError("Strand lag " + mid + "/" + tip + " peaks " + midPeak + "/" + tipPeak);
+        System.out.println("Strand response: mid=" + mid + " tip=" + tip + " substeps=" + midPeak + "/" + tipPeak);
+    }
+
+    private static void testLocalImpact() {
+        Flight f = new Flight(Flight.STANDARD);
+        Vec3 origin = new Vec3(0, 80, 0);
+        Flight base = new Flight(Flight.STANDARD);
+        int slot = 9, link = Flight.PART_SPECS[slot].link();
+        Vec3 hit = new Vec3(-1, 0, 0);
+        int event = SpineImpact.pack(0, slot, hit, 9);
+        if (event == SpineImpact.pack(event, slot, hit, 9))
+            throw new AssertionError("Consecutive equal hits lost");
+        float centerPeak = 0, nearPeak = 0;
+        int centerStep = 0, nearStep = 0;
+        for (int tick = 0; tick <= 16; tick++) {
+            f.advanceClient(origin, 0, tick, 0, -500, null, 0);
+            base.advanceClient(origin, 0, tick, 0, -500, null, 0);
+            var idle = base.interpolateClient(origin, .5f).pose();
+            if (tick == 0)
+                f.impact(event);
+            var frame = f.interpolateClient(origin, .5f).pose();
+            for (int i = 0; i < Flight.LINKS; i++) {
+                int part = Flight.segment[i];
+                var delta = Flight.joint(frame, part, part).sub(Flight.joint(idle, part, part));
+                if (Math.abs(delta.y) > .001 || Math.abs(delta.z) > .001
+                        || (Math.abs(link-i) > 10 || tick >= 14) && delta.length() > .001)
+                    throw new AssertionError("Impact leaked " + i + " tick=" + tick + " delta=" + delta);
+                if (i == link && -delta.x > centerPeak) {
+                    centerPeak = -delta.x;
+                    centerStep = tick;
+                }
+                if (i == link + 4 && -delta.x > nearPeak) {
+                    nearPeak = -delta.x;
+                    nearStep = tick;
+                }
+            }
+        }
+        if (!(centerPeak > .1f && nearPeak > .02f && nearPeak < centerPeak && nearStep > centerStep))
+            throw new AssertionError("Local impact falloff " + centerPeak + "/" + nearPeak);
+        System.out.println("Waist response: center=" + centerPeak + " adjacent=" + nearPeak + " peaks=" + centerStep + "/" + nearStep);
+    }
+
     private static void testSnapshotIsolation() {
         Flight rig = new Flight();
         Vec3 origin = new Vec3(0, 80, 0);
@@ -154,13 +345,38 @@ final class FlightTest {
             rig.advanceClient(here, tick * 12, tick, 0, -500, null, 0);
             rig.interpolateClient(here, .35f);
         }
+        Vector3f[] before = new Vector3f[Flight.LINKS];
+        for (int i = 0; i < before.length; i++)
+            before[i] = rig.vertebra(i);
         Vec3 warp = origin.add(200, 0, -200);
         rig.advanceClient(warp, 165, 13, 0, -500, null, 0);
+        if (rig.solvedOrigin().distanceTo(warp) > 1e-5)
+            throw new AssertionError("Root did not rebase");
+        for (int i = 0; i < before.length; i++)
+            if (before[i].distance(rig.vertebra(i)) > 1e-5)
+                throw new AssertionError("Lost curvature at " + i);
         var first = rig.interpolateClient(warp, 0).pose();
         var last = rig.interpolateClient(warp, 1).pose();
         for (int i = 0; i < Flight.PARTS; i++) {
             if (first.position(i).distance(last.position(i)) > 1e-5f || !first.rotation(i).equals(last.rotation(i), 1e-5f))
                 throw new AssertionError("Stale interpolation data after teleport: " + i);
+        }
+        rig.advanceClient(warp, 165, 14, 0, -500, null, 0);
+        for (int i = 0; i < before.length; i++)
+            if (before[i].distance(rig.vertebra(i)) > 2)
+                throw new AssertionError("Correction injected momentum into " + i);
+        // Rebasing a stationary server rig must be equivalent to translating
+        // the entire previous trajectory, including the old breadcrumbs.
+        Flight server = new Flight(), control = new Flight();
+        for (int t = 0; t < 35; t++) {
+            var at = origin.add(0, 0, .3 * Math.min(18, t));
+            float yaw = 5 * Math.min(18, t);
+            server.stepServerOnly(t >= 31 ? at.add(200, 30, -200) : at, yaw, t, 0, -500, null, 0, yaw, null);
+            control.stepServerOnly(at, yaw, t, 0, -500, null, 0, yaw, null);
+            if (t >= 31)
+                for (int i = 0; i < before.length; i++)
+                    if (server.vertebra(i).distance(control.vertebra(i)) > 2)
+                        throw new AssertionError("Server correction distorted " + i);
         }
         if (!initial.position(Flight.TIP).equals(savedPosition) || !initial.rotation(Flight.TIP).equals(savedRotation))
             throw new AssertionError("Renderer pose overwritten by subsequent ticks");
@@ -790,6 +1006,35 @@ final class FlightTest {
             throw new AssertionError("Tail snapped on cast");
     }
 
+    private static void testInterruptedSweep() {
+        Flight rig = new Flight(1.55f);
+        Flight.RenderPose prior = null;
+        float worstGap = 0, minDot = 1;
+        for (int tick = 0; tick < 125; tick++) {
+            // Stagger at full extension instead of playing through the authored recovery.
+            int cast = tick >= 50 && tick < 105 ? Battle.Move.TAIL.ordinal() + 1 : 0;
+            Vec3 pos = new Vec3(.28 * tick, 78, .11 * tick);
+            rig.advanceClient(pos, tick * 2, tick, cast, tick - 95, null, tick >= 105 ? 2 : 0);
+            for (int half = 1; half <= 2; half++) {
+                var pose = rig.interpolateClient(pos, half * .5f).pose();
+                Vector3f last = null;
+                for (int i = 0; i < Flight.LINKS; i++) {
+                    int j = Flight.segment[i];
+                    var p = Flight.joint(pose, j, j);
+                    if (last != null)
+                        worstGap = Math.max(worstGap, Math.abs(last.distance(p) - Flight.length[i] * 1.55f));
+                    if (prior != null && i > 6)
+                        minDot = Math.min(minDot, Math.abs(prior.rotation(j).dot(pose.rotation(j))));
+                    last = p;
+                }
+                prior = pose;
+            }
+        }
+        if (!(worstGap < .1f && minDot > .89f))
+            throw new AssertionError("Interrupted sweep: gap=" + worstGap + " rotation dot=" + minDot);
+        System.out.println("Interrupted sweep: gap=" + worstGap + " rotation dot=" + minDot);
+    }
+
     private static void testClientTimeline() {
         Flight visible = new Flight(), hidden = new Flight();
         Vec3 last = new Vec3(19000000, 78, -19000000);
@@ -905,6 +1150,8 @@ final class FlightTest {
         };
 
         float maxFloorPen = 0, maxWallPen = 0, maxCeilPen = 0, maxSelfRatio = 0, maxSpacingErr = 0;
+        var previous = new Vector3f[Flight.LINKS];
+        float minBendCos = 1, maxLinkStep = 0;
         // Fly low along a tight figure-8 right next to a wall, then reverse 180 degrees and hover low!
         for (int i = 0; i < 360; i++) {
             Vec3 head;
@@ -945,6 +1192,16 @@ final class FlightTest {
                 maxWallPen = Math.max(maxWallPen, (float) ((wx + r) - wallX));
                 maxCeilPen = Math.max(maxCeilPen, (float) ((wy + r) - ceilY));
             }
+            // Exact lengths alone cannot catch a reversed segment or a tail teleport.
+            for (int k = 2; k < Flight.LINKS; k++) {
+                var p = rig.vertebra(k);
+                if (previous[k] != null)
+                    maxLinkStep = Math.max(maxLinkStep, p.distance(previous[k]));
+                previous[k] = p;
+                var a = rig.vertebra(k - 1);
+                minBendCos = Math.min(minBendCos, new Vector3f(p).sub(a).normalize()
+                        .dot(a.sub(rig.vertebra(k - 2)).normalize()));
+            }
             // After initial warm-up settle (first 10 ticks), verify spine never self-intersects!
             if (i >= 12) {
                 for (int a = 0; a < Flight.LINKS; a++) {
@@ -962,6 +1219,8 @@ final class FlightTest {
         }
         System.out.println("Collision: spacingErr=" + maxSpacingErr + ", floorPen=" + maxFloorPen + ", wallPen="
                 + maxWallPen + ", ceilPen=" + maxCeilPen + ", selfPenRatio=" + maxSelfRatio);
+        if (!(minBendCos >= 0 && maxLinkStep < 6))
+            throw new AssertionError("Fold or snap under contact: cos=" + minBendCos + " step=" + maxLinkStep);
         if (maxSpacingErr > 0.0001f)
             throw new AssertionError("Spacing error under collision: " + maxSpacingErr);
         if (maxFloorPen > 0.04f || maxWallPen > 0.04f || maxCeilPen > 0.04f)

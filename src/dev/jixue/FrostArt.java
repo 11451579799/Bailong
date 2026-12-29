@@ -134,9 +134,21 @@ final class FrostArt extends FrostGeometry {
             return;
         }
         var strokes = BossAtmosphere.strokes();
-        collector.submitCustomGeometry(poses, RenderTypes.lightning(),
-                (matrix, vertices) -> new FrostCourt(q, matrix, vertices).court(strokes));
-        if (q.cast().move() != null && !q.cast().marks().isEmpty()) {
+        boolean cast = q.cast().move() != null && !q.cast().marks().isEmpty();
+        // One lightning submission per dragon. The court is world-aligned, only the attack rotates.
+        collector.submitCustomGeometry(poses, RenderTypes.lightning(), (matrix, vertices) -> {
+            new FrostCourt(q, matrix, vertices).court(strokes);
+            if (cast) {
+                var aimed = matrix;
+                if (q.cast().aimYaw() != 0) {
+                    aimed = new PoseStack.Pose();
+                    aimed.set(matrix);
+                    aimed.rotate(new Quaternionf().rotationY((float) -q.cast().aimYaw()));
+                }
+                new FrostArt(q, aimed, vertices).drawMove();
+            }
+        });
+        if (cast) {
             poses.pushPose();
             if (q.cast().aimYaw() != 0)
                 poses.rotate(new Quaternionf().rotationY((float) -q.cast().aimYaw()));
@@ -145,8 +157,6 @@ final class FrostArt extends FrostGeometry {
                 collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(StormClouds.SNOW),
                         (matrix, vertices) -> FrostFloor.frostMarks(q, matrix, vertices));
             }
-            collector.submitCustomGeometry(poses, RenderTypes.lightning(),
-                    (matrix, vertices) -> new FrostArt(q, matrix, vertices).drawMove());
             poses.popPose();
         }
     }

@@ -3,6 +3,7 @@ package dev.jixue;
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import net.minecraft.client.renderer.texture.OverlayTexture;
+import org.joml.Vector3f;
 
 /**
  * Zero-allocation primitive-float 3D voxel geometry emitter for Minecraft combat VFX and relic renderers.
@@ -33,22 +34,27 @@ final class VoxelDraw {
             int startArgb, int endArgb) {
         if (((startArgb | endArgb) >>> 24) == 0)
             return;
-        out.addVertex(pose, ax, ay, az).setColor(startArgb);
-        out.addVertex(pose, bx, by, bz).setColor(startArgb);
-        out.addVertex(pose, cx, cy, cz).setColor(endArgb);
-        out.addVertex(pose, dx, dy, dz).setColor(endArgb);
+        var point = POINT.get();
+        vertex(pose, out, point, ax, ay, az).setColor(startArgb);
+        vertex(pose, out, point, bx, by, bz).setColor(startArgb);
+        vertex(pose, out, point, cx, cy, cz).setColor(endArgb);
+        vertex(pose, out, point, dx, dy, dz).setColor(endArgb);
+    }
+
+    // The vanilla pose overload constructs a temporary vector per vertex. Only scalars escape.
+    private static final ThreadLocal<Vector3f> POINT = ThreadLocal.withInitial(Vector3f::new);
+
+    private static VertexConsumer vertex(PoseStack.Pose pose, VertexConsumer out, Vector3f point,
+            float x, float y, float z) {
+        pose.pose().transformPosition(x, y, z, point);
+        return out.addVertex(point.x, point.y, point.z);
     }
 
     static void solidQuad(PoseStack.Pose pose, VertexConsumer out,
             float ax, float ay, float az, float bx, float by, float bz,
             float cx, float cy, float cz, float dx, float dy, float dz,
             int argb) {
-        if ((argb >>> 24) == 0)
-            return;
-        out.addVertex(pose, ax, ay, az).setColor(argb);
-        out.addVertex(pose, bx, by, bz).setColor(argb);
-        out.addVertex(pose, cx, cy, cz).setColor(argb);
-        out.addVertex(pose, dx, dy, dz).setColor(argb);
+        quad(pose, out, ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, argb, argb);
     }
 
     /** Axis-aligned 6-face Minecraft directional-shaded 3D voxel cuboid (zero allocations). */
@@ -214,13 +220,18 @@ final class VoxelDraw {
             float ax, float ay, float az, float bx, float by, float bz,
             float cx, float cy, float cz, float dx, float dy, float dz,
             int bottom, int top, float nx, float ny, float nz) {
-        out.addVertex(pose, ax, ay, az).setColor(bottom).setUv(0f, 1f)
-                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(pose, nx, ny, nz);
-        out.addVertex(pose, bx, by, bz).setColor(bottom).setUv(1f, 1f)
-                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(pose, nx, ny, nz);
-        out.addVertex(pose, cx, cy, cz).setColor(top).setUv(1f, 0f)
-                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(pose, nx, ny, nz);
-        out.addVertex(pose, dx, dy, dz).setColor(top).setUv(0f, 0f)
-                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(pose, nx, ny, nz);
+        var point = POINT.get();
+        pose.transformNormal(nx, ny, nz, point);
+        nx = point.x;
+        ny = point.y;
+        nz = point.z;
+        vertex(pose, out, point, ax, ay, az).setColor(bottom).setUv(0f, 1f)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(nx, ny, nz);
+        vertex(pose, out, point, bx, by, bz).setColor(bottom).setUv(1f, 1f)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(nx, ny, nz);
+        vertex(pose, out, point, cx, cy, cz).setColor(top).setUv(1f, 0f)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(nx, ny, nz);
+        vertex(pose, out, point, dx, dy, dz).setColor(top).setUv(0f, 0f)
+                .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light).setNormal(nx, ny, nz);
     }
 }

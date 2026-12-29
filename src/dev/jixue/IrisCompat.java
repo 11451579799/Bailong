@@ -63,18 +63,9 @@ final class IrisCompat {
         }
     }
 
-    /**
-     * Shadow-pass dragon body LOD: keeps the skull, limb cores, even spine rings, central tail shaft,
-     * and tail tip while skipping fine head accessories, pearl, odd spine rings, and side ribbons.
-     * Under soft PCF shader shadows the silhouette is indistinguishable at ~50% fewer shadow vertices.
-     */
+    // The first ring submits a continuous silhouette for the whole spine.
     static boolean shouldDrawPartInShadow(int partIndex) {
-        if (partIndex == Flight.HEAD || partIndex == Flight.TRAIN || partIndex == Flight.TIP)
-            return true;
-        if (partIndex == Flight.PEARL || partIndex <= 6)
-            return false;
-        if (partIndex == Flight.TRAIN + 1 || partIndex == Flight.TRAIN + 2)
-            return false;
-        return partIndex < 23 || (partIndex & 1) == 0;
+        return partIndex == Flight.HEAD || partIndex == Flight.TRAIN || partIndex == Flight.TIP
+                || partIndex == Flight.segment[0] || partIndex >= 7 && partIndex < 23;
     }
 }

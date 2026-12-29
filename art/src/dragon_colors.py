@@ -11,6 +11,8 @@ if str(SRC) not in sys.path:
     sys.path.insert(0, str(SRC))
 
 from materials import BASE_UV, PALETTE_TILES, STYLES, UV, render_tile, surface
+from materials.pbr import companion_tiles
+from materials.interior import trim_interior
 from form import V, rot, rz
 
 ROOT = SRC.parents[1]
@@ -43,19 +45,98 @@ def validate_atlas_layout():
     return len(used)
 
 
+MAP_SUFFIXES = ('', '_n', '_s')
+
+
+# A pearl latitude is four coaxial bars rotated about Y. Opposite walls
+# share tangent-space slopes. The staggered cap heights need separate cells.
+def _pearl_key(box, side):
+    if box['g'] != '06 Pearl/Moon' or box['mat'] not in ('river', 'aqua', 'foam', 'spark'):
+        return None
+    wall = {'east': 'x', 'west': 'x', 'south': 'z', 'north': 'z'}.get(side)
+    return (box['c'][1], wall or side, 0 if wall else box['s'][1])
+
+
+def _pearl_layout():
+    boxes = json.loads((ART / 'work/dragon.json').read_text('utf8'))
+    bars = [b for b in boxes if _pearl_key(b, 'up')]
+    if len(bars) != 36:
+        raise ValueError('Unexpected pearl shell')
+    cy = (min(b['c'][1] for b in bars) + max(b['c'][1] for b in bars)) / 2
+    # Use only unused 32px cells, including the bleed area of off-grid eye tiles.
+    free = iter((x, y, x+24, y+24) for y in range(4, 512, 32) for x in range(4, 512, 32)
+                if all(abs(x-UV[t][0]) >= 32 or abs(y-UV[t][1]) >= 32 for t in PALETTE_TILES))
+    cells = {}
+    for box in bars:
+        for side in ('up', 'down', 'east', 'south'):
+            key = _pearl_key(box, side)
+            if key not in cells:
+                tile = surface(box['g'], box['mat'], side, box['n'])
+                cells[key] = (next(free), tile, box['s'], box['c'][1] - cy)
+    return cells
+
+
+PEARL_CELLS = _pearl_layout()
+
+
+def _pearl_normals(face, size, dy):
+    # Project the sphere radius vector onto the Minecraft face's U and V axes.
+    # LabPBR stores X and downward Y. The hidden inner caps are back-facing.
+    from math import sqrt
+    sx, sy, sz = size
+    for y in range(24):
+        for x in range(24):
+            u, v = (x + .5) / 24 - .5, (y + .5) / 24 - .5
+            if face == 'x':
+                a, b, c = u * sz, v * sy - dy, sx / 2
+            elif face == 'z':
+                a, b, c = u * sx, v * sy - dy, sz / 2
+            else:
+                a, b, c = u * sx, v * sz, dy + (sy / 2 if face == 'up' else -sy / 2)
+            k = 127.5 / sqrt(a*a + b*b + c*c)
+            yield round(127.5 + a*k), round(127.5 + b*k), 255, 255
+
+
+def _pearl_cells(image, normal=False):
+    for (_, face, _), (rect, tile, size, dy) in PEARL_CELLS.items():
+        if normal:
+            _paste_cell(image, rect, list(_pearl_normals(face, size, dy)))
+        else:
+            x, y, r, b = UV[tile]
+            image.paste(image.crop((x-4, y-4, r+4, b+4)), (rect[0]-4, rect[1]-4))
+
+
+def _paste_cell(atlas, rect, pixels):
+    from PIL import Image
+    x, y, _, _ = rect
+    # Extend edge pixels into a 4 px gutter, separately for every channel.
+    cell = Image.new(atlas.mode, (32, 32))
+    cell.putdata([pixels[min(23, max(0, v))*24 + min(23, max(0, u))]
+                  for v in range(-4, 28) for u in range(-4, 28)])
+    atlas.paste(cell, (x - 4, y - 4))
+
+
+def pbr_for(style):
+    from PIL import Image
+    normal = Image.new('RGBA', (512, 512), (128, 128, 255, 255))
+    specular = Image.new('RGBA', (512, 512), (0, 10, 0, 255))
+    for tile in PALETTE_TILES:
+        n, s = companion_tiles(style, tile)
+        _paste_cell(normal, UV[tile], n)
+        _paste_cell(specular, UV[tile], s)
+    _pearl_cells(normal, normal=True)
+    _pearl_cells(specular)
+    return normal, specular
+
+
 def atlas_for(style, _source=None):
     """Build a standalone 512x512 procedural dragon texture atlas for `style`."""
     from PIL import Image
     assert style in STYLES, style
     out = Image.new('RGB', (512, 512), '#2c253f' if style == 'violet' else '#142e3f')
     for tile in PALETTE_TILES:
-        x, y, _, _ = UV[tile]
-        cell = Image.new('RGB', (24, 24))
-        cell.putdata(render_tile(style, tile))
-        # Four-pixel gutters keep mipmap seams off every UV boundary.
-        for v in range(-4, 28):
-            for u in range(-4, 28):
-                out.putpixel((x + u, y + v), cell.getpixel((min(23, max(0, u)), min(23, max(0, v)))))
+        _paste_cell(out, UV[tile], render_tile(style, tile))
+    _pearl_cells(out)
     return out
 
 
@@ -96,9 +177,10 @@ def export():
     PACKS.mkdir(exist_ok=True)
     used_count = validate_atlas_layout()
     for style, title in TITLES.items():
-        image = atlas_for(style)
-        data = encode(image)
-        (OUTPUT / (style + '.png')).write_bytes(data)
+        maps = {suffix: encode(image) for suffix, image in
+                zip(MAP_SUFFIXES, (atlas_for(style), *pbr_for(style)), strict=True)}
+        for suffix, data in maps.items():
+            (OUTPUT / f'{style}{suffix}.png').write_bytes(data)
         meta = {'pack': {'description': f'霁雪  ·  {title}   |   白龙 26.4', 'min_format': [104, 0], 'max_format': [104, 0]}}
         path = PACKS / f'Jixue-{style.title()}-26.4.zip'
         with ZipFile(path, 'w', ZIP_DEFLATED) as z:
@@ -108,8 +190,9 @@ def export():
             item = 'dragon_jade' if style == 'jade' else 'dragon'
             z.writestr('assets/jixue/items/dragon.json', json.dumps(
                 {'model': {'type': 'minecraft:model', 'model': 'jixue:item/' + item}}))
-            z.writestr(f'assets/jixue/textures/item/dragon_{style}.png', data)
-        print('Dragon palette', style, len(data), 'bytes', f'({used_count} active tiles)')
+            for suffix, data in maps.items():
+                z.writestr(f'assets/jixue/textures/item/dragon_{style}{suffix}.png', data)
+        print('Dragon palette', style, sum(map(len, maps.values())), 'bytes', f'({used_count} active tiles)')
 
 
 def _dragon_element(box):
@@ -134,7 +217,9 @@ def _dragon_element(box):
     for side in ('up', 'south', 'north', 'east', 'west', 'down'):
         material = box.get('detail', {}).get(side, box['mat'])
         tile = surface(box['g'], material, side, box['n'])
-        faces[side] = {'uv': [v / 32 for v in UV[tile]], 'texture': '#atlas'}
+        key = _pearl_key(box, side)
+        rect = PEARL_CELLS[key][0] if key else UV[tile]
+        faces[side] = {'uv': [v / 32 for v in rect], 'texture': '#atlas'}
     el['faces'] = faces
     return el
 
@@ -180,18 +265,24 @@ def write_models(archive, part_count):
         return {'atlas': texture, 'particle': texture}
 
     def mesh(key, elements, **options):
+        elements = [e for e in elements if e['faces']]
         path = 'models/item/' + key
         write(path, {'textures': textures('violet'), **options, 'elements': elements})
         write(path.replace('/dragon', '/dragon_jade'), {
             'parent': 'jixue:item/' + key, 'textures': textures('jade')})
 
     groups = defaultdict(list)
+    rigid = defaultdict(list)
     body, sockets = [], []
     branches = [[], []]
     antlers = 0
     for box in json.loads((ART / 'work/dragon.json').read_text('utf8')):
         element = _dragon_element(box)
         body.append(element)
+        # Only opaque boxes that always share one transform. Never use
+        # deforming strands, detachable horns or adjacent rings as occluders.
+        if not box['g'].startswith(('02 Mane/', '01 Head/Golden antlers')):
+            rigid[box['g']].append((box, element))
         if box['n'] == 'Antler':
             # long.antler emits R then L. Leave two basal segments and the gold collars
             # on the skull. Keep the same pivots and side order as flight.py.
@@ -209,6 +300,8 @@ def write_models(archive, part_count):
             sockets.append(box)
     if len(groups) != part_count or len(sockets) != 2 or antlers != 32:
         raise ValueError('Dragon cuboids do not match the flight rig')
+    for part in rigid.values():
+        trim_interior(*zip(*part))
     lids = _eyelids(sockets)
 
     mesh('dragon', body, display=_display())

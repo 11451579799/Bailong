@@ -25,9 +25,7 @@ public final class ModEffects {
             Blocks.BLUE_ICE.defaultBlockState());
 
     public static final Holder<MobEffect> FROST_MARK = register("frost_mark",
-            new JixueEffect(MobEffectCategory.HARMFUL, 0x64E6FF)
-                    .addAttributeModifier(Attributes.MOVEMENT_SPEED, Jixue.id("effect.frost_mark"), -0.12,
-                            AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL));
+            new JixueEffect(MobEffectCategory.HARMFUL, 0x64E6FF));
 
     public static final Holder<MobEffect> LEGACY = register("snow_blessing",
             new JixueEffect(MobEffectCategory.BENEFICIAL, 0xA5F7EA));
@@ -60,6 +58,20 @@ public final class ModEffects {
                 amp, false, !(target instanceof net.minecraft.world.entity.player.Player), true));
     }
 
+    static void applyDragonFrost(LivingEntity target, Battle.Move move) {
+        applyFrostMark(target, 120, 2);
+        int ticks = CombatMechanics.freezingTicks(move);
+        if (ticks > 0 && !target.hasEffect(LEGACY))
+            target.addEffect(new MobEffectInstance(MobEffects.FREEZING, ticks));
+    }
+
+    static void thaw(LivingEntity target) {
+        if (target.hasEffect(MobEffects.FREEZING))
+            target.removeEffect(MobEffects.FREEZING);
+        if (target.getTicksFrozen() > 0)
+            target.setTicksFrozen(0);
+    }
+
     /** Grants Storm Resonance (雷返共鸣): boosted mobility + lightning-infused strike. */
     public static void applyStormResonance(LivingEntity entity, int durationTicks, int amplifier) {
         if (entity == null || !entity.isAlive())
@@ -80,19 +92,23 @@ public final class ModEffects {
         MobEffectInstance mark = target.getEffect(FROST_MARK);
         if (mark == null)
             return 0F;
+        float burst = CombatMechanics.frostShatterDamage(baseBonus, mark.getAmplifier() + 1);
+        consumeMark(level, target, attacker, mark);
+        var src = attacker != null ? level.damageSources().mobAttack(attacker) : level.damageSources().lightningBolt();
+        target.hurtServer(level, src, burst);
+        return burst;
+    }
+
+    static void consumeMark(ServerLevel level, LivingEntity target, LivingEntity attacker, MobEffectInstance mark) {
         int stacks = mark.getAmplifier() + 1;
         target.removeEffect(FROST_MARK);
         if (attacker instanceof ServerPlayer p && Charms.wears(p, ModItems.THUNDER_SEAL))
             p.addEffect(new MobEffectInstance(MobEffects.SPEED, 50, 1));
-        float burst = CombatMechanics.frostShatterDamage(baseBonus, stacks);
-        var src = attacker != null ? level.damageSources().mobAttack(attacker) : level.damageSources().lightningBolt();
-        target.hurtServer(level, src, burst);
         double x = target.getX(), y = target.getY() + target.getBbHeight() * 0.5, z = target.getZ();
         level.sendParticles(ICE_SHARD, x, y, z, 10 + stacks * 3, 0.45, 0.35, 0.45, 0.12);
         level.sendParticles(ParticleTypes.ELECTRIC_SPARK, x, y, z, 10 + stacks * 3, 0.5, 0.4, 0.5, 0.10);
         level.sendParticles(ParticleTypes.END_ROD, x, y - .35, z, 3, 0.35, 0.18, 0.35, 0.04);
         level.playSound(null, x, y, z, BossSounds.FROST_SHATTER, target.getSoundSource(), 1F, 1F);
-        return burst;
     }
 
     private static final class JixueEffect extends MobEffect {

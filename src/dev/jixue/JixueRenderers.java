@@ -283,22 +283,6 @@ final class JixueRenderers {
         }
     }
 
-    static void ward(PoseStack pose, SubmitNodeCollector collector, float t) {
-        collector.submitCustomGeometry(pose, RenderTypes.lightning(), (m, out) -> {
-            for (int band = -1; band <= 1; band += 2) {
-                double spin = band * t * .014;
-                int tint = band > 0 ? 0x59f7ff : 0xffbe59;
-                ring(m,out,0,2.1F,0,4.9F,.035F,32,band * .54,spin,tint,.65);
-                for (int i = 0; i < 12; i++) {
-                    double a = i * PI / 6 + spin;
-                    float x = (float)sin(a) * 4.9F, z = (float)cos(a) * 4.9F;
-                    float y = 2.1F + band * z * .51F;
-                    octahedron(m,out,x,y,z*.86F,.27F,.54F,a,tint,0xeaffff,.85);
-                }
-            }
-        });
-    }
-
     private static void blessing(PoseStack pose, SubmitNodeCollector collector, double t) {
         collector.submitCustomGeometry(pose, RenderTypes.lightning(), (m, out) -> {
             ring(m, out, .5f, 1.12f, .5f, .91f, .021f, 24, .12, t * .018, 0x76e8d1, .58);
@@ -312,7 +296,65 @@ final class JixueRenderers {
         });
     }
 
+    private static final Identifier TUFF = Identifier.withDefaultNamespace("textures/block/tuff.png");
+
+    // The four inlays follow the actual two steps down to the broken rim, then climb the pylon plinths.
+    private static void unseal(PoseStack.Pose m, VertexConsumer out, double age) {
+        double fade = Presentation.smooth((Descent.SPAWN-age)/16.);
+        for (int i = 0; i < 4; i++) {
+            int dx = i == 0 ? 1 : i == 2 ? -1 : 0;
+            int dz = i == 1 ? 1 : i == 3 ? -1 : 0;
+            float lastY = .18f;
+            for (int j = 1; j <= 22; j++) {
+                double light = Presentation.smooth((age - 34 - i*6 - j) / 6.) * fade;
+                if (light <= 0)
+                    break;
+                float r = j * .5f;
+                float y = (r < 4 ? 0 : r < 4.5 ? -.5f : r < 7 ? -1 : r < 7.5 ? -1.5f
+                        : r < 9 ? -2 : r < 9.5 ? -1.5f : r < 10.5 ? -1 : 1) + .16f;
+                float x = .5f + r*dx, z = .5f + r*dz;
+                float ax = x-.5f*dx, az = z-.5f*dz;
+                VoxelDraw.bar(m, out, ax,lastY,az,x,y,z,.030f,0x56ffdc,light*.64,light*.64);
+                if (j == 6 || j == 12 || j == 20)
+                    ring(m,out,x,y,z,.31f,.04f,4,0,0,0xffda86,light);
+                lastY = y;
+            }
+        }
+        // Fine lines of rime advance first. The fractured moon is made whole only in light.
+        double frost = Presentation.smooth(age/40.) * fade;
+        for (int i = 0; i < 8; i++) {
+            float dx = (float)cos(i*PI/4), dz = (float)sin(i*PI/4);
+            float r = (float)frost * 2.6f;
+            float x = .5f+r*dx, z = .5f+r*dz;
+            VoxelDraw.bar(m,out,.5f,.175f,.5f,x,.175f,z,.035f,0x9befff,.85*frost,.6*frost);
+            for (int side = -1; side <= 1; side += 2)
+                VoxelDraw.bar(m,out,x-.4f*r*dx,.175f,z-.4f*r*dz,x-.21f*r*(dx+side*dz),.175f,
+                        z-.21f*r*(dz-side*dx),.026f,0xd7ffff,.88*frost,.35*frost);
+        }
+        double moon = Presentation.smooth((age-77)/26.)*fade;
+        if (moon > 0) {
+            ring(m,out,.5f,2.5f,-6.88f,5.25f,.09f,32,PI/2,0,0x5df8db,.86*moon);
+            ring(m,out,.5f,2.5f,-6.87f,5.49f,.036f,32,PI/2,0,0xffd088,moon);
+        }
+    }
+
+    private static void fragments(PoseStack.Pose m, VertexConsumer out, double age) {
+        for (int i = 0; i < 42; i++) {
+            double t = (age - 56 - i % 13)/32.;
+            if (t <= 0 || t >= 1)
+                continue;
+            double angle = i*2.4 + .025*sin(32*t+i) + t*t*.47;
+            float dx = (float)cos(angle), dz = (float)sin(angle), r = 4.7f + i%6;
+            float w = (float)(.11 + .085*(i%4)) * (float)sin(PI*t);
+            float y = (float)(-1.5 + (3 + i%5)*t*t*1.6 + .065*sin(44*t));
+            VoxelDraw.texturedBox(m,out,LightCoordsUtil.FULL_BRIGHT,.5f+dx*r,y,.5f+dz*r,dx,dz,
+                    w, w*1.25f, w*.33f, 0xff798b84, 0xffcaf3df, true);
+        }
+    }
+
     static final class AltarState extends BlockEntityRenderState {
+        boolean grove;
+        int duration;
         boolean blessed;
         int ritualTicks;
         boolean ascended;
@@ -340,6 +382,10 @@ final class JixueRenderers {
             s.blessed = be.getBlockState().getValue(ModBlocks.BLESSED);
             BlockEntityRenderState.extractBase(be, s, overlay);
             s.ritualTicks = be.ritualTicks();
+            s.grove = be.grove();
+            s.duration = be.duration();
+            if (s.grove && s.ritualTicks > 0 && be.getLevel() != null && be.getBlockPos().closerToCenterThan(camPos, 80))
+                RainCourt.offer(be.getBlockPos(), be.getLevel().getGameTime() - (s.duration - s.ritualTicks));
             s.ascended = be.isAscendedRitual();
             s.time = (be.getLevel() != null ? be.getLevel().getGameTime() : 0L) + partial;
             s.rise = be.raisedAt < 0 ? -1 : s.time - be.raisedAt;
@@ -357,7 +403,14 @@ final class JixueRenderers {
                         (matrix, out) -> raiseCourt(matrix, out, rise));
             if (s.ritualTicks <= 0)
                 return;
-            float prog = (float) clamp((100.0 - s.ritualTicks + s.time % 1.) / 100.0, 0., 1.);
+            double age = s.duration - s.ritualTicks + s.time % 1.;
+            if (s.grove) {
+                collector.submitCustomGeometry(pose, RenderTypes.lightning(), (m,out) -> unseal(m,out,age));
+                if (age > 56)
+                    collector.submitCustomGeometry(pose, RenderTypes.entityCutoutCull(TUFF), (m,out) -> fragments(m,out,age));
+                return;
+            }
+            float prog = (float) clamp(age / 100., 0., 1.);
             float orbY = 1.35f + prog * 3.8f;
             int mainCol = s.ascended ? 0xAD69FE : 0x24D9C7;
             int gold = 0xF5D270;

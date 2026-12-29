@@ -1,11 +1,3 @@
 {
-  "values": [
-    "minecraft:frozen_peaks",
-    "minecraft:jagged_peaks",
-    "minecraft:snowy_slopes",
-    "minecraft:ice_spikes",
-    "minecraft:snowy_plains",
-    "minecraft:grove",
-    "#minecraft:is_mountain"
-  ]
+  "values": ["minecraft:bamboo_jungle"]
 }

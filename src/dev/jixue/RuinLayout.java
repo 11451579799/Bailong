@@ -1,5 +1,8 @@
 package dev.jixue;
 
+import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
+import it.unimi.dsi.fastutil.longs.LongArrayList;
+import net.minecraft.core.SectionPos;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.Map;
@@ -41,6 +44,63 @@ final class RuinLayout {
         } else if (r2 + 9*dy*dy > 17*17)
             return -1;
         return (int) (sqrt(r2) / (eclipse ? 1.55 : .77)) + max(0, dy);
+    }
+
+    // Leave time for simulation and network work as a server approaches the 50 ms tick budget.
+    static int batchSize(int normal, float mspt) {
+        return mspt >= 47 ? normal / 4 : mspt >= 38 ? normal / 2 : normal;
+    }
+
+    // One slot per chunk collects nearby edits before relighting/remeshing.
+    // x + 3z is also x - z modulo 4, preserving the old saved cursor order.
+    static final int RISE_PERIOD = 8;
+    static int riseTick(Cell cell, BlockPos altar, int period) {
+        var p = cell.offset();
+        int x = (altar.getX() + p.getX()) >> 4;
+        int z = (altar.getZ() + p.getZ()) >> 4;
+        return cell.tick + ((x + 3*z - cell.tick) & (period - 1));
+    }
+
+    // Stable counting sort keeps foundations ahead of their roofs, with one short-lived reference array.
+    static Cell[] risePlan(BlockPos altar, int period) {
+        var plan = cells();
+        int[] next = new int[CloudseaSanctum.RISE_END + 1];
+        for (Cell cell : plan)
+            next[riseTick(cell, altar, period)]++;
+        int start = 0;
+        for (int i = 0; i < next.length; i++) {
+            int size = next[i];
+            next[i] = start;
+            start += size;
+        }
+        var sorted = new Cell[plan.length];
+        for (Cell cell : plan)
+            sorted[next[riseTick(cell, altar, period)]++] = cell;
+        return sorted;
+    }
+
+    // Group the retiring ledger independently of the rise order.
+    // First seen at the top comes out first when retire() pops from the end.
+    static void groupForRemoval(LongArrayList placed) {
+        var sections = new Long2ObjectLinkedOpenHashMap<LongArrayList>();
+        for (int i = placed.size() - 1; i >= 0; --i) {
+            long pos = placed.getLong(i);
+            sections.computeIfAbsent(SectionPos.blockToSection(pos), key -> new LongArrayList()).add(pos);
+        }
+        int write = placed.size();
+        for (LongArrayList section : sections.values())
+            for (int i = 0; i < section.size(); ++i)
+                placed.set(--write, section.getLong(i));
+    }
+
+    // Immutable geometry only. No world reads on the worker. Class
+    // initialization publishes the completed arrays even after a fast summon.
+    private static final java.util.concurrent.atomic.AtomicBoolean warming =
+            new java.util.concurrent.atomic.AtomicBoolean();
+
+    static void prepare() {
+        if (warming.compareAndSet(false, true))
+            java.util.concurrent.CompletableFuture.runAsync(RuinLayout::cells);
     }
 
     private static final class Plan {

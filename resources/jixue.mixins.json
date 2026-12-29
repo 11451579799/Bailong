@@ -5,6 +5,8 @@
   "mixins": ["GalePlumeMixin"],
   "client": [
     "CameraMixin",
+    "DragonRigMixin",
+    "RitualSoundMixin",
     "BossHealthOverlayMixin",
     "CombatOverlayMixin"
   ],

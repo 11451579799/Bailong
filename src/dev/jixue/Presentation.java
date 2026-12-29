@@ -275,6 +275,12 @@ final class Presentation {
         return x * x * (3. - 2. * x);
     }
 
+    static double skyCover(double storm, double ink) {
+        // Even the first phase (.32) sustains a storm behind the receding ink.
+        double battle = smooth(storm / .72);
+        return battle + (1 - battle) * ink;
+    }
+
     static double distanceFalloff(double dist, double radius) {
         if (radius <= 0. || dist >= radius)
             return 0.;

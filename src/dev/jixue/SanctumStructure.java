@@ -46,33 +46,55 @@ final class SanctumStructure extends Structure {
         int floor = CloudseaSanctum.floorY(y, context.heightAccessor().getMaxY());
         if (floor < 0)
             return Optional.empty();
+        // Sample terrain before vegetation. Reject water, cliffs and deep ravines instead of cutting a cylinder.
+        var center = chunk.getMiddleBlockPosition(floor);
+        for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+            var edge = center.relative(dir, 12);
+            int h = ground(context, edge);
+            if (h < context.chunkGenerator().getSeaLevel() || Math.abs(h - y) > 6)
+                return Optional.empty();
+        }
+        int gate = ground(context, center.offset(FrostPass.GATE_X, 0, FrostPass.GATE_Z));
+        if (gate < context.chunkGenerator().getSeaLevel() || Math.abs(gate - y) > 14)
+            return Optional.empty();
         return Optional.of(new GenerationStub(chunk.getMiddleBlockPosition(y),
-                pieces -> pieces.addPiece(new Terrace(chunk.getMiddleBlockPosition(floor)))));
+                pieces -> pieces.addPiece(new Terrace(center, gate - 1))));
+    }
+
+    private static int ground(GenerationContext context, BlockPos p) {
+        return context.chunkGenerator().getFirstFreeHeight(p.getX(), p.getZ(), Heightmap.Types.OCEAN_FLOOR_WG,
+                context.heightAccessor(), context.randomState());
     }
 
     private static final class Terrace extends StructurePiece {
-        private static final int EXTENT = 56, DEPTH = 8;
+        private static final int DEPTH = 26;
+        private final int floor, gate;
 
-        Terrace(BlockPos center) {
-            super(PIECE, 0, BoundingBox.fromCorners(center.offset(-EXTENT, -DEPTH, -EXTENT),
-                    center.offset(EXTENT, 16, EXTENT)));
+        Terrace(BlockPos center, int gate) {
+            super(PIECE, 0, BoundingBox.fromCorners(center.offset(-25, -DEPTH, -25),
+                    center.offset(25, 42, 54)));
+            floor = center.getY();
+            this.gate = gate;
         }
 
         Terrace(CompoundTag tag) {
             super(PIECE, tag);
+            floor = tag.getIntOr("Floor", getBoundingBox().minY() + 8);
+            gate = tag.getIntOr("Gate", floor - 6);
         }
 
         @Override
         protected void addAdditionalSaveData(StructurePieceSerializationContext context, CompoundTag tag) {
-            // The saved bounds fully determine the terrace origin.
+            tag.putInt("Floor", floor);
+            tag.putInt("Gate", gate);
         }
 
         @Override
         public void postProcess(WorldGenLevel level, StructureManager manager, ChunkGenerator generator,
                 RandomSource random, BoundingBox clip, ChunkPos chunk, BlockPos pivot) {
             var box = getBoundingBox();
-            CloudseaSanctum.build(level, new BlockPos(box.getCenter().getX(), box.minY() + DEPTH,
-                    box.getCenter().getZ()), clip);
+            CloudseaSanctum.build(level, new BlockPos(box.getCenter().getX(), floor,
+                    box.minZ() + box.getXSpan() / 2), clip, gate);
         }
     }
 }

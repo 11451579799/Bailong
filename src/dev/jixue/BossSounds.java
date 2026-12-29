@@ -10,6 +10,9 @@ final class BossSounds {
     static final SoundEvent ECLIPSE_HUSH = register("music.eclipse_hush");
     static final SoundEvent LAST_STAND = register("music.last_stand");
     static final SoundEvent DISC_FROST_THUNDER = register("music_disc.frost_thunder");
+    static final SoundEvent PRESSURE = register("sfx.pressure");
+    static final SoundEvent ARRIVAL_CALL = register("sfx.arrival_call");
+    static final SoundEvent BRONZE = register("sfx.bronze");
     static final SoundEvent PARRY_CLANG = register("sfx.parry_clang");
     static final SoundEvent DOUBLE_PARRY = register("sfx.double_parry");
     static final SoundEvent REVERSAL_CATCH = register("sfx.reversal_catch");

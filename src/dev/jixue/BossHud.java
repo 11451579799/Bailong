@@ -132,6 +132,7 @@ public final class BossHud {
         if (mc.level == null || mc.player == null || mc.isPaused())
             return;
         CameraImpulse.tickRide();
+        RainCourt.tick(mc, DRAGONS);
         BossMusic.tick(mc, DRAGONS, REMAINS);
         selectBodies(mc);
         trackOffering(mc);
@@ -185,7 +186,7 @@ public final class BossHud {
             MODEL.triggerCue(kind, activeJade, activeAscended);
         }
         lastCueSeq = seq;
-        bossVisible = nearest.isAlive();
+        bossVisible = nearest.isAlive() && (nearest.arrivalAge() < 0 || nearest.arrivalAge() >= Descent.ROAR);
         activeBossPos = nearest.getEyePosition();
         float health = nearest.getHealth(), maxHealth = nearest.getMaxHealth();
         activePhase = nearest.visualPhase();
@@ -450,8 +451,18 @@ public final class BossHud {
         }
         int hudWidth = Presentation.hudWidth(w, toastWidth);
         if (bossVisible) {
-            if (!otherBars)
-                drawBossBar(g, mc.font, hudWidth, now * 1e-9);
+            if (!otherBars) {
+                int entry = tracked.arrivalAge();
+                if (entry >= Descent.ROAR && entry < Descent.ROAR + 14) {
+                    float x = (float)Descent.ramp(entry + mc.getDeltaTracker().getGameTimeDeltaPartialTick(false), Descent.ROAR, Descent.ROAR + 14);
+                    g.pose().pushMatrix();
+                    g.pose().translate(hudWidth * (1-x) * .5f, 0);
+                    g.pose().scale(Math.max(.001f, x), 1);
+                    drawBossBar(g, mc.font, hudWidth, now * 1e-9);
+                    g.pose().popMatrix();
+                } else
+                    drawBossBar(g, mc.font, hudWidth, now * 1e-9);
+            }
             drawOffscreenThreat(g, mc, w, h, now * 1e-9);
         }
         if (MODEL.hitConfirmAlpha() > 0.01)
@@ -586,8 +597,25 @@ public final class BossHud {
         };
     }
 
+    // Keep one layout per header slot. Component refreshes visual order on language changes.
+    private static final class Label {
+        private String value;
+        private Component text;
+
+        Component of(String next) {
+            if (!next.equals(value)) {
+                value = next;
+                text = Component.literal(next);
+            }
+            return text;
+        }
+    }
+
+    private static final Label NAME = new Label(), PHASE = new Label(), BADGE = new Label();
+    private static final Component SEPARATOR = Component.literal("  ·  ");
+
     private static String local(String key) {
-        return Component.translatable(key).getString();
+        return net.minecraft.locale.Language.getInstance().getOrDefault(key);
     }
 
     private static void drawBossBar(GuiGraphicsExtractor g, Font font, int screenW, double sec) {
@@ -603,8 +631,8 @@ public final class BossHud {
         int accent = duel ? 0xFFFFDB87 : activeAscended ? 0xFFE6A4FF
                 : activePhase == 3 ? 0xFFD8AEFF : activePhase == 2 ? 0xFF7CE0FF : activeJade ? 0xFF8EF7E6 : 0xFFC5B3FF;
         String namePart = activeAscended && barW >= 196 ? local("hud.jixue.ascended") : local("hud.jixue.name");
-        String sepPart = "  ·  ";
-        g.text(font, namePart, x, y - 11, activeAscended ? 0xFFFFE7A4 : 0xFFF5FAFF, true);
+        int nameWidth = font.width(namePart);
+        g.text(font, NAME.of(namePart), x, y - 11, activeAscended ? 0xFFFFE7A4 : 0xFFF5FAFF, true);
 
         // Combat state cue badge (right-aligned above bar, crisp & minimal)
         Battle.Move move = activeMove;
@@ -632,23 +660,26 @@ public final class BossHud {
             badgeColor = 0xFF8CF6D8;
         } else if (warning != null && move != Battle.Move.ECLIPSE && move != Battle.Move.WAVE) {
             badge = warning;
-            if (font.width(namePart) + font.width(badge) + 4 > barW)
+            if (nameWidth + font.width(badge) + 4 > barW)
                 badge = local(Presentation.evadeHint(move, activeClock));
             badgeColor = threatColor(false);
         }
         int right = x + barW;
         if (badge != null) {
-            int available = barW - font.width(namePart) - 5;
-            if (font.width(badge) > available)
+            int available = barW - nameWidth - 5;
+            int width = font.width(badge);
+            if (width > available) {
                 badge = font.plainSubstrByWidth(badge, Math.max(0, available - font.width("…"))) + "…";
-            right -= font.width(badge);
-            g.text(font, badge, right, y - 11, badgeColor, true);
+                width = font.width(badge);
+            }
+            right -= width;
+            g.text(font, BADGE.of(badge), right, y - 11, badgeColor, true);
         }
-        int sepX = x + font.width(namePart);
-        int phaseX = sepX + font.width(sepPart);
+        int sepX = x + nameWidth;
+        int phaseX = sepX + font.width(SEPARATOR);
         if (phaseX + font.width(phaseTitle) + 4 <= right) {
-            g.text(font, sepPart, sepX, y - 11, 0xFF7B90A6, true);
-            g.text(font, phaseTitle, phaseX, y - 11, accent, true);
+            g.text(font, SEPARATOR, sepX, y - 11, 0xFF7B90A6, true);
+            g.text(font, PHASE.of(phaseTitle), phaseX, y - 11, accent, true);
         }
 
         // Frame & Obsidian Backing (crimson-gold heartbeat during the final stand)

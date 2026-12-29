@@ -2,5 +2,5 @@
   "type": "jixue:cloudsea_sanctum",
   "biomes": "#jixue:cloudsea_sanctum",
   "spawn_overrides": {},
-  "step": "surface_structures"
+  "step": "top_layer_modification"
 }

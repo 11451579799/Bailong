@@ -19,7 +19,7 @@ import verify
 CACHE = ROOT / "build/dev"
 STATE = CACHE / "state.json"
 LOG = CACHE / "latest.log"
-CLIENT = {"BossMusic", "StormHorizon", "BossAtmosphere", "BossHud", "CameraImpulse", "EclipseIce", "FrostArt", "StormClouds",
+CLIENT = {"RainCourt", "BossMusic", "StormHorizon", "BossAtmosphere", "BossHud", "CameraImpulse", "EclipseIce", "FrostArt", "StormClouds",
           "FrostFloor", "IrisCompat", "JixueClient", "JixueRenderers", "SentinelModel", "FrostGeometry", "FrostAftermath", "FrostCourt", "VoxelDraw"}
 
 def digest(path):
@@ -62,7 +62,8 @@ def execute(args, temp):
     files = {key: CACHE / (key + ".zip") for key in ("common", "client", "models", "motion", "assets", "tests")}
     files["jar"] = build.jar
     for style in build.dragon_colors.TITLES:
-        files[style] = Path(f"art/variants/{style}.png")
+        for suffix in build.dragon_colors.MAP_SUFFIXES:
+            files[style + suffix] = Path(f"art/variants/{style}{suffix}.png")
         files[style+"Pack"] = Path(f"resourcepacks/Jixue-{style.title()}-26.4.zip")
     hashes = {name: digest(path) for name, path in files.items()}
     invalid = {k for k, v in hashes.items() if not v or v != old.get("outputs", {}).get(k)}

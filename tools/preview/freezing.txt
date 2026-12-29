@@ -1,0 +1,42 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing true
+gamerule minecraft:advance_time false
+time set 1000
+gamemode creative @a
+tp @a 0.5 111 17.5 0 0
+WAIT 1100
+fill -10 109 12 10 110 32 minecraft:snow_block
+tp @a 0.5 111 17.5 0 0
+effect give @a minecraft:resistance 10 4 true
+gamemode survival @a
+WAIT 450
+STAGE ICE_START
+tp @a -2.5 113 22.5 -90 15
+WAIT 2050
+STAGE ICE_CRACK
+WAIT 1500
+STAGE ICE_THAW
+gamemode creative @a
+setblock 0 109 0 minecraft:stone
+tp @a 0.5 110 0.5 0 0
+WAIT 800
+execute as @p at @s run jixue sanctum
+WAIT 1000
+gamemode spectator @a
+tp @a 0.5 111 17.5 0 -16
+STAGE ARRIVAL
+WAIT 9200
+STAGE BATTLE
+WAIT 1900
+tp @a -6 114 10 -32 -17
+STAGE ECLIPSE -25
+WAIT 1800
+PIC storm
+tp @a 11 126 1 28 29
+STAGE HAIL -4
+WAIT 1300
+PIC hail
+STAGE ICE_RIDGE
+tp @a 6.5 116 33.5 145 26
+WAIT 800
+PIC ridge

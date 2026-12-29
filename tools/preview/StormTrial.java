@@ -22,6 +22,10 @@ public final class StormTrial {
 
     public static void stage(ServerLevel s, BlockPos altar, String beat) {
         var player = s.players().getFirst();
+        if (beat.startsWith("ICE_")) {
+            IceTrial.checkMechanics(s, altar, beat);
+            return;
+        }
         if (beat.equals("BREAK")) {
             dragon = Jixue.find(s, player.position());
             if (dragon.getMaxHealth() != 820)

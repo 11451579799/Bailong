@@ -173,6 +173,12 @@
       }
     ]
   },
+  "sfx.pressure": {"sounds": ["jixue:sfx/pressure"]},
+  "sfx.arrival_call": {
+    "subtitle": "subtitles.jixue.dragon.challenge",
+    "sounds": [{"name":"jixue:sfx/arrival_call", "attenuation_distance":48}]
+  },
+  "sfx.bronze": {"sounds": ["jixue:sfx/bronze"]},
   "sfx.parry_clang": {
     "subtitle": "subtitles.jixue.parry_clang",
     "sounds": [

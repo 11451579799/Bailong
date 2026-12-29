@@ -54,7 +54,12 @@ final class RuinCourt extends SavedData {
 
     static void raise(ServerLevel level, BlockPos altar, UUID guardian) {
         RuinCourt data = get(level);
-        data.sites.add(new Site(altar.immutable(), guardian, level.getGameTime(), -1, 0, -1, -1, new LongArrayList()));
+        var site = new Site(altar.immutable(), guardian, level.getGameTime(), -1, 0, -1, -1, true, true,
+                new LongArrayList(RuinLayout.cells().length));
+        // First cells are due several ticks later. Sort immutable offsets off the server thread.
+        site.pending = java.util.concurrent.CompletableFuture.supplyAsync(
+                () -> RuinLayout.risePlan(site.altar, site.period));
+        data.sites.add(site);
         data.setDirty();
     }
 
@@ -101,10 +106,13 @@ final class RuinCourt extends SavedData {
                 if (!level.isLoaded(s.altar))
                     continue;
                 if (level.getGameTime() % 10 == 0) {
-                    boolean alive = level.getEntity(s.guardian) instanceof WhiteDragon d && d.isAlive();
+                    boolean alive = level.getEntity(s.guardian) instanceof WhiteDragon d && d.isAlive()
+                            || level.getBlockEntity(s.altar) instanceof ModBlocks.AltarEntity altar && altar.awaiting(s.guardian);
                     s.missing = alive ? 0 : s.missing + 10;
                     if (s.missing >= 80 || !level.getBlockState(s.altar).is(ModBlocks.FROST_ALTAR)) {
                         s.sink = level.getGameTime();
+                        RuinLayout.groupForRemoval(s.placed);
+                        s.owned = null;
                         data.setDirty();
                     }
                 }
@@ -135,6 +143,9 @@ final class RuinCourt extends SavedData {
                 Codec.intRange(0, Integer.MAX_VALUE).fieldOf("cursor").forGetter(s -> s.cursor),
                 Codec.INT.optionalFieldOf("fracture", -1).forGetter(s -> s.fracture),
                 Codec.INT.optionalFieldOf("rim", -1).forGetter(s -> s.rim),
+                // Partially raised courts saved before section scheduling keep their original cursor order.
+                Codec.BOOL.optionalFieldOf("section_rise", false).forGetter(s -> s.period > 1),
+                Codec.BOOL.optionalFieldOf("wide_rise", false).forGetter(s -> s.period == RuinLayout.RISE_PERIOD),
                 Codec.LONG_STREAM.xmap(v -> LongArrayList.wrap(v.toArray()), LongArrayList::longStream)
                         .fieldOf("placed").forGetter(s -> s.placed)).apply(b, Site::new));
 
@@ -142,12 +153,20 @@ final class RuinCourt extends SavedData {
         final UUID guardian;
         final long start;
         final LongArrayList placed;
+        final int period;
+        private java.util.concurrent.CompletableFuture<RuinLayout.Cell[]> pending;
+        private RuinLayout.Cell[] rise;
+        private static final net.minecraft.world.level.entity.EntityTypeTest<net.minecraft.world.entity.Entity, LivingEntity>
+                LIVING = net.minecraft.world.level.entity.EntityTypeTest.forClass(LivingEntity.class);
+        private final ArrayList<LivingEntity> residents = new ArrayList<>();
+        private final ArrayList<AABB> occupied = new ArrayList<>();
         long sink;
         int cursor, missing, skipped, fracture, rim;
         private it.unimi.dsi.fastutil.longs.LongOpenHashSet owned;
         boolean waiting;
 
-        Site(BlockPos altar, UUID guardian, long start, long sink, int cursor, int fracture, int rim, LongArrayList placed) {
+        Site(BlockPos altar, UUID guardian, long start, long sink, int cursor, int fracture, int rim,
+                boolean sectionRise, boolean wideRise, LongArrayList placed) {
             this.altar = altar;
             this.guardian = guardian;
             this.start = start;
@@ -155,6 +174,7 @@ final class RuinCourt extends SavedData {
             this.cursor = cursor;
             this.fracture = fracture;
             this.rim = rim;
+            this.period = wideRise ? RuinLayout.RISE_PERIOD : sectionRise ? 4 : 1;
             this.placed = placed;
         }
 
@@ -176,15 +196,19 @@ final class RuinCourt extends SavedData {
             var plan = wheel ? RuinLayout.brokenRim() : RuinLayout.fracture();
             int index = wheel ? rim : fracture;
             int band = wheel ? RuinLayout.TOP - plan[index].offset().getY() : plan[index].fractureOrder();
-            int limit = Math.min(index + (wheel ? 24 : 104), plan.length);
+            int budget = RuinLayout.batchSize(wheel ? 24 : 104, level.getServer().getCurrentSmoothedTickTime());
+            int limit = Math.min(index + budget, plan.length);
             int debris = 0;
             while (index < limit && (wheel ? RuinLayout.TOP - plan[index].offset().getY()
                     : plan[index].fractureOrder()) == band) {
                 RuinLayout.Cell cell = plan[index++];
                 BlockPos p = altar.offset(cell.offset());
-                if (!owns(p) || !level.isLoaded(p))
+                if (!owns(p))
                     continue;
-                var state = level.getBlockState(p);
+                var chunk = level.getChunkSource().getChunkNow(p.getX() >> 4, p.getZ() >> 4);
+                if (chunk == null)
+                    continue;
+                var state = chunk.getBlockState(p);
                 if (!state.is(ModBlocks.ruinBlock(cell.carving())) || !level.removeBlock(p, false))
                     continue;
                 if (debris++ % 18 != 0)
@@ -203,24 +227,54 @@ final class RuinCourt extends SavedData {
                 fracture = index;
         }
 
+        private int ready(RuinLayout.Cell cell) {
+            return RuinLayout.riseTick(cell, altar, period);
+        }
+
         boolean build(ServerLevel level) {
             long age = level.getGameTime() - start;
             if (age <= CloudseaSanctum.RISE_END)
                 rumble(level, age);
-            RuinLayout.Cell[] plan = RuinLayout.cells();
-            if (cursor >= plan.length || plan[cursor].tick() > age)
+            if (cursor >= RuinLayout.cells().length)
                 return false;
-            // Query once per batch and leave clearance around living entities.
-            var occupied = level.getEntitiesOfClass(LivingEntity.class, new AABB(altar).inflate(55, RuinLayout.TOP + 1, 55),
-                    e -> !e.isSpectator()).stream().map(e -> e.getBoundingBox().inflate(.18)).toList();
-            int limit = Math.min(cursor + RuinLayout.BATCH, plan.length);
-            while (cursor < limit && plan[cursor].tick() <= age) {
+            if (pending != null) {
+                rise = pending.getNow(null);
+                if (rise == null)
+                    return false;
+                pending = null;
+            } else if (rise == null)
+                rise = period == 1 ? RuinLayout.cells() : RuinLayout.risePlan(altar, period);
+            var plan = rise;
+            if (ready(plan[cursor]) > age)
+                return false;
+            // Query only the active vertical slice, not the full tower and the caves beneath it.
+            int budget = RuinLayout.batchSize(RuinLayout.BATCH, level.getServer().getCurrentSmoothedTickTime());
+            int end = Math.min(cursor + budget, plan.length);
+            int limit = cursor;
+            int x0 = Integer.MAX_VALUE, y0 = x0, z0 = x0;
+            int x1 = Integer.MIN_VALUE, y1 = x1, z1 = x1;
+            while (limit < end && ready(plan[limit]) <= age) {
+                var p = plan[limit++].offset();
+                x0 = Math.min(x0, p.getX());
+                y0 = Math.min(y0, p.getY());
+                z0 = Math.min(z0, p.getZ());
+                x1 = Math.max(x1, p.getX());
+                y1 = Math.max(y1, p.getY());
+                z1 = Math.max(z1, p.getZ());
+            }
+            var slice = new AABB(altar.getX()+x0-.18, altar.getY()+y0-.18, altar.getZ()+z0-.18,
+                    altar.getX()+x1+1.18, altar.getY()+y1+1.18, altar.getZ()+z1+1.18);
+            level.getEntities(LIVING, slice, e -> !e.isSpectator(), residents);
+            for (var e : residents)
+                occupied.add(e.getBoundingBox().inflate(.18));
+            residents.clear();
+            while (cursor < limit) {
                 RuinLayout.Cell c = plan[cursor++];
                 BlockPos pos = altar.offset(c.offset());
-                if (!level.isInWorldBounds(pos) || !level.getWorldBorder().isWithinBounds(pos)
-                        || !level.isLoaded(pos) || !level.getBlockState(pos).isAir())
+                if (!level.isInWorldBounds(pos) || !level.getWorldBorder().isWithinBounds(pos))
                     continue;
-                if (intersects(occupied, pos))
+                var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+                if (chunk == null || !chunk.getBlockState(pos).isAir() || intersects(occupied, pos))
                     continue;
                 var state = ModBlocks.ruinState(c.carving());
                 if (level.setBlock(pos, state, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE)) {
@@ -229,6 +283,9 @@ final class RuinCourt extends SavedData {
                         owned.add(pos.asLong());
                 }
             }
+            occupied.clear();
+            if (cursor == plan.length)
+                rise = null;
             return true;
         }
 
@@ -239,7 +296,7 @@ final class RuinCourt extends SavedData {
             return false;
         }
 
-        // Reverse construction order. Defer unloaded positions without making chunk tickets.
+        // Drain one section at a time. Defer unloaded positions without making chunk tickets.
         boolean retire(ServerLevel level) {
             int before = placed.size();
             if (waiting) {
@@ -256,15 +313,16 @@ final class RuinCourt extends SavedData {
                     player.addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING,
                             200 + Math.max(0, foot.getY() - altar.getY()) * 10, 0, false, false, true));
             }
-            int budget = RuinLayout.BATCH;
+            int budget = RuinLayout.batchSize(RuinLayout.BATCH, level.getServer().getCurrentSmoothedTickTime());
             while (skipped < placed.size() && budget-- > 0) {
                 int i = placed.size() - 1 - skipped;
                 BlockPos p = BlockPos.of(placed.getLong(i));
-                if (!level.isLoaded(p)) {
+                var chunk = level.getChunkSource().getChunkNow(p.getX() >> 4, p.getZ() >> 4);
+                if (chunk == null) {
                     skipped++;
                     continue;
                 }
-                if (ModBlocks.isRuinBlock(level.getBlockState(p)))
+                if (ModBlocks.isRuinBlock(chunk.getBlockState(p)))
                     level.setBlock(p, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
                 long last = placed.removeLong(placed.size() - 1);
                 if (skipped > 0)

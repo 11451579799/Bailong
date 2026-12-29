@@ -47,8 +47,8 @@ public final class Charms {
     static void tick(ServerLevel level) {
         for (ServerPlayer p : level.players()) {
             WindEye.ride(p);
-            if (p.getTicksFrozen() > 0 && p.hasEffect(ModEffects.LEGACY))
-                p.setTicksFrozen(0);
+            if (p.hasEffect(ModEffects.LEGACY))
+                ModEffects.thaw(p);
             if (p.fallDistance > 1 && p.getLastClientInput().jump() && !p.isFallFlying()
                     && wears(p, ModItems.GALE_PLUME))
                 p.addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING, 12, 0, false, false, false));

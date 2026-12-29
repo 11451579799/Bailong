@@ -21,7 +21,7 @@ final class StormClouds {
         double power = Presentation.smooth((cover - .16) / .73);
         collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(BANK),
                 (matrix, out) -> draw(cue, matrix, out, power, sky));
-        if (sky.storm() > .01)
+        if (sky.storm() > .01 && cue.cast().time() < Battle.SLAM + 15)
             collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(SNOW),
                     (matrix, out) -> debris(cue, matrix, out, sky));
         if (power > .04 && sky.release() < 1)
@@ -77,7 +77,6 @@ final class StormClouds {
     }
 
     private static void draw(FrostArt.Cue q, PoseStack.Pose pose, VertexConsumer out, double power, StormBanks.Sky sky) {
-        boolean lean = q.frame().shaderMode() || q.frame().camDistSq() > 42 * 42;
         int shade = q.combat().tier() == 3 ? 0x465080 : 0x50699a;
         int edge = q.combat().tier() == 3 ? 0xaaa1ee : 0x90d0ff;
         double storm = sky.storm();
@@ -116,7 +115,9 @@ final class StormClouds {
     // Three staggered helices. Freeze the orbital phase on impact and throw each
     // fragment out along its own tangent before gravity takes over.
     private static void debris(FrostArt.Cue q, PoseStack.Pose pose, VertexConsumer out, StormBanks.Sky sky) {
+        // Thin only loose debris. All shootable cloud slabs and telegraphs retain full geometry.
         int count = q.frame().shaderMode() ? 42 : 76;
+        double density = 1 - .55 * Presentation.smooth((sqrt(q.frame().camDistSq()) - 36) / 40);
         double t = q.cast().time(), lift = min(t, Battle.SLAM);
         double burst = clamp((t - Battle.SLAM) / 15, 0., 1.);
         if (burst >= 1)
@@ -128,6 +129,7 @@ final class StormClouds {
             double r = 26 - 18 * u + 4 * sin(i * 4.2) + (15 + 22 * seed) * burst;
             double y = 4 + 34 * u + (14 * seed - 4) * burst - 16 * burst * burst;
             double opacity = sky.storm() * Presentation.smooth(min(u, 1 - u) * 9) * (1 - burst * burst);
+            opacity *= clamp(count * density - i, 0., 1.);
             if (opacity < .05)
                 continue;
             float w = (float) (.34 + 1.16 * seed * seed);

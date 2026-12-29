@@ -8,12 +8,13 @@ final class BodyFlow {
     private final Flight.Spring1D attention = new Flight.Spring1D(), swivel = new Flight.Spring1D();
     private final Flight.Spring1D gather = new Flight.Spring1D(), surge = new Flight.Spring1D(),
             bow = new Flight.Spring1D(), absorb = new Flight.Spring1D();
+    private final Flight.Spring1D compression = new Flight.Spring1D(), propulsion = new Flight.Spring1D();
     private final Vector3f sight = new Vector3f();
     private float lost, side, search, energy, gazeWeight;
     private Vec3 lastEye;
 
     private record Sample(float yaw, float pitch, float bank, float turn, float arch, float push, float strike,
-            float climb, float tail) {
+            float climb, float tail, float power, float flex) {
     }
 
     // 24 ticks of continuous unwrapped headings, sampled at the solver cadence.
@@ -52,6 +53,17 @@ final class BodyFlow {
         return smooth(1 - Math.abs(u - center) / radius);
     }
 
+    // Signed specific acceleration, in blocks/tick². Sample once per step,
+    // before saving the pose, so the rear does not anticipate the shoulders.
+    void load(float speed, float acceleration, float climb, float bankRate, float dt) {
+        float cruise = smooth(speed / .33f);
+        float drive = Math.clamp(8 * acceleration + .75f * Math.max(0, climb), -.55f, .47f);
+        float glide = smooth((-climb - .06f) / .32f);
+        propulsion.step(Math.clamp(.32f + .49f * cruise + drive - .30f * glide, .16f, 1.22f), .66f, dt);
+        float force = Math.clamp(-8 * acceleration + 1.8f * Math.abs(bankRate), -.48f, 1f);
+        compression.elastic(force, .83f, .64f, dt);
+    }
+
     void reset() {
         attention.reset(0);
         swivel.reset(0);
@@ -59,6 +71,8 @@ final class BodyFlow {
         surge.reset(0);
         bow.reset(0);
         absorb.reset(0);
+        compression.reset(0);
+        propulsion.reset(.32f);
         side = search = energy = 0;
         gazeWeight = 1;
         lastEye = null;
@@ -112,7 +126,8 @@ final class BodyFlow {
                 .34f, dt);
         float arch = gather.step(watch, .31f, dt);
         energy = surge.step(thrust, .38f, dt);
-        Sample frame = new Sample(yaw, pitch, bank, turn + carry, arch, energy, strike, climb, tail);
+        Sample frame = new Sample(yaw, pitch, bank, turn + carry, arch, energy, strike, climb, tail,
+                propulsion.val, compression.val);
         cursor = (cursor + 1) % memory.length;
         if (memory[cursor] == null)
             java.util.Arrays.fill(memory, frame);
@@ -191,7 +206,9 @@ final class BodyFlow {
         dir.rotateY(.36f * carry * lag);
         dir.y += .48f * carry * vertical * Math.clamp(now.pitch - mix(a.pitch, b.pitch, t), -.55f, .55f);
         float hoverScale = 1f - 0.80f * flying;
-        float yaw = turn * (lead + hoverScale * (-.67f * chest + .38f * waist - .74f * tip));
+        // Let the turn relax behind the atlas instead of counter-steering
+        // against the socket trail while tracking a target.
+        float yaw = turn * (lead - .48f * arch * envelope(u, .105f, .063f) + hoverScale * (-.67f * chest + .38f * waist - .74f * tip));
         yaw += .36f * bank * tip - .16f * bank * waist;
         dir.rotateY(yaw * (1 - action));
         float ribcage = Flight.chestWeight(i), loin = Flight.waistWeight(i);
@@ -211,6 +228,7 @@ final class BodyFlow {
         // stroke. Acceleration adds effort without changing the travel speed.
         wave *= 1f + active * (.24f + .38f * loin + .18f * tip - .38f * ribcage) * smooth((u - .13f) / .24f);
         wave += active * mobility * .038f * Math.max(0f, push) * (loin + .45f * tip);
+        wave *= mix(a.power, b.power, t);
         float sideways = wave * bend * (1 + .08f * ground);
         float x = dir.x, z = dir.z;
         dir.x -= z * sideways;
@@ -226,6 +244,8 @@ final class BodyFlow {
                 * (.08f * push * (ribcage - .72f * loin) - .06f * liftLoad * (ribcage - .62f * loin));
         float rise = vertWave + gather + mobility * (arc + recoil + .036f * breath * (chest - .78f * waist))
                 + bow.val * (1 - action) * (lead - .34f * chest * hoverScale);
+        // Opposing shoulder and hip bends take up load without stretching links.
+        rise += mobility * mix(a.flex, b.flex, t) * (.087f * chest - .068f * waist + .029f * rear);
         dir.y += rise * vertical;
         dir.normalize();
         roll[i] = vertical * mobility * (.05f * chest * breath

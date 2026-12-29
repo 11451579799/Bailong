@@ -21,6 +21,7 @@ public final class Studio implements ClientModInitializer {
     @Override
     public void onInitializeClient() {
         Duel.init();
+        ArrivalTrial.init();
         Thread.ofPlatform().daemon().name("JixuePreview").start(() -> {
             try {
                 run();
@@ -39,6 +40,10 @@ public final class Studio implements ClientModInitializer {
         while ((mc = Minecraft.getInstance()) == null || !mc.isGameLoadFinished() || mc.gui == null
                 || mc.gui.overlay() != null || mc.gui.screen() == null)
             waitForLoad(deadline);
+        var plan = Files.readAllLines(Path.of("plan.txt"));
+        boolean terrain = plan.contains("GROVE_TRIAL");
+        if (terrain && !Boolean.getBoolean("jixue.preview.fresh"))
+            throw new IllegalArgumentException("GROVE_TRIAL requires --fresh");
         mc.submit(() -> {
             mc.options.pauseOnLostFocus = false;
             var flows = mc.createWorldOpenFlows();
@@ -51,23 +56,48 @@ public final class Studio implements ClientModInitializer {
                     WorldDataConfiguration.DEFAULT.enabledFeatures());
             var settings = new LevelSettings(WORLD, GameType.CREATIVE,
                     new LevelSettings.DifficultySettings(Difficulty.NORMAL, false, false), true, data);
-            flows.createFreshLevel(WORLD, settings, new WorldOptions(8412L, false, false),
-                    WorldPresets::createTestWorldDimensions, mc.gui.screen());
+            flows.createFreshLevel(WORLD, settings, new WorldOptions(8412L, terrain, false),
+                    terrain ? WorldPresets::createNormalWorldDimensions : WorldPresets::createTestWorldDimensions, mc.gui.screen());
         }).get();
         while (mc.player == null || mc.level == null || mc.getSingleplayerServer() == null || mc.gui.screen() != null)
             waitForLoad(deadline);
         Thread.sleep(750);
         var server = mc.getSingleplayerServer();
         int firstEye = 0;
-        for (String line : Files.readAllLines(Path.of("plan.txt"))) {
-            if (line.startsWith("WAIT ")) {
+        net.minecraft.core.BlockPos grove = null;
+        for (String line : plan) {
+            if (line.equals("GROVE_TRIAL")) {
+                grove = server.submit(() -> dev.jixue.GroveTrial.locate(server.overworld())).get();
+            } else if (line.equals("GROVE IMPACT") && terrain) {
+                dev.jixue.BodyTrace.checkImpact(mc);
+            } else if (line.startsWith("GROVE ")) {
+                var anchor = java.util.Objects.requireNonNull(grove);
+                server.submit(() -> {
+                    var player = server.getPlayerList().getPlayers().getFirst();
+                    if (line.equals("GROVE OFFER"))
+                        Duel.offer(player, anchor);
+                    else if (line.equals("GROVE DORMANT"))
+                        dev.jixue.GroveTrial.dormant(player.level(), anchor);
+                    else if (line.equals("GROVE CHECK"))
+                        dev.jixue.GroveTrial.check(player.level(), anchor);
+                    else
+                        server.getCommands().performPrefixedCommand(server.createCommandSourceStack()
+                                .withPosition(net.minecraft.world.phys.Vec3.atBottomCenterOf(anchor)), line.substring(6));
+                }).get();
+            } else if (line.startsWith("WAIT ")) {
                 Thread.sleep(Integer.parseInt(line.substring(5)));
             } else if (line.startsWith("STAGE ")) {
                 if (!Boolean.getBoolean("jixue.preview.fresh"))
                     throw new IllegalArgumentException("STAGE requires --fresh");
                 server.submit(() -> dev.jixue.StormTrial.stage(server.overworld(), Duel.ALTAR, line.substring(6))).get();
+            } else if (line.startsWith("ASCENT ")) {
+                ArrivalTrial.record(mc, java.util.Objects.requireNonNull(grove), line.substring(7));
             } else if (line.startsWith("MIX ")) {
                 mc.submit(() -> dev.jixue.StormTrial.mix(mc, line.substring(4))).get();
+            } else if (line.equals("RISE_TRIAL")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalArgumentException("RISE_TRIAL requires --fresh");
+                Duel.rise(mc);
             } else if (line.equals("EQUIPMENT_TRIAL")) {
                 server.submit(RelicTrial::equipment).get();
             } else if (line.startsWith("HUD_MODE ")) {

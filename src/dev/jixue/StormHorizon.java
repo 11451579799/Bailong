@@ -18,7 +18,10 @@ final class StormHorizon {
     private record Lash(FrostPattern swing, long tick) {}
     private static final java.util.List<Lash> lashes = new java.util.ArrayList<>();
 
-    static void reset() { lashes.clear(); }
+    static void reset() {
+        lashes.clear();
+        RainCourt.reset();
+    }
 
     static void lash(FrostPattern swing, long tick) {
         lashes.add(new Lash(swing, tick));
@@ -45,13 +48,21 @@ final class StormHorizon {
 
     static void register() {
         LevelExtractionEvents.END_EXTRACTION.register(ctx -> {
-            float shade = (float) veil();
+            float ink = (float) RainCourt.ink();
+            float shade = (float) Presentation.skyCover(BossAtmosphere.stormCover(), ink);
             if (shade <= 0)
                 return;
-            var sky = ctx.levelState().skyRenderState;
+            var state = ctx.levelState();
+            var sky = state.skyRenderState;
             if (sky.skyColor != null)
-                sky.skyColor = new Vector3f(sky.skyColor).lerp(new Vector3f(.038f, .067f, .17f), shade);
+                sky.skyColor = new Vector3f(sky.skyColor).lerp(STORM_SKY, shade).lerp(INK, ink);
             sky.rainBrightness *= 1 - .98f * shade;
+            if (nativeSky(Minecraft.getInstance())) {
+                // 26.4 composites the sky (and OIT clouds) into distance fog. Keep its depth intact.
+                sky.starBrightness *= 1 - shade;
+                int tint = net.minecraft.util.ARGB.srgbLerp(shade, 0xffffffff, 0xff52638a);
+                state.cloudColor = net.minecraft.util.ARGB.multiply(state.cloudColor, tint);
+            }
         });
         LevelRenderEvents.COLLECT_SUBMITS.register(ctx -> {
             if (IrisCompat.isRenderingShadowPass())
@@ -60,21 +71,25 @@ final class StormHorizon {
             var camera = ctx.levelState().cameraRenderState.pos;
             if (mc.level == null || camera == null)
                 return;
+            RainCourt.submit(mc, camera, ctx.poseStack(), ctx.submitNodeCollector());
             if (!lashes.isEmpty()) {
                 long now = mc.level.getGameTime();
                 lashes.removeIf(l -> now < l.tick || now - l.tick >= 9);
-                for (Lash lash : lashes) {
-                    double age = now - lash.tick + mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
-                    ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), RenderTypes.lightning(),
-                            (m, out) -> arc(m, out, lash.swing, camera, age));
+                if (!lashes.isEmpty()) {
+                    var arcs = lashes.toArray(Lash[]::new);
+                    double time = now + mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+                    ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), RenderTypes.lightning(), (m, out) -> {
+                        for (Lash lash : arcs)
+                            arc(m, out, lash.swing, camera, time - lash.tick);
+                    });
                 }
             }
             float radius = max(28, min(112, mc.options.getEffectiveRenderDistance() * 11));
-            double shade = veil();
+            double shade = Presentation.skyCover(BossAtmosphere.stormCover(), RainCourt.ink());
             // Some Iris packs interpret emissive entity materials as additive light.
             // Cloud cover and the distant silhouette must absorb daylight.
             var type = RenderTypes.entityTranslucent(StormClouds.SNOW);
-            if (shade > .01) {
+            if (shade > .01 && !nativeSky(mc)) {
                 var dome = IrisCompat.isShaderPackInUse() ? type : RenderTypes.entityTranslucentEmissive(StormClouds.SNOW);
                 ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), dome,
                         (m, out) -> twilight(m, out, radius, shade));
@@ -100,11 +115,14 @@ final class StormHorizon {
         });
     }
 
-    private static double veil() {
-        return Presentation.smooth((BossAtmosphere.stormCover() - .33) / .45);
+    private static final Vector3f INK = new Vector3f(.016f, .073f, .081f);
+    private static final Vector3f STORM_SKY = new Vector3f(.038f, .067f, .17f);
+
+    private static boolean nativeSky(Minecraft mc) {
+        return mc.options.improvedFog().get() && !IrisCompat.isShaderPackInUse();
     }
 
-    // Emissive sky skirt for shader packs that replace vanilla celestial colours.
+    // Sky skirt for shader packs that replace vanilla celestial colours or disabled Improved Fog.
     // Alpha falls to zero at the horizon. Neither fog nor the world lightmap is modified.
     private static void twilight(PoseStack.Pose m, VertexConsumer out, float r, double shade) {
         int low = VoxelDraw.packArgb(0x344d89, 0);

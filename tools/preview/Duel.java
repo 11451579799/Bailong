@@ -3,6 +3,8 @@ package dev.jixue.preview;
 import com.mojang.blaze3d.platform.NativeImage;
 import dev.jixue.Jixue;
 import dev.jixue.DuelTrace;
+import dev.jixue.BodyTrace;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
 import dev.jixue.SinewTrial;
 import dev.jixue.InitiativeTrial;
 import dev.jixue.ModEntities;
@@ -26,18 +28,36 @@ import net.minecraft.world.phys.Vec3;
 
 /** Offline test fixture. Capture only the game render target, never the desktop. */
 final class Duel {
-    private static final long[] frameTimes = new long[11000];
+    // Keep the unaggregated timeline; write it only after the fight to avoid measuring file I/O.
+    private static final long[] frameTimes = new long[240000];
+    private static final int[] frameTicks = new int[frameTimes.length];
+    private static volatile int currentTick;
     private static int samples;
     private static long lastFrame;
 
     private static Duel tracing;
+    private static Duel bodyTrial;
+    private BodyTrace body;
     private final StringBuilder motion = new StringBuilder("tick,x,y,z,hp,cast,age,stagger,playerY,collision,playerX,playerZ\n");
 
     static void init() {
+        if (Boolean.getBoolean("jixue.preview.bodyTrace"))
+            ClientTickEvents.END_CLIENT_TICK.register(client -> {
+                if (bodyTrial != null && client.level != null
+                        && client.level.getEntity(bodyTrial.id) instanceof WhiteDragon dragon && dragon.isAlive())
+                    bodyTrial.body.sample(dragon);
+            });
         ServerTickEvents.END_SERVER_TICK.register(server -> {
+            dev.jixue.RiseTrial.tick(server.overworld());
             if (tracing == null || tracing.boss == null || !tracing.boss.isAlive())
                 return;
             WhiteDragon d = tracing.boss;
+            if (tracing.tickSamples < tracing.tickTimes.length) {
+                var times = server.getTickTimesNanos();
+                tracing.tickIds[tracing.tickSamples] = currentTick;
+                tracing.tickTimes[tracing.tickSamples++] = times[Math.floorMod(server.getTickCount() - 1, times.length)];
+                currentTick = d.tickCount;
+            }
             DuelTrace.traceContact(d);
             if (DuelTrace.lastStand(d))
                 tracing.duelTicks++;
@@ -74,12 +94,53 @@ final class Duel {
         HudElementRegistry.attachElementAfter(VanillaHudElements.BOSS_BAR, Jixue.id("preview_timer"), g -> {
             if (lastFrame != 0 && samples < frameTimes.length) {
                 long now = System.nanoTime();
+                frameTicks[samples] = currentTick;
                 frameTimes[samples++] = now - lastFrame;
                 lastFrame = now;
             }
         });
     }
+    // Benchmark the same build from one camera in ABBA order after a warm-up.
+    static void rise(Minecraft mc) throws Exception {
+        var server = mc.getSingleplayerServer();
+        for (String pass : new String[] {"warm", "original", "staged", "staged", "original"}) {
+            var run = new dev.jixue.RiseTrial(pass.equals("staged"), ALTAR);
+            mc.submit(() -> {
+                samples = 0;
+                lastFrame = System.nanoTime();
+            }).get();
+            server.submit(() -> run.start(server.overworld())).get();
+            run.finished.get(16, TimeUnit.SECONDS);
+            run.report();
+            mc.submit(() -> {
+                lastFrame = 0;
+                java.util.Arrays.sort(frameTimes, 0, samples);
+                var slow = java.util.Arrays.stream(frameTimes, 0, samples).filter(t -> t > 8_333_333L).count();
+                System.out.printf("RUINS_PASS %s frames=%d p95=%.3f p99=%.3f p999=%.3f max=%.3f over8ms=%d%n",
+                        pass, samples, frameTimes[samples*95/100]/1e6, frameTimes[samples*99/100]/1e6,
+                        frameTimes[samples*999/1000]/1e6, frameTimes[samples-1]/1e6, slow);
+            }).get();
+            server.submit(() -> run.clear(server.overworld())).get();
+            Thread.sleep(2200);
+        }
+    }
+
     static final BlockPos ALTAR = new BlockPos(0, 111, 22);
+    private final long[] tickTimes = new long[3200];
+    private final int[] tickIds = new int[tickTimes.length];
+    private int tickSamples;
+
+    private void writeTimings(String name) throws java.io.IOException {
+        if (samples == frameTimes.length || tickSamples == tickTimes.length)
+            throw new IllegalStateException("Timing buffer full");
+        try (var file = new java.io.BufferedWriter(new java.io.FileWriter(name + "-timing.csv"))) {
+            file.write("tick,frame_ns,server_ns\n");
+            for (int i = 0; i < samples; ++i)
+                file.write(frameTicks[i] + "," + frameTimes[i] + ",\n");
+            for (int i = 0; i < tickSamples; ++i)
+                file.write(tickIds[i] + ",," + tickTimes[i] + "\n");
+        }
+    }
     private WhiteDragon boss;
     private int nextHit, finisherDeadline, bankCount, walls = -1;
     private boolean aftershock, field, victory, challenge;
@@ -88,7 +149,7 @@ final class Duel {
     private long end;
     private float hp;
     private int phases;
-    private int id = -1;
+    private volatile int id = -1;
 
     static void offer(ServerPlayer p, BlockPos pos) {
         var level = p.level();
@@ -114,7 +175,9 @@ final class Duel {
             throw new IllegalStateException("Preview left the arena at tick " + boss.tickCount
                     + ", player=" + player.position() + ", boss=" + boss.position() + ", target=" + DuelTrace.focusName(boss));
         if (boss.isAlive()) {
-            DuelTrace.shootWard(player, boss);
+            // The first eye hit ends the cast. Let the court trial see a full impact before countering.
+            if (field || aftershock)
+                DuelTrace.shootWard(player, boss);
             float ratio = boss.getHealth() / boss.getMaxHealth();
             phases |= ratio > .66f ? 1 : ratio > .33f ? 2 : 4;
         }
@@ -187,10 +250,16 @@ final class Duel {
                     if (!((dev.jixue.ModBlocks.AltarEntity) player.level().getBlockEntity(ALTAR)).isRitualActive())
                         throw new IllegalStateException("Altar rejected offering");
                 }
-                if (mode == Shot.DUEL)
+                if (mode == Shot.DUEL) {
+                    currentTick = 0;
                     tracing = this;
+                }
             }).get();
             mc.submit(() -> {
+                if (mode == Shot.DUEL && Boolean.getBoolean("jixue.preview.bodyTrace")) {
+                    body = new BodyTrace();
+                    bodyTrial = this;
+                }
                 samples = 0;
                 lastFrame = System.nanoTime();
             }).get();
@@ -296,12 +365,17 @@ final class Duel {
                     ice.stop(server);
             }).get(8, TimeUnit.SECONDS);
             mc.submit(() -> {
+                bodyTrial = null;
                 lastFrame = 0;
                 if (sinew != null)
                     mc.options.keyDown.setDown(false);
                 if (initiative != null)
                     initiative.reset(mc);
             }).get();
+            if (body != null)
+                body.write(name);
+            else if (measure)
+                writeTimings(name);
             if (mode == Shot.DUEL)
                 java.nio.file.Files.writeString(java.nio.file.Path.of(name + "-motion.csv"), motion);
             if (!measure && !video.waitFor(12, TimeUnit.SECONDS))
@@ -330,6 +404,9 @@ final class Duel {
             throw new IllegalStateException("Battle phases=" + phases + " samples=" + samples + " victory=" + victory
                     + " melee=" + duelTicks + " buried=" + maxBuried);
         System.out.printf("DUEL_PASS challenge=%b melee=%d victory=%b buried=%d%n", challenge, duelTicks, victory, maxBuried);
+        java.util.Arrays.sort(tickTimes, 0, tickSamples);
+        System.out.printf("DUEL_PASS server ticks=%d p50=%.2fms p95=%.2fms p99=%.2fms%n", tickSamples,
+                tickTimes[tickSamples/2]/1e6, tickTimes[tickSamples*95/100]/1e6, tickTimes[tickSamples*99/100]/1e6);
         java.util.Arrays.sort(frameTimes, 0, samples);
         System.out.printf("DUEL_PASS ice=%d aftershock=%b frames=%d p50=%.2fms p95=%.2fms p99=%.2fms max=%.2fms%n",
                 bankCount, aftershock, samples, frameTimes[samples / 2] / 1e6, frameTimes[samples * 95 / 100] / 1e6,

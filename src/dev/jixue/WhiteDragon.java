@@ -46,6 +46,8 @@ public final class WhiteDragon extends Monster {
     private static final int CAN_CALL = 1, CALLED = 2, CAN_VAULT = 4, IN_RITE = 8, RIDING = 16, SEAL_READY = 32;
     private static final EntityDataAccessor<Float> SUPPORT = SynchedEntityData.defineId(WhiteDragon.class,
             EntityDataSerializers.FLOAT);
+    private static final EntityDataAccessor<Long> ARRIVAL = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.LONG);
     private static final EntityDataAccessor<BlockPos> FOOTING = SynchedEntityData.defineId(WhiteDragon.class,
             EntityDataSerializers.BLOCK_POS);
     // Only the visible player's entity id is needed. AIM stays locked to the telegraph.
@@ -58,6 +60,8 @@ public final class WhiteDragon extends Monster {
             EntityDataSerializers.INT);
     private static final EntityDataAccessor<String> LANDING = SynchedEntityData.defineId(WhiteDragon.class,
             EntityDataSerializers.STRING);
+    private static final EntityDataAccessor<Integer> IMPACT = SynchedEntityData.defineId(WhiteDragon.class,
+            EntityDataSerializers.INT);
     final CombatSync sync = new CombatSync();
     private static final EntityDataAccessor<Boolean> ASCENDED = SynchedEntityData.defineId(WhiteDragon.class,
             EntityDataSerializers.BOOLEAN);
@@ -174,6 +178,8 @@ public final class WhiteDragon extends Monster {
     @Override
     public void onSyncedDataUpdated(EntityDataAccessor<?> key) {
         super.onSyncedDataUpdated(key);
+        if (key == IMPACT && flight != null && level().isClientSide())
+            flight.impact(entityData.get(IMPACT));
         if (key == ASCENDED) {
             refreshDimensions();
             flight = serverFlight = null;
@@ -227,6 +233,7 @@ public final class WhiteDragon extends Monster {
     private final StrikeResolution resolution = new StrikeResolution(this, exchanges, attack);
     private final StrikeEffects strikes = new StrikeEffects(this, exchanges);
     private final DragonTerrain terrain = new DragonTerrain();
+    private int openingBankUntil;
     private int rite, riteLength, shieldTicks, flybyCooldown, ambientStormTick;
     private Vec3 riteCenter;
     private double riteBearing;
@@ -324,10 +331,18 @@ public final class WhiteDragon extends Monster {
         b.define(ENGAGED, false);
         b.define(LAST_STAND, false);
         b.define(STORM_CENTER, BlockPos.ZERO);
+        b.define(ARRIVAL, -1L);
+        b.define(IMPACT, 0);
     }
 
     BlockPos combatAltar() {
         return rite == 0 && quarry != null ? altarPos : null;
+    }
+
+    BlockPos sanctumAltar(ServerLevel level) {
+        return altarPos != null && level.isLoaded(altarPos)
+                && level.getBlockEntity(altarPos) instanceof ModBlocks.AltarEntity altar && altar.hasCourt(level)
+                ? altarPos : null;
     }
 
     boolean supportsCourt(int x, int y, int z, boolean impact) {
@@ -443,8 +458,7 @@ public final class WhiteDragon extends Monster {
     // A temporary bridge can disappear before the spine settles. Coast back
     // over the permanent court, choosing the nearer tangent for the neck.
     private void planReturn(ServerLevel s) {
-        if (altarPos == null || !s.isLoaded(altarPos)
-                || !(s.getBlockEntity(altarPos) instanceof ModBlocks.AltarEntity altar) || !altar.hasCourt(s))
+        if (sanctumAltar(s) == null)
             return;
         Vec3 center = Vec3.atBottomCenterOf(altarPos);
         Vec3 radial = position().subtract(center).horizontal();
@@ -727,14 +741,17 @@ public final class WhiteDragon extends Monster {
         int bx = Mth.floor(x), bz = Mth.floor(z);
         // Cruise altitude is above the local cave probe. Resolve open sky
         // against the surface, never against a fictitious floor six blocks down.
-        int surface = s.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz);
+        var chunk = s.getChunkSource().getChunkNow(bx >> 4, bz >> 4);
+        if (chunk == null)
+            return refY - 6.0;
+        int surface = chunk.getHeight(Heightmap.Types.MOTION_BLOCKING_NO_LEAVES, bx, bz) + 1;
         if (surface > s.getMinY() && surface < refY - 11)
             return surface;
-        int top = Math.min(s.getMaxY() - 1, Mth.floor(refY) + 4);
+        int top = Math.min(chunk.getHeight(Heightmap.Types.WORLD_SURFACE, bx, bz), Mth.floor(refY) + 4);
         int bot = Math.max(s.getMinY(), Mth.floor(refY) - 12);
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
         for (int y = top; y >= bot; y--) {
-            BlockState st = s.getBlockState(pos.set(bx, y, bz));
+            BlockState st = chunk.getBlockState(pos.set(bx, y, bz));
             if (st.isAir())
                 continue;
             VoxelShape shape = st.getCollisionShape(s, pos);
@@ -784,11 +801,10 @@ public final class WhiteDragon extends Monster {
         double y = Math.max(target.y, floorY + minClearance);
         int bx = Mth.floor(target.x), bz = Mth.floor(target.z);
         BlockPos.MutableBlockPos pos = new BlockPos.MutableBlockPos();
-        for (int dy = 2; dy <= 5; dy++) {
-            int cy = Mth.floor(y) + dy;
-            if (cy >= s.getMaxY())
-                break;
-            BlockState st = s.getBlockState(pos.set(bx, cy, bz));
+        var chunk = s.getChunkSource().getChunkNow(bx >> 4, bz >> 4);
+        int roof = chunk == null ? Integer.MIN_VALUE : chunk.getHeight(Heightmap.Types.WORLD_SURFACE, bx, bz);
+        for (int cy = Mth.floor(y) + 2; cy <= Math.min(roof, Mth.floor(y) + 5); cy++) {
+            BlockState st = chunk.getBlockState(pos.set(bx, cy, bz));
             if (!st.isAir() && !st.getCollisionShape(s, pos).isEmpty()) {
                 y = Math.min(y, cy - 3.6);
                 y = Math.max(y, floorY + 1.4);
@@ -875,6 +891,12 @@ public final class WhiteDragon extends Monster {
     @Override
     public void travel(Vec3 ignored) {
         if (level() instanceof ServerLevel s && isAlive() && !isNoAi()) {
+            int age = arrivalAge();
+            if (age >= 0) {
+                setPos(Vec3.atCenterOf(altarPos).add(Descent.path(age, heading())));
+                setDeltaMovement(Vec3.ZERO);
+                return;
+            }
             guardFlight(s);
             // Vanilla collision must see the cleared leading edge on this very tick.
             if (rite == 0)
@@ -1119,6 +1141,12 @@ public final class WhiteDragon extends Monster {
         incoming += dealt;
         updateBarProgress();
         Vec3 hitPos = eye != null ? eye : part.center();
+        if (dealt > 0 && isAlive() && spec.link() > 0) {
+            Entity direct = source.getDirectEntity();
+            Vec3 direction = projectile && direct != null ? direct.getDeltaMovement()
+                    : attacker != null ? hitPos.subtract(attacker.getEyePosition()) : new Vec3(0, -.5, 0);
+            entityData.set(IMPACT, SpineImpact.pack(entityData.get(IMPACT), part.slot(), direction, dealt));
+        }
         if (isAlive() && hornStrike && attacker instanceof ServerPlayer sp && dealt > 0
                 && (eye != null || dealt / armor >= 3))
             chipHorn(world, sp, eye != null ? eye : sp.getEyePosition(), false);
@@ -1880,7 +1908,7 @@ public final class WhiteDragon extends Monster {
             options |= SEAL_READY;
         sync.options = options;
         sync.clouds = clouds.state();
-        int pState = rite > 0 && (!entering() || rite <= 42) ? Flight.ROARING : broken > 0 ? 2
+        int pState = rite > 0 && (!entering() || rite <= (arrivalAge() >= 0 ? Descent.END - Descent.ROAR : 42)) ? Flight.ROARING : broken > 0 ? 2
                 : attack.resting() && climb == 0 ? 1 : 0;
         sync.posture = pState;
         int clampedStance = Math.clamp(Math.round(stance * 100F / Math.max(1, stanceThreshold())), 0, 100);
@@ -2127,12 +2155,22 @@ public final class WhiteDragon extends Monster {
         return PursuitPath.orbitHeight(phase, isAscended(), 1);
     }
 
+    private double openingHeight(Vec3 foe, double normal) {
+        if (tickCount >= openingBankUntil)
+            return normal;
+        int age = Descent.BANK_TICKS - (openingBankUntil - tickCount);
+        double base = altarPos.getY() + .5 - foe.y;
+        return base + Descent.bankHeight(age, normal - base);
+    }
+
     private void circleTarget(ServerLevel s, Vec3 foe, boolean low) {
         double swell = Math.sin(orbit * 1.15 + .5);
         orbit += low ? .022 : .028 + .0030 * phase;
         double radius = (low ? 11.5 + 1.2 * swell : (phase == 3 ? 17.5 : 19.5) + 2.8 * Math.sin(orbit * 0.95))
                 + (bodyScale() - 1) * 5;
         double height = low ? 2.4 + .6 * swell + (bodyScale() - 1) * 1.8 : PursuitPath.orbitHeight(phase, isAscended(), swell);
+        if (!low)
+            height = openingHeight(foe, height);
         Vec3 wanted = PursuitPath.ahead(position(), foe, orbitHand, radius, height, low);
         if (wanted.distanceToSqr(home) > 54 * 54)
             wanted = wanted.lerp(home, .22);
@@ -2164,6 +2202,33 @@ public final class WhiteDragon extends Monster {
         entityData.set(FOOTING, BlockPos.ZERO);
     }
 
+    void descend(ServerLevel level, float yaw) {
+        introduced = true;
+        phase = sync.phase = 1;
+        rite = riteLength = Descent.END - Descent.SPAWN;
+        sync.clock = rite;
+        face(yaw);
+        entityData.set(STORM_CENTER, altarPos);
+        entityData.set(ENGAGED, true);
+        entityData.set(ARRIVAL, level.getGameTime() - Descent.SPAWN);
+        bar.setVisible(false);
+    }
+
+    private int arrivalOffset = Integer.MIN_VALUE;
+
+    int arrivalAge() {
+        long start = entityData.get(ARRIVAL);
+        if (start < 0)
+            return -1;
+        if (!level().isClientSide())
+            return (int)(level().getGameTime() - start);
+        // Seed once for late tracking. Time sync packets may repeat or skip
+        // world ticks, whereas each local animation tick must advance once.
+        if (arrivalOffset == Integer.MIN_VALUE)
+            arrivalOffset = (int)(level().getGameTime() - start) - tickCount;
+        return tickCount + arrivalOffset;
+    }
+
     void enterCourt(ServerLevel level) {
         beginRite(level, 1);
         entityData.set(STORM_CENTER, altarPos);
@@ -2174,7 +2239,7 @@ public final class WhiteDragon extends Monster {
     }
 
     private boolean entering() {
-        return phase == 1 && rite > 0 && riteLength == PursuitPath.ENTRY_TICKS;
+        return phase == 1 && rite > 0 && (riteLength == PursuitPath.ENTRY_TICKS || arrivalAge() >= 0);
     }
 
     BlockPos footing() {
@@ -2265,6 +2330,35 @@ public final class WhiteDragon extends Monster {
     private void riteMotion(ServerLevel s, List<LivingEntity> foes, Vec3 foe) {
         int age = riteLength - rite;
         sync.clock = rite;
+        int arrival = arrivalAge();
+        if (arrival >= 0) {
+            velocity = Vec3.ZERO;
+            if (arrival == Descent.STOP - 12) {
+                double closest = Double.POSITIVE_INFINITY;
+                for (LivingEntity foeEntity : foes) {
+                    if (foeEntity instanceof ServerPlayer player && player.distanceToSqr(this) < closest) {
+                        closest = player.distanceToSqr(this);
+                        entityData.set(WATCH, player.getId());
+                    }
+                }
+            }
+            if (arrival == Descent.ROAR) {
+                bar.setVisible(true);
+                emitCue(Presentation.ROAR_BLAST, getEyePosition());
+                playSound(BossSounds.ARRIVAL_CALL, 1.45F, .91F);
+            }
+            if (arrival >= Descent.END) {
+                velocity = Descent.exitVelocity(heading());
+                openingBankUntil = tickCount + Descent.BANK_TICKS;
+                accel = Vec3.ZERO;
+                rite = 0;
+                bar.setVisible(true);
+                entityData.set(ARRIVAL, -1L);
+                entityData.set(WATCH, -1);
+            } else
+                sync.clock = rite = Descent.END - arrival;
+            return;
+        }
         if (entering())
             circuit(s, foe, age);
         else if (phase >= 2) {
@@ -2796,6 +2890,7 @@ public final class WhiteDragon extends Monster {
         double verticalWave = Math.sin(orbit * 0.70 + 0.5);
         double radius = 19.2 + 5 * (bodyScale() - 1) - .4 * (phase - 1) + 2.2 * swell;
         double height = PursuitPath.orbitHeight(phase, isAscended(), verticalWave);
+        height = openingHeight(foe, height);
         double speed = 0.96 + 0.065 * phase + (isAscended() ? 0.09 : 0.0);
         Vec3 ahead = PursuitPath.ahead(position(), foe, orbitHand, radius, height, false);
         boolean rising = ahead.y - getY() > 8;
@@ -2848,13 +2943,17 @@ public final class WhiteDragon extends Monster {
         super.customServerAiStep(s);
         beginServerTick(s);
         nearbyPlayers.clear();
-        List<LivingEntity> foes = nearbyFoes(s);
         if (entering()) {
-            riteMotion(s, foes, Vec3.atCenterOf(altarPos));
+            // The scripted descent only chooses a witness once. Keep the
+            // original circuit's target list for its area attack.
+            int arrival = arrivalAge();
+            var targets = arrival < 0 || arrival == Descent.STOP - 12 ? nearbyFoes(s) : List.<LivingEntity>of();
+            riteMotion(s, targets, Vec3.atCenterOf(altarPos));
             if (rite == 0)
                 attack.delay(14);
             return;
         }
+        List<LivingEntity> foes = nearbyFoes(s);
         if (foes.isEmpty()) {
             patrol(s);
             return;

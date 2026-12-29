@@ -13,7 +13,6 @@ def scale_tile(style, tile):
     mid = rgb(p['scale_mid'])
     low = rgb(p['scale_low'])
     edge = rgb(p['scale_edge'])
-    ao = rgb(p['scale_ao'])
     back_tint = rgb(p['scale_back_shadow'])
     auric_hi = rgb(p['belly_seam_hi'])
     auric_lo = rgb(p['belly_seam'])
@@ -24,7 +23,7 @@ def scale_tile(style, tile):
     for y in range(24):
         d = abs(y - 11.5)
         for x in range(24):
-            # Petal arch silhouette along +X; root sits at x=0..4 (under upper scale's shadow).
+            # Petal arch silhouette along +X; root sits at x=0..4.
             arch = 22.0 - ((d / 11.5) ** 1.72) * 6.2
             n = arch - x
             # Longitudinal cold-jade directional shade + gentle central keel ridge.
@@ -33,18 +32,13 @@ def scale_tile(style, tile):
             base = blend(low, mid, smoothstep(u * 0.92 + ridge))
             base = blend(base, hi, smoothstep((u - 0.55) / 0.45) * (0.45 + ridge))
 
-            # Subtle cast shadow (AO) where the preceding overlapping scale meets this root.
-            root_ao = (1.0 - smoothstep(x / 5.5)) * 0.34
-            # Slight cool side-edge bevel towards lateral margin d -> 11.5.
-            side_ao = smoothstep((d - 7.0) / 4.5) * 0.36
-            c = blend(base, edge, side_ao)
-            c = blend(c, ao, root_ao)
-
-            # Crisp porcelain petal lip & recessed grout groove.
+            # Geometry supplies the overlap shadows. Keep a pale, cool rim
+            # without painting a dark band across the exposed corners.
+            c = base
             if n <= 0.0:
-                c = blend(ao, edge, 0.25)
+                c = blend(base, edge, 0.36)
             elif n <= 1.2:
-                c = edge
+                c = blend(base, edge, 0.22)
             elif n <= 2.6:
                 c = hi
             elif 3.2 <= n <= 4.3 and d > 2.5:
@@ -56,12 +50,12 @@ def scale_tile(style, tile):
 
             if tile == 'shield':
                 if 1.0 <= n <= 2.2:
-                    c = ao
+                    c = blend(base, edge, 0.36)
                 elif 2.2 < n <= 3.4:
                     c = hi
                 diamond = abs(n - 9.0) + 0.85 * d
                 if 3.4 <= diamond <= 4.3:
-                    c = blend(ao, p_dark := rgb(p['metal_dark']), 0.45)
+                    c = blend(edge, rgb(p['metal_dark']), 0.45)
                 elif 2.4 <= diamond < 3.4:
                     c = hi
                 elif diamond < 2.4:
@@ -79,7 +73,7 @@ def scale_tile(style, tile):
 
             # Extremely gentle organic grain so 24x24 doesn't look flat without breaking mipmaps.
             grain = (hash2(x, y, 7) - 0.5) * 0.035
-            c = shade_color(c, ao, hi, grain)
+            c = shade_color(c, edge, hi, grain)
             out.append(c)
     return out
 

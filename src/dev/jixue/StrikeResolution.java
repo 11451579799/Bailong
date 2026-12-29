@@ -63,10 +63,17 @@ final class StrikeResolution {
                     CombatMechanics.elementalPierceFloor(cast, dragon.visualPhase(), dragon.isAscended(), false),
                     consuming, exchanges.underPressure(f.getUUID(), dragon.tickCount), (float) BossConfig.get().damageScale);
         }
-        if ((cast == Move.HAIL || cast == Move.FROST) && f.hasEffect(ModEffects.LEGACY))
-            damage *= .65F;
-        if (!f.hurtServer(s, source, damage + bonus))
+        // Resolve one hit: a second hurtServer here would be swallowed by vanilla invulnerability.
+        var mark = CombatMechanics.shattersMark(cast) ? f.getEffect(ModEffects.FROST_MARK) : null;
+        float total = damage + bonus;
+        if (mark != null)
+            total += CombatMechanics.frostShatterDamage(dragon.isAscended() ? 6.5F : 5F, mark.getAmplifier() + 1);
+        if (CombatMechanics.freezingTicks(cast) > 0 && f.hasEffect(ModEffects.LEGACY))
+            total *= .65F;
+        if (!f.hurtServer(s, source, total))
             return false;
+        if (mark != null)
+            ModEffects.consumeMark(s, f, dragon, mark);
         if (f instanceof ServerPlayer p) {
             if (pressured)
                 exchanges.struck(p.getUUID(), dragon.tickCount);
@@ -118,15 +125,8 @@ final class StrikeResolution {
 
     void applyElements(ServerLevel s, LivingEntity f, Move cast) {
         if (CombatMechanics.isFrostAspect(cast)) {
-            ModEffects.applyFrostMark(f, 120, 2);
-            f.setTicksFrozen(Math.min(130, f.getTicksFrozen() + 65));
-        } else if (CombatMechanics.isLightningAspect(cast) || cast == Move.DASH) {
-            ModEffects.triggerFrostShatter(s, f, dragon, dragon.isAscended() ? 6.5F : 5.0F);
-            if (f.getTicksFrozen() > 20) {
-                f.setTicksFrozen(0);
-                s.sendParticles(ParticleTypes.SNOWFLAKE, f.getX(), f.getEyeY(), f.getZ(), 14, .45, .45,
-                        .45, .10);
-            }
+            ModEffects.applyDragonFrost(f, cast);
+        } else if (CombatMechanics.shattersMark(cast)) {
             s.sendParticles(ParticleTypes.ELECTRIC_SPARK, f.getX(), f.getEyeY(), f.getZ(), 16, .4, .5, .4,
                     .08);
         }

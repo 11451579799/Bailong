@@ -14,6 +14,7 @@ import net.minecraft.client.core.registries.BuiltInClientRegistries;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.model.Model;
+import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.OrderedSubmitNodeCollector;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.block.MovingBlockRenderState;
@@ -51,6 +52,18 @@ import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.VoxelShape;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import org.joml.Matrix4f;
+import org.joml.Vector3f;
+import com.mojang.blaze3d.systems.RenderSystem;
+import com.mojang.blaze3d.vertex.BufferBuilder;
+import com.mojang.blaze3d.vertex.ByteBufferBuilder;
+import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.commands.RenderPass;
+import net.minecraft.client.renderer.StagedVertexBuffer;
+import net.minecraft.client.renderer.feature.CustomFeatureRenderer;
+import net.minecraft.client.renderer.oit.OitStage;
+import net.minecraft.client.renderer.rendertype.PreparedRenderType;
+import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
+import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import org.joml.Quaternionf;
 import java.io.IOException;
 import java.nio.file.Files;
@@ -116,6 +129,9 @@ public final class JixueClient implements ClientModInitializer {
 
     @Override
     public void onInitializeClient() {
+        ClientTickEvents.END_CLIENT_TICK.register(client -> Rig.sweep(false));
+        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> Rig.sweep(true)));
+        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> Rig.sweep(true));
         try {
             if (Files.notExists(SKIN_FILE))
                 DragonPalette.AUTO.save(SKIN_FILE);
@@ -256,17 +272,150 @@ public final class JixueClient implements ClientModInitializer {
     // Closed voxel solids only. Cache the actual rotated face planes, not the nearest cardinal normal.
     private static final boolean CULL_SOLIDS = !Boolean.getBoolean("jixue.disableFaceCulling");
 
-    private record PartQuads(BakedQuad[] quads, Matrix4f localTransform, float[] planes) {
-        PartQuads(BakedQuad[] quads, Matrix4f transform) {
-            this(quads, transform, new float[quads.length * 4]);
+    // CPU submission remains available for unsupported passes, damage overlays and troubleshooting.
+    private static final class Rig implements SubmitNodeCollector.CustomGeometryRenderer {
+        private static final boolean ENABLED = !Boolean.getBoolean("jixue.disableGpuRig");
+        private static boolean failed;
+        private static int tick;
+        private static final Map<PartQuads, List<Mesh>> cache = new IdentityHashMap<>();
+        private final RenderType type;
+        private final List<Bone> bones = new ArrayList<>(Flight.LINKS);
+        private SubmitNodeCollector.CustomGeometryRenderer body;
+
+        private static final class Mesh {
+            final GpuBuffer buffer;
+            final int indices, light;
+            int used = tick;
+
+            Mesh(PartQuads part, RenderType type, QuadInstance qi, int light, RigidBatch scratch) {
+                this.light = light;
+                // Use the active Iris builder so tangents, entity attributes and UV seams match CPU draws.
+                try (var storage = new ByteBufferBuilder(65536)) {
+                    var builder = new BufferBuilder(storage, type.primitiveTopology(), type.format());
+                    part.emit(new PoseStack.Pose(), builder, qi, null, scratch, 0);
+                    try (var data = builder.buildOrThrow()) {
+                        indices = data.drawState().indexCount();
+                        buffer = RenderSystem.getDevice().createBuffer(() -> "Jixue ring",
+                                GpuBuffer.USAGE_VERTEX, data.vertexBuffer());
+                    }
+                }
+            }
+        }
+
+        // Evict inactive palettes, reload generations and old light variants between frames.
+        static void sweep(boolean all) {
+            tick++;
+            if (!all && (tick & 15) != 0)
+                return;
+            var entries = cache.values().iterator();
+            while (entries.hasNext()) {
+                var variants = entries.next();
+                variants.removeIf(mesh -> {
+                    if (!all && tick - mesh.used <= 40)
+                        return false;
+                    mesh.buffer.close();
+                    return true;
+                });
+                if (variants.isEmpty())
+                    entries.remove();
+            }
+        }
+
+        private record Bone(PreparedRenderType state, Mesh mesh) {}
+
+        Rig(RenderType type) {
+            this.type = type;
+        }
+
+        @Override
+        public void render(PoseStack.Pose pose, VertexConsumer consumer) {
+            bones.clear();
+            body.render(pose, consumer);
+        }
+
+        boolean add(PartQuads part, PoseStack.Pose pose, QuadInstance qi, int light, RigidBatch scratch) {
+            if (failed)
+                return false;
+            var variants = cache.computeIfAbsent(part, ignored -> new ArrayList<>(2));
+            Mesh mesh = null;
+            for (var candidate : variants)
+                if (candidate.light == light) {
+                    mesh = candidate;
+                    break;
+                }
+            if (mesh == null) {
+                // Bound memory during rapid lighting changes. Never retire an in-flight draw here.
+                if (variants.size() >= 2)
+                    return false;
+                try {
+                    mesh = new Mesh(part, type, qi, light, scratch);
+                    variants.add(mesh);
+                } catch (RuntimeException ex) {
+                    failed = true;
+                    System.getLogger("jixue").log(System.Logger.Level.WARNING, "Using CPU dragon meshes", ex);
+                    return false;
+                }
+            }
+            mesh.used = tick;
+            RenderSystem.getSequentialBuffer(type.primitiveTopology()).requestIndexCount(mesh.indices);
+            var stack = RenderSystem.getModelViewStack();
+            stack.pushMatrix();
+            try {
+                stack.mul(pose.pose());
+                bones.add(new Bone(type.prepare(), mesh));
+            } finally {
+                stack.popMatrix();
+            }
+            return true;
+        }
+
+        void draw(OitStage stage, RenderPass pass) {
+            var topology = type.primitiveTopology();
+            var indices = RenderSystem.getSequentialBuffer(topology);
+            for (var bone : bones) {
+                var info = new StagedVertexBuffer.ExecuteInfo(bone.mesh.buffer, null, indices.type(),
+                        0, 0, bone.mesh.indices, topology);
+                if (stage == null)
+                    bone.state.drawFromBuffer(info, pass);
+                else
+                    bone.state.drawFromBufferOit(info, stage, pass);
+            }
+        }
+    }
+
+    public static void executeRig(List<?> nodes, OitStage stage, RenderPass pass) {
+        for (Object node : nodes)
+            if (node instanceof CustomFeatureRenderer.Submit sub && sub.customGeometryRenderer() instanceof Rig rig)
+                rig.draw(stage, pass);
+    }
+
+    private record PartQuads(BakedQuad[] quads, Matrix4f localTransform, float[] planes, float[] silk, float[] vertices, float[] areas) {
+        PartQuads(int part, BakedQuad[] quads, Matrix4f transform) {
+            this(quads, transform, new float[quads.length * 4],
+                    part >= 3 && part <= 6 ? bindSilk(part, quads, transform) : null,
+                    new float[quads.length * 20], part >= 0 && part < Flight.PARTS
+                            && Flight.segment[Flight.attach[part]] == part && part != Flight.HEAD
+                            ? new float[quads.length] : null);
             var u = new org.joml.Vector3f();
             var v = new org.joml.Vector3f();
             for (int i = 0; i < quads.length; i++) {
                 BakedQuad q = quads[i];
+                // XYZ + UV in submission order. Keep seams and the Iris quad boundary intact.
+                for (int j = 0, k = i * 20; j < 4; j++) {
+                    var point = q.position(j);
+                    long uv = q.packedUV(j);
+                    vertices[k++] = point.x();
+                    vertices[k++] = point.y();
+                    vertices[k++] = point.z();
+                    vertices[k++] = UVPair.unpackU(uv);
+                    vertices[k++] = UVPair.unpackV(uv);
+                }
                 var a = q.position0();
                 u.set(q.position1()).sub(a).cross(v.set(q.position3()).sub(a));
                 if (u.lengthSquared() < 1e-16f)
                     continue;
+                if (areas != null)
+                    areas[i] = u.length();
                 u.normalize();
                 planes[i * 4] = u.x;
                 planes[i * 4 + 1] = u.y;
@@ -275,20 +424,193 @@ public final class JixueClient implements ClientModInitializer {
             }
         }
 
-        // Move the eye to part space once. Reject before Iris expands attributes into the upload buffer.
-        void emit(PoseStack.Pose pose, VertexConsumer out, QuadInstance instance, Matrix4f inverse) {
-            if (inverse == null) {
-                for (BakedQuad q : quads)
-                    out.putBakedQuad(pose, q, instance);
-                return;
+        // Bake bind coordinates and material weights only once per resource reload.
+        private static float[] bindSilk(int part, BakedQuad[] quads, Matrix4f transform) {
+            float[] bind = new float[16 * quads.length];
+            var point = new org.joml.Vector3f();
+            int k = 0;
+            for (BakedQuad quad : quads) {
+                for (int j = 0; j < 4; j++) {
+                    point.set(quad.position(j));
+                    if (transform != null)
+                        transform.transformPosition(point);
+                    point.mul(Flight.ITEM_SCALE);
+                    bind[k++] = point.x;
+                    bind[k++] = point.y;
+                    bind[k++] = point.z;
+                    bind[k++] = SilkFlow.weight(part, point);
+                }
             }
-            pose.pose().invertAffine(inverse);
-            float x = inverse.m30(), y = inverse.m31(), z = inverse.m32();
-            for (int i = 0, k = 0; i < quads.length; i++, k += 4) {
-                if (planes[k] * x + planes[k + 1] * y + planes[k + 2] * z < planes[k + 3])
+            return bind;
+        }
+
+        // Bend in the same batch. Recompute the normal and culling plane
+        // from the actual corners so the silhouette also works under Iris.
+        void emitSilk(int part, float[] shape, PoseStack.Pose pose, VertexConsumer out,
+                QuadInstance instance, Matrix4f inverse, org.joml.Vector3f[] scratch) {
+            var normal = scratch[4];
+            var edge = scratch[5];
+            if (inverse != null)
+                pose.pose().invertAffine(inverse);
+            int k = 0;
+            for (BakedQuad quad : quads) {
+                for (int j = 0; j < 4; j++) {
+                    var point = scratch[j];
+                    point.set(silk[k], silk[k+1], silk[k+2]);
+                    SilkFlow.deform(shape, part, silk[k+3], point);
+                    k += 4;
+                }
+                normal.set(scratch[1]).sub(scratch[0]).cross(edge.set(scratch[3]).sub(scratch[0]));
+                if (normal.lengthSquared() < 1e-16f)
                     continue;
-                out.putBakedQuad(pose, quads[i], instance);
+                normal.normalize();
+                if (inverse != null && normal.dot(inverse.m30(), inverse.m31(), inverse.m32()) < normal.dot(scratch[0]) - .0001f)
+                    continue;
+                pose.transformNormal(normal, normal);
+                int light = instance.getLightCoordsWithEmission(0, quad.materialInfo().lightEmission());
+                for (int j = 0; j < 4; j++) {
+                    var point = pose.pose().transformPosition(scratch[j]);
+                    long uv = quad.packedUV(j);
+                    out.addVertex(point.x, point.y, point.z, instance.getColor(), UVPair.unpackU(uv), UVPair.unpackV(uv),
+                            instance.overlayCoords(), light, normal.x, normal.y, normal.z);
+                }
             }
+        }
+
+        // Cull in local space before either the vanilla or Iris vertex consumer expands the quad.
+        void emit(PoseStack.Pose pose, VertexConsumer out, QuadInstance instance, Matrix4f inverse,
+                RigidBatch batch, float focalPixels) {
+            var matrix = pose.pose();
+            float x = 0, y = 0, z = 0, cutoff = 0;
+            if (inverse != null) {
+                matrix.invertAffine(inverse);
+                x = inverse.m30();
+                y = inverse.m31();
+                z = inverse.m32();
+                if (areas != null && focalPixels > 0) {
+                    // Uniform scale cancels in local space. Approximate projected area
+                    // as area * facingDistance * focalPixels^2 / distance^3.
+                    float r2 = x*x + y*y + z*z;
+                    float focal2 = focalPixels * focalPixels;
+                    if (r2 > focal2 / 6400f)
+                        cutoff = .65f * (r2 - focal2 / 6400f) * (float)Math.sqrt(r2) / focal2;
+                }
+            }
+            int color = instance.getColor(), overlay = instance.overlayCoords();
+            int baseLight = instance.getLightCoordsWithEmission(0, 0);
+            int ready = 0;
+            var point = batch.point;
+            for (int i = 0, k = 0; i < quads.length; i++, k += 4) {
+                if (inverse != null) {
+                    float facing = planes[k] * x + planes[k + 1] * y + planes[k + 2] * z - planes[k + 3];
+                    if (facing < 0 || cutoff > 0 && areas[i] * facing < cutoff)
+                        continue;
+                }
+                BakedQuad q = quads[i];
+                int dir = q.direction().ordinal();
+                var normal = batch.normals[dir];
+                if ((ready & (1 << dir)) == 0) {
+                    pose.transformNormal(q.direction().getUnitVec3f(), normal);
+                    ready |= 1 << dir;
+                }
+                int emission = q.materialInfo().lightEmission();
+                int light = emission == 0 ? baseLight : instance.getLightCoordsWithEmission(0, emission);
+                for (int j = i * 20, end = j + 20; j < end; j += 5) {
+                    matrix.transformPosition(vertices[j], vertices[j+1], vertices[j+2], point);
+                    out.addVertex(point.x, point.y, point.z, color, vertices[j+3], vertices[j+4],
+                            overlay, light, normal.x, normal.y, normal.z);
+                }
+            }
+        }
+    }
+
+    // Scratch belongs to one deferred draw. Each rigid pose resets the direction mask.
+    private static final class RigidBatch {
+        final Vector3f point = new Vector3f();
+        final Vector3f[] normals = new Vector3f[6];
+
+        RigidBatch() {
+            for (int i = 0; i < normals.length; i++)
+                normals[i] = new Vector3f();
+        }
+    }
+
+    // One octagonal strip per pair of rings in the light pass. Transport
+    // the radial axis along the interpolated curve to avoid twisting at vertical dives.
+    private static final class BodyShadow {
+        private static final int SIDES = 8;
+        private static final float D = .70710678f;
+        private static final float[] COS = {1, D, 0, -D, -1, -D, 0, D};
+        private static final ThreadLocal<BodyShadow> LOCAL = ThreadLocal.withInitial(BodyShadow::new);
+        private final Vector3f[] rings = new Vector3f[2 * SIDES];
+        private final Vector3f center = new Vector3f(), prior = new Vector3f(), next = new Vector3f();
+        private final Vector3f axis = new Vector3f(), radial = new Vector3f(), up = new Vector3f();
+        private final Vector3f normal = new Vector3f(), edge = new Vector3f();
+        private final Quaternionf rotation = new Quaternionf();
+
+        BodyShadow() {
+            java.util.Arrays.setAll(rings, i -> new Vector3f());
+        }
+
+        private void joint(Flight.RenderPose pose, int link, Vector3f dst) {
+            int part = Flight.segment[link];
+            dst.set(Flight.pivotRef(part)).rotate(pose.rotation(part, rotation)).mul(pose.meshScale(part))
+                    .add(pose.x(part), pose.y(part), pose.z(part));
+        }
+
+        void emit(Frame frame, PoseStack.Pose base, VertexConsumer out, BakedQuad material) {
+            var pose = frame.spine;
+            radial.set(1, 0, 0);
+            joint(pose, 0, next);
+            center.set(next);
+            int from = SIDES, to = 0;
+            for (int i = 0; i < Flight.LINKS; i++) {
+                prior.set(center);
+                center.set(next);
+                if (i + 1 < Flight.LINKS)
+                    joint(pose, i + 1, next);
+                axis.set(next).sub(prior);
+                if (axis.lengthSquared() < 1e-8f)
+                    axis.set(0, 0, 1);
+                axis.normalize();
+                if (Math.abs(axis.dot(radial)) > .98f) {
+                    if (Math.abs(axis.y) < .9f) radial.set(0, 1, 0);
+                    else radial.set(1, 0, 0);
+                }
+                up.set(axis).cross(radial).normalize();
+                radial.set(up).cross(axis);
+                float radius = Flight.BODY_RAD[Math.max(i, 1)] * pose.scale() * 1.035f
+                        * frame.remaining(Flight.segment[i], true);
+                for (int j = 0; j < SIDES; j++) {
+                    var v = rings[to + j].set(center).fma(radius * COS[j], radial)
+                            .fma(radius * COS[(j + 6) & 7], up);
+                    base.pose().transformPosition(v);
+                }
+                if (i > 0) {
+                    for (int j = 0; j < SIDES; j++) {
+                        int k = (j + 1) & 7;
+                        var a = rings[from + j];
+                        var b = rings[from + k];
+                        var c = rings[to + k];
+                        var d = rings[to + j];
+                        normal.set(b).sub(a).cross(edge.set(d).sub(a));
+                        if (normal.lengthSquared() < 1e-12f)
+                            continue;
+                        normal.normalize();
+                        vertex(out, a, material.packedUV(0), frame);
+                        vertex(out, b, material.packedUV(1), frame);
+                        vertex(out, c, material.packedUV(2), frame);
+                        vertex(out, d, material.packedUV(3), frame);
+                    }
+                }
+                from = to;
+                to ^= SIDES;
+            }
+        }
+
+        private void vertex(VertexConsumer out, Vector3f v, long uv, Frame f) {
+            out.addVertex(v.x, v.y, v.z, -1, UVPair.unpackU(uv), UVPair.unpackV(uv),
+                    f.overlay, f.bodyLight, normal.x, normal.y, normal.z);
         }
     }
 
@@ -437,27 +759,65 @@ public final class JixueClient implements ClientModInitializer {
         }
     }
 
-    private static BakedLayer[] buildBatch(ItemStackRenderState[] parts, ItemStackRenderState lids,
-            ItemStackRenderState[] horns) {
-        QuadCapture capture = new QuadCapture();
-        PoseStack identity = new PoseStack();
-        // Rigid accessories share the skull transform and the existing draw per render type.
-        Map<RenderType, PartQuads[]> layers = new IdentityHashMap<>();
-        for (int i = 0; i < parts.length + 3; i++) {
-            capture.reset();
-            identity.setIdentity();
-            var part = i < parts.length ? parts[i] : i == parts.length ? lids : horns[i - parts.length - 1];
-            part.submit(identity, capture, LightCoordsUtil.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, 0);
-            if (capture.unsupported)
-                return null;
-            for (var entry : capture.byType.entrySet()) {
-                var layer = layers.computeIfAbsent(entry.getKey(), rt -> new PartQuads[parts.length + 3]);
-                layer[i] = new PartQuads(entry.getValue().toArray(BakedQuad[]::new), capture.transform);
-            }
+    // Resolve a handful of the rigid paper model overrides per altar tick.
+    // Publish one complete cache only, shared by the dragon and its remains.
+    private static final class MeshBake {
+        private final DragonPalette palette;
+        private final String suffix;
+        private final ItemStack skin = new ItemStack(Items.PAPER);
+        private final QuadCapture capture = new QuadCapture();
+        private final PoseStack identity = new PoseStack();
+        private final Map<RenderType, PartQuads[]> layers = new IdentityHashMap<>();
+        private final ItemStackRenderState[] parts = new ItemStackRenderState[Flight.PARTS];
+        private final ItemStackRenderState[] horns = new ItemStackRenderState[2];
+        private final float[] reach = new float[parts.length];
+        private ItemStackRenderState lids;
+        private int index;
+        private boolean fallback;
+
+        MeshBake(DragonPalette palette) {
+            this.palette = palette;
+            suffix = palette == DragonPalette.JADE ? "_jade" : "";
+            skin.set(DataComponents.ITEM_MODEL, Jixue.id("dragon_parts" + suffix));
         }
-        if (layers.isEmpty())
-            return null;
-        return capture.order.stream().map(type -> new BakedLayer(type, layers.get(type))).toArray(BakedLayer[]::new);
+
+        boolean advance(ItemModelResolver items, Entity context, int budget) {
+            while (index < parts.length + 3 && budget-- > 0) {
+                int i = index++;
+                var part = new ItemStackRenderState();
+                if (i < parts.length) {
+                    skin.set(DataComponents.CUSTOM_MODEL_DATA,
+                            new CustomModelData(List.of((float)i), List.of(), List.of(), List.of()));
+                    parts[i] = part;
+                } else if (i == parts.length) {
+                    skin.set(DataComponents.ITEM_MODEL, Jixue.id("dragon_lids" + suffix));
+                    lids = part;
+                } else {
+                    int side = i - parts.length - 1;
+                    skin.set(DataComponents.ITEM_MODEL, Jixue.id("dragon_horn_" + side + suffix));
+                    horns[side] = part;
+                }
+                items.updateForNonLiving(part, skin, ItemDisplayContext.NONE, context);
+                if (i < parts.length)
+                    reach[i] = partReachOf(part);
+                if (fallback)
+                    continue;
+                capture.reset();
+                identity.setIdentity();
+                part.submit(identity, capture, LightCoordsUtil.FULL_BRIGHT, OverlayTexture.NO_OVERLAY, 0);
+                fallback = capture.unsupported;
+                for (var entry : capture.byType.entrySet()) {
+                    var layer = layers.computeIfAbsent(entry.getKey(), rt -> new PartQuads[parts.length + 3]);
+                    layer[i] = new PartQuads(i, entry.getValue().toArray(BakedQuad[]::new), capture.transform);
+                }
+            }
+            return index == parts.length + 3;
+        }
+
+        BakedLayer[] finish() {
+            return fallback || layers.isEmpty() ? null
+                    : capture.order.stream().map(type -> new BakedLayer(type, layers.get(type))).toArray(BakedLayer[]::new);
+        }
     }
 
     static final class Frame extends EntityRenderState {
@@ -468,9 +828,8 @@ public final class JixueClient implements ClientModInitializer {
         final Matrix4f lidTransform = new Matrix4f();
         ItemStackRenderState[] horns;
         int severed;
-        float ward;
         BakedLayer[] batch;
-        float lid, death, ox, oy, oz, pearlScale, whiskerFlex;
+        float lid, death, ox, oy, oz, pearlScale, whiskerFlex, arrival;
         int bodyLight, faceLight;
 
         int lightFor(int part) {
@@ -492,6 +851,8 @@ public final class JixueClient implements ClientModInitializer {
         }
 
         float remaining(int part, boolean shadow) {
+            if (part == Flight.PEARL && arrival >= 0)
+                return (float)Descent.ramp(arrival, Descent.ROAR + 10, Descent.END);
             if (death <= .24f && (!closeView || shadow))
                 return 1;
             int link = part == Flight.HEAD || part == Flight.PEARL ? 0 : Flight.attach[part];
@@ -511,8 +872,8 @@ public final class JixueClient implements ClientModInitializer {
         FrostArt.Cue fx;
     }
 
-    // Coarse 8-region frustum culling along the 88-link spine (replaces 117 per-part AABB allocations/frame).
-    private static final int CULL_BUCKETS = 8;
+    // Coarse 16-region frustum culling along the 88-link spine (replaces 117 per-part AABB allocations/frame).
+    private static final int CULL_BUCKETS = 16;
 
     private static int cullBucket(int partIdx) {
         int link = Flight.attach[partIdx];
@@ -546,40 +907,45 @@ public final class JixueClient implements ClientModInitializer {
         private float[] cachedReach;
         private DragonPalette pack, rendered;
 
-        private ItemStackRenderState[] resolveParts(ItemModelResolver items, Entity dragon) {
+        private MeshBake pending;
+
+        private ItemStackRenderState[] resolveParts(ItemModelResolver items, Entity context, int budget) {
             if (pack == null)
                 pack = packPalette();
             DragonPalette selected = preference.resolve(pack);
             if (cachedParts != null && rendered == selected)
                 return cachedParts;
-            var parts = new ItemStackRenderState[Flight.PARTS];
-            var skin = new ItemStack(Items.PAPER);
-            String suffix = selected == DragonPalette.JADE ? "_jade" : "";
-            skin.set(DataComponents.ITEM_MODEL, Jixue.id("dragon_parts" + suffix));
-            for (int i = 0; i < parts.length; i++) {
-                skin.set(DataComponents.CUSTOM_MODEL_DATA,
-                        new CustomModelData(List.of((float) i), List.of(), List.of(), List.of()));
-                parts[i] = new ItemStackRenderState();
-                items.updateForNonLiving(parts[i], skin, ItemDisplayContext.NONE, dragon);
-            }
-            skin.set(DataComponents.ITEM_MODEL, Jixue.id("dragon_lids" + suffix));
-            cachedLids = new ItemStackRenderState();
-            items.updateForNonLiving(cachedLids, skin, ItemDisplayContext.NONE, dragon);
-            cachedHorns = new ItemStackRenderState[2];
-            for (int side = 0; side < 2; side++) {
-                skin.set(DataComponents.ITEM_MODEL, Jixue.id("dragon_horn_" + side + suffix));
-                cachedHorns[side] = new ItemStackRenderState();
-                items.updateForNonLiving(cachedHorns[side], skin, ItemDisplayContext.NONE, dragon);
-            }
+            if (pending == null || pending.palette != selected)
+                pending = new MeshBake(selected);
+            if (!pending.advance(items, context, budget))
+                return null;
+            cachedParts = pending.parts;
+            cachedLids = pending.lids;
+            cachedHorns = pending.horns;
+            cachedReach = pending.reach;
+            cachedBatch = pending.finish();
             rendered = selected;
             activeJade = selected == DragonPalette.JADE;
-            cachedReach = new float[parts.length];
-            for (int i = 0; i < parts.length; i++)
-                cachedReach[i] = partReachOf(parts[i]);
-            cachedBatch = buildBatch(parts, cachedLids, cachedHorns);
-            cachedParts = parts;
-            return parts;
+            pending = null;
+            return cachedParts;
         }
+    }
+
+    private static java.lang.ref.WeakReference<Portrait<?>> current = new java.lang.ref.WeakReference<>(null);
+
+    // flight.bin is immutable, independent of the world and render resources.
+    // Only its decode runs in the background. Model baking stays on the client.
+    private static final class RigLoad {
+        static final java.util.concurrent.CompletableFuture<Integer> PARTS =
+                java.util.concurrent.CompletableFuture.supplyAsync(() -> Flight.PARTS);
+    }
+
+    static void prepareDragon(Entity context) {
+        if (!RigLoad.PARTS.isDone())
+            return;
+        var renderer = current.get();
+        if (renderer != null)
+            renderer.meshes.resolveParts(renderer.items, context, 4);
     }
 
     static final class Portrait<T extends Entity> extends EntityRenderer<T, Frame> {
@@ -593,6 +959,7 @@ public final class JixueClient implements ClientModInitializer {
             super(c);
             items = c.getItemModelResolver();
             meshes = CACHE.computeIfAbsent(c, ignored -> new DragonMeshes());
+            current = new java.lang.ref.WeakReference<>(this);
         }
 
         @Override
@@ -612,18 +979,18 @@ public final class JixueClient implements ClientModInitializer {
         public void extractRenderState(T entity, Frame f, float tick) {
             super.extractRenderState(entity, f, tick);
             f.whiskerFlex = 0;
+            f.arrival = -1;
             f.closeView = false;
             if (entity instanceof DragonRemains body && (body.waiting() || body.markerOnly)) {
                 f.spine = null;
                 f.fx = body.markerOnly && f.distanceToCameraSq < 24 * 24 ? FrostArt.marker(body, tick) : null;
                 return;
             }
-            f.parts = meshes.resolveParts(items, entity);
+            f.parts = meshes.resolveParts(items, entity, Integer.MAX_VALUE);
             f.partReach = meshes.cachedReach;
             f.batch = meshes.cachedBatch;
             f.lids = meshes.cachedLids;
             f.horns = meshes.cachedHorns;
-            f.ward = 0;
             if (entity instanceof DragonRemains body) {
                 f.spine = body.pose();
                 if (f.spine == null)
@@ -650,8 +1017,6 @@ public final class JixueClient implements ClientModInitializer {
                 return;
             }
             WhiteDragon dragon = (WhiteDragon) entity;
-            if (dragon.warded())
-                f.ward = dragon.tickCount + tick;
             if (dragon.flight == null)
                 dragon.flight = new Flight(dragon.bodyScale());
             Flight.RenderFrame rf = dragon.flight.renderFrame(dragon, tick);
@@ -689,7 +1054,14 @@ public final class JixueClient implements ClientModInitializer {
             int minBlock = surging ? 11 : (engaged || ascended) ? 9 : 8;
             f.faceLight = celestialLight(f.lightCoords, minSky, minBlock + 2);
             f.bodyLight = celestialLight(f.lightCoords, minSky, minBlock);
-            f.fx = FrostArt.cue(dragon, tick, rf.smoothYaw(), rf.smoothClock(), f.ox, f.oy, f.oz, f.spine,
+            if (dragon.arrivalAge() >= 0) {
+                f.arrival = dragon.arrivalAge() + tick;
+                float reveal = (float) Descent.ramp(f.arrival, 170, 201);
+                float glint = (float) RainCourt.flash(f.arrival);
+                f.faceLight = f.bodyLight = celestialLight(0, Math.min(15, 6 + Math.round(9*reveal+5*glint)),
+                        3 + Math.round(6*reveal+3*glint));
+            }
+            f.fx = f.arrival >= 0 && (f.arrival < 238 || f.arrival > 263) ? null : FrostArt.cue(dragon, tick, rf.smoothYaw(), rf.smoothClock(), f.ox, f.oy, f.oz, f.spine,
                     meshes.rendered == DragonPalette.JADE, f.bodyLight, IrisCompat.isShaderPackInUse(), f.distanceToCameraSq);
             double pulse = Math.sin((dragon.tickCount + tick) * (engaged ? 0.22 : 0.14));
             f.pearlScale = 0.90f + (engaged ? 0.055f : 0.035f) * (float) pulse
@@ -697,10 +1069,10 @@ public final class JixueClient implements ClientModInitializer {
             // A brief white impact keeps ivory scales and amber weak points readable under rapid hits.
             f.overlay = dragon.hurtTime > 6 && dragon.isAlive()
                     ? OverlayTexture.pack((dragon.hurtTime - 6) * .095f, false) : OverlayTexture.NO_OVERLAY;
-            f.death = dragon.remainsId() >= 0 ? 0 : (float) f.fx.aftermath().fade();
+            f.death = dragon.remainsId() >= 0 || f.fx == null ? 0 : (float) f.fx.aftermath().fade();
             if (dragon.deathTime > 0 || dragon.carryingRider())
                 f.clearView(dragon.deathTime == 0);
-            if (f.fx.aftermath().fade() > 0)
+            if (f.fx != null && f.fx.aftermath().fade() > 0)
                 f.lid = Math.max(f.lid, (float) Presentation.smooth((f.fx.aftermath().fade() - .045) / .105));
             if (f.lid > .015f)
                 Flight.lidTransform(f.lid, f.lidTransform);
@@ -715,8 +1087,6 @@ public final class JixueClient implements ClientModInitializer {
             }
             boolean shadowPass = IrisCompat.isRenderingShadowPass();
             pose.pushPose();
-            if (f.ward > 0 && !shadowPass)
-                JixueRenderers.ward(pose, collector, f.ward);
             pose.translate(f.ox, Flight.RENDER_Y_OFFSET * f.spine.scale() + f.oy, f.oz);
             int overlay = f.overlay;
             if (f.death < .84f) {
@@ -759,28 +1129,40 @@ public final class JixueClient implements ClientModInitializer {
                 } else {
                     visible = -1;
                 }
-                double detailRange = 46 * f.spine.scale();
+                // Project the head at the actual render resolution and FOV. Keep all body rings continuous.
+                double pixelsPerBlock = .5 * Minecraft.getInstance().getWindow().getHeight()
+                        * camera.projectionMatrix.m11();
+                double detailRange = pixelsPerBlock * f.spine.scale() / 12.;
                 boolean farOrnaments = !shadowPass && f.distanceToCameraSq > detailRange * detailRange;
                 boolean drawLids = !shadowPass && f.lid > .015f && f.distanceToCameraSq < detailRange * detailRange;
                 if (f.outlineColor == 0 && f.batch != null) {
-                    // Single-batch baked quad submission: 117 parts -> 1 submitCustomGeometry per RenderType
+                    boolean resident = Rig.ENABLED && !Rig.failed && !shadowPass && CULL_SOLIDS
+                            && overlay == OverlayTexture.NO_OVERLAY && f.arrival <= 0
+                            && IrisCompat.isShaderPackInUse();
                     for (BakedLayer layer : f.batch) {
                         int[] indices = shadowPass ? layer.shadow : layer.main;
                         if (indices.length == 0)
                             continue;
                         PartQuads lidPq = layer.parts[Flight.PARTS];
-                        collector.submitCustomGeometry(pose, layer.type, (basePose, out) -> {
+                        Rig rig = resident ? new Rig(layer.type) : null;
+                        SubmitNodeCollector.CustomGeometryRenderer body = (basePose, out) -> {
                             Quaternionf rotation = new Quaternionf();
                             PoseStack.Pose partPose = new PoseStack.Pose();
-                            Matrix4f inverse = CULL_SOLIDS && !shadowPass && f.fx.frame().shaderMode() ? new Matrix4f() : null;
+                            Matrix4f inverse = CULL_SOLIDS && !shadowPass ? new Matrix4f() : null;
+                            RigidBatch batch = new RigidBatch();
                             QuadInstance qi = new QuadInstance();
                             qi.setOverlayCoords(overlay);
+                            org.joml.Vector3f[] silkScratch = null;
                             for (int i : indices) {
                                 if (!shadowPass && !drawPart(i, visible, false, farOrnaments))
                                     continue;
                                 PartQuads pq = layer.parts[i];
                                 if (pq == null && i != Flight.HEAD)
                                     continue;
+                                if (shadowPass && i == Flight.segment[0]) {
+                                    BodyShadow.LOCAL.get().emit(f, basePose, out, pq.quads[0]);
+                                    continue;
+                                }
                                 float remnant = f.remaining(i, shadowPass);
                                 if (remnant < .01f)
                                     continue;
@@ -814,6 +1196,15 @@ public final class JixueClient implements ClientModInitializer {
                                     for (BakedQuad q : lidPq.quads)
                                         out.putBakedQuad(lidPose, q, qi);
                                 }
+                                if (pq != null && pq.silk != null && f.spine.silk() != null) {
+                                    if (silkScratch == null) {
+                                        silkScratch = new org.joml.Vector3f[6];
+                                        for (int j = 0; j < silkScratch.length; j++)
+                                            silkScratch[j] = new org.joml.Vector3f();
+                                    }
+                                    pq.emitSilk(i, f.spine.silk(), partPose, out, qi, inverse, silkScratch);
+                                    continue;
+                                }
                                 partPose.scale(Flight.ITEM_SCALE, Flight.ITEM_SCALE, Flight.ITEM_SCALE);
                                 if (i == Flight.HEAD) {
                                     for (int side = 0; side < 2; side++) {
@@ -826,16 +1217,20 @@ public final class JixueClient implements ClientModInitializer {
                                             joint.set(partPose);
                                             joint.mulPose(branch.localTransform);
                                         }
-                                        branch.emit(joint, out, qi, inverse);
+                                        branch.emit(joint, out, qi, inverse, batch, 0);
                                     }
                                 }
                                 if (pq != null) {
                                     if (pq.localTransform != null)
                                         partPose.mulPose(pq.localTransform);
-                                    pq.emit(partPose, out, qi, inverse);
+                                    if (rig == null || pq.areas == null || !rig.add(pq, partPose, qi, f.bodyLight, batch))
+                                        pq.emit(partPose, out, qi, inverse, batch, (float)pixelsPerBlock);
                                 }
                             }
-                        });
+                        };
+                        if (rig != null)
+                            rig.body = body;
+                        collector.submitCustomGeometry(pose, layer.type, rig == null ? body : rig);
                     }
                 } else {
                     Quaternionf rotation = new Quaternionf();
@@ -883,8 +1278,12 @@ public final class JixueClient implements ClientModInitializer {
                 }
             }
             pose.popPose();
-            if (f.fx != null && !shadowPass)
-                FrostArt.submit(f.fx, pose, collector);
+            if (f.fx != null && !shadowPass) {
+                if (f.arrival >= 0)
+                    RainCourt.eyes(f.fx, f.arrival, pose, collector);
+                else
+                    FrostArt.submit(f.fx, pose, collector);
+            }
             super.submit(f, pose, collector, camera);
         }
     }

@@ -499,6 +499,11 @@ public final class SelfTest {
         check(CombatMechanics.frostShatterDamage(6.0F, 1) == 6.0F
                 && CombatMechanics.frostShatterDamage(6.0F, 3) == 11.0F);
 
+        check(CombatMechanics.freezingTicks(Move.FROST) == 110 && CombatMechanics.freezingTicks(Move.HAIL) == 80);
+        check(CombatMechanics.isFrostAspect(Move.TAIL) && CombatMechanics.freezingTicks(Move.TAIL) == 0);
+        check(CombatMechanics.shattersMark(Move.DASH) && CombatMechanics.shattersMark(Move.THUNDER));
+        check(!CombatMechanics.shattersMark(Move.FROST) && !CombatMechanics.shattersMark(Move.HAIL));
+
         // M2: Deterministic Cloudsea Sanctum region chunk placement
         for (Move m : Move.values()) {
             check(!CombatMechanics.canSnare(false, false, m, -1));
@@ -532,6 +537,24 @@ public final class SelfTest {
         }
         check(seals.equals(Set.of(0, 1, 2, 3)));
         check(last <= CloudseaSanctum.RISE_END);
+        checkRiseScheduling(cells);
+        check(RuinLayout.batchSize(320, 20) == 320 && RuinLayout.batchSize(320, 41) == 160
+                && RuinLayout.batchSize(320, 50) == 80 && RuinLayout.batchSize(24, 55) == 6);
+        var ledger = new it.unimi.dsi.fastutil.longs.LongArrayList();
+        for (var c : cells)
+            ledger.add(c.offset().offset(-13, 111, 22).asLong());
+        var original = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(ledger);
+        RuinLayout.groupForRemoval(ledger);
+        var seenSections = new HashSet<Long>();
+        long previousSection = Long.MIN_VALUE;
+        for (int i = 0; i < ledger.size(); i++) {
+            long pos = ledger.getLong(i);
+            long section = net.minecraft.core.SectionPos.blockToSection(pos);
+            if (!original.remove(pos) || section != previousSection && !seenSections.add(section))
+                throw new AssertionError("Retirement duplicated a block or reopened a section");
+            previousSection = section;
+        }
+        check(original.isEmpty());
         for (int sign : new int[]{-1, 1}) {
             check(used.contains(net.minecraft.core.BlockPos.asLong(0, 72, sign * 48)));
             check(used.contains(net.minecraft.core.BlockPos.asLong(23, 38, sign * 48)));
@@ -686,8 +709,14 @@ public final class SelfTest {
         check(CloudseaSanctum.turn(-1, 0, 0).key().equals("nav.jixue.right"));
         check(CloudseaSanctum.turn(0, -1, 0).key().equals("nav.jixue.back"));
         check(CloudseaSanctum.turn(0, -1, -179).key().equals("nav.jixue.forward"));
-        check(CloudseaSanctum.floorY(67, 319) == -1 && CloudseaSanctum.floorY(68, 319) == 86);
-        check(CloudseaSanctum.floorY(120, 319) == 122 && CloudseaSanctum.floorY(250, 319) == -1);
+        check(BambooGrove.course(0, 0) == 0 && BambooGrove.course(2, -2) == 0);
+        check(BambooGrove.course(4, 0) == -1 && BambooGrove.course(7, 0) == -2);
+        for (int n : new int[]{-11, 11}) {
+            check(BambooGrove.course(n, 0) == -1 && BambooGrove.course(0, n) == -1);
+            check(CloudseaSanctum.loadBearing(0, -3, n, true) && CloudseaSanctum.loadBearing(n, -4, 0, false));
+        }
+        check(CloudseaSanctum.floorY(63, 319) == -1 && CloudseaSanctum.floorY(64, 319) == 65);
+        check(CloudseaSanctum.floorY(120, 319) == 121 && CloudseaSanctum.floorY(250, 319) == -1);
         int cueHi = Presentation.packCue(99, Presentation.EXECUTION);
         check(Presentation.cueSeq(cueHi) == 99 && Presentation.cueKind(cueHi) == Presentation.EXECUTION);
 
@@ -783,17 +812,60 @@ public final class SelfTest {
             }
         }
 
-        // IrisCompat safe degradation and shadow-pass dragon body LOD (~50% reduction)
+        // Iris shadow pass keeps the skull, limbs, train, tip and one strip submission.
         check(!IrisCompat.isShaderPackInUse() && !IrisCompat.isRenderingShadowPass());
         check(IrisCompat.shouldDrawPartInShadow(Flight.HEAD));
         check(!IrisCompat.shouldDrawPartInShadow(Flight.PEARL));
         check(!IrisCompat.shouldDrawPartInShadow(3));
         check(IrisCompat.shouldDrawPartInShadow(Flight.TRAIN) && IrisCompat.shouldDrawPartInShadow(Flight.TIP));
-        int shadowParts = 0;
-        for (int i = 0; i < Flight.PARTS; i++)
-            if (IrisCompat.shouldDrawPartInShadow(i))
-                shadowParts++;
-        check(shadowParts >= 45 && shadowParts <= 68);
+        for (int i = 0; i < Flight.LINKS; i++)
+            check(IrisCompat.shouldDrawPartInShadow(Flight.segment[i]) == (i == 0));
+        for (int i = 7; i < 23; i++)
+            check(IrisCompat.shouldDrawPartInShadow(i));
+    }
+
+    private static void checkRiseScheduling(RuinLayout.Cell[] cells) {
+        int originalTouches = 0, stagedTouches = 0;
+        int period = RuinLayout.RISE_PERIOD;
+        for (int x = 0; x < 16; x += 3)
+            for (int z = 1; z < 16; z += 3) {
+                var altar = new net.minecraft.core.BlockPos(x - 16, 111, z);
+                var staged = RuinLayout.risePlan(altar, period);
+                var remaining = new HashSet<>(java.util.Arrays.asList(cells));
+                int prior = -1;
+                for (var cell : staged) {
+                    int tick = RuinLayout.riseTick(cell, altar, period);
+                    var p = altar.offset(cell.offset());
+                    int slot = (p.getX() >> 4) - (p.getZ() >> 4);
+                    if (RuinLayout.riseTick(cell, altar, 4) != cell.tick() + ((slot - cell.tick()) & 3))
+                        throw new AssertionError("Saved rise cursor shifted");
+                    if (tick < prior || tick < cell.tick() || tick >= cell.tick() + period || !remaining.remove(cell))
+                        throw new AssertionError("Bad rise order " + cell);
+                    prior = tick;
+                }
+                check(remaining.isEmpty());
+                originalTouches += sectionTouches(altar, RuinLayout.risePlan(altar, 4), 4);
+                stagedTouches += sectionTouches(altar, staged, period);
+            }
+        check(stagedTouches * 3 < originalTouches * 2);
+    }
+
+    private static int sectionTouches(net.minecraft.core.BlockPos altar, RuinLayout.Cell[] plan, int period) {
+        int cursor = 0, touches = 0;
+        var sections = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        for (int tick = 0; tick <= CloudseaSanctum.RISE_END; tick++) {
+            sections.clear();
+            for (int n = 0; n < RuinLayout.BATCH && cursor < plan.length; ++n) {
+                var cell = plan[cursor];
+                if (RuinLayout.riseTick(cell, altar, period) > tick)
+                    break;
+                sections.add(net.minecraft.core.SectionPos.asLong(altar.offset(cell.offset())));
+                cursor++;
+            }
+            touches += sections.size();
+        }
+        check(cursor == plan.length);
+        return touches;
     }
 
     private static void testPylonIndex() {

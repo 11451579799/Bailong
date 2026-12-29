@@ -450,7 +450,7 @@ abstract class FrostGeometry {
     }
 
     Vec3 anchor(int part, org.joml.Vector3f local) {
-        scratchVec.set(local).mul(q.headPose().rig().meshScale(part)).rotate(q.headPose().rig().rotation(part, scratchRotation))
+        q.headPose().rig().bend(part, scratchVec.set(local)).mul(q.headPose().rig().meshScale(part)).rotate(q.headPose().rig().rotation(part, scratchRotation))
                 .add(q.headPose().rig().x(part), q.headPose().rig().y(part), q.headPose().rig().z(part));
         return new Vec3(scratchVec.x + q.frame().ox(), scratchVec.y + q.frame().oy() + Flight.RENDER_Y_OFFSET * q.bodyScale(), scratchVec.z + q.frame().oz());
     }

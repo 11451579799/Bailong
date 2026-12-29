@@ -1,0 +1,18 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:show_advancement_messages false
+gamerule minecraft:advance_time false
+gamerule minecraft:mob_griefing false
+weather clear
+time set 2450
+gamemode spectator @a
+GROVE_TRIAL
+GROVE tp @a ~0 ~1.5 ~3.65 180 16
+WAIT 8200
+gamemode survival @a
+effect give @a resistance 50 4 true
+item replace entity @p weapon.mainhand with jixue:seal
+WAIT 6200
+ASCENT descent
+PIC ready
+GROVE CHECK
+GROVE IMPACT

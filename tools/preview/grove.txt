@@ -1,0 +1,52 @@
+gamerule minecraft:advance_time false
+gamerule minecraft:mob_griefing false
+weather clear
+time set 2450
+gamemode spectator @a
+TOGGLE_HUD
+GROVE_TRIAL
+GROVE tp @a ~4 ~6 ~10 157 23
+WAIT 9000
+PIC grove
+GROVE tp @a ~-5 ~2.4 ~9 -151 14
+WAIT 1800
+PIC steps
+GROVE tp @a ~0 ~1.2 ~7.6 180 8
+WAIT 1600
+PIC moon
+GROVE tp @a ~-14 ~25 ~-5 -67 58
+WAIT 1700
+PIC overhead
+GROVE tp @a ~-11 ~4 ~12 -138 13
+WAIT 1100
+PIC approach
+GROVE tp @a ~16 ~-13 ~51 180 -4
+WAIT 1700
+PIC pass
+GROVE tp @a ~-3 ~1 ~6 -155 12
+WAIT 1200
+item replace entity @p weapon.mainhand with jixue:seal
+GROVE OFFER
+WAIT 3500
+PIC ritual
+GROVE tp @a ~4 ~4 ~9 157 14
+WAIT 2000
+PIC fragments
+GROVE tp @a ~9 ~12 ~12 148 -27
+WAIT 3800
+PIC rise
+GROVE tp @a ~20 ~47 ~48 158 19
+WAIT 8900
+PIC court
+GROVE CHECK
+kill @e[type=jixue:white_dragon]
+GROVE tp @a ~0 ~5 ~6 180 0
+WAIT 18000
+GROVE tp @a ~-6 ~5 ~10 -151 20
+WAIT 1800
+PIC quiet
+time set 12500
+GROVE tp @a ~2 ~0.9 ~5.2 157 21
+WAIT 2500
+PIC memory
+GROVE DORMANT

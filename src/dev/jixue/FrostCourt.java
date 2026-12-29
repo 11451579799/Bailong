@@ -23,7 +23,7 @@ final class FrostCourt extends FrostGeometry {
         if (q.combat().duel() || q.frame().worldPos() == null || q.storm().cloudOffset() == null || !q.combat().engaged() && q.aftermath().fade() == 0)
             return;
         Vec3 offset = q.storm().cloudOffset();
-        double power = BossAtmosphere.stormCover() * (1 - q.aftermath().fade());
+        double power = BossAtmosphere.stormCover() * RainCourt.battleClouds() * (1 - q.aftermath().fade());
         if (power < .02 || offset.lengthSqr() > 75 * 75)
             return;
         var sky = StormBanks.Sky.at(q.storm().worldTime(), q.cast().move() == Move.ECLIPSE, q.cast().time());

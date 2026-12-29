@@ -107,7 +107,7 @@ final class BossAtmosphere {
         boolean eclipse = move == Battle.Move.ECLIPSE;
         double cover = !engaged ? 0 : eclipse || thunder || boss.underDome() ? 1 : phase == 3 ? .94 : phase == 2 ? .68 : .32;
         stormCover += (cover - stormCover) * (boss != null && boss.lastStand() ? .5 : .065);
-        if (!active || intensity < 0.04 || eclipse && boss.clock() >= 27 && boss.clock() <= 36)
+        if (RainCourt.hushed() || !active || intensity < 0.04 || eclipse && boss.clock() >= 27 && boss.clock() <= 36)
             return;
 
         // Client-only wind-driven snow flurries & engaged storm motes (zero server tick cost)

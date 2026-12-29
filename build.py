@@ -37,7 +37,8 @@ def write_models(z):
     with (root / 'art/work/flight.bin').open('rb') as flight:
         part_count, = struct.unpack('>i', flight.read(4))
     for style in dragon_colors.TITLES:
-        z.write(dragon_colors.OUTPUT / (style + '.png'), f'assets/jixue/textures/item/dragon_{style}.png')
+        for suffix in dragon_colors.MAP_SUFFIXES:
+            z.write(dragon_colors.OUTPUT / f'{style}{suffix}.png', f'assets/jixue/textures/item/dragon_{style}{suffix}.png')
     dragon_colors.write_models(z, part_count)
     z.writestr('assets/jixue/crest.png', dragon_colors.encode(dragon_colors.icon('jade')))
 def write_motion(z):

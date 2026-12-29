@@ -139,7 +139,7 @@ public final class Jixue implements ModInitializer {
     private static int buildSanctum(CommandSourceStack src) throws com.mojang.brigadier.exceptions.CommandSyntaxException {
         ServerPlayer p = src.getPlayerOrException();
         Vec3 look = Vec3.directionFromRotation(0, p.getYRot());
-        BlockPos center = BlockPos.containing(p.position().add(look.scale(22)));
+        BlockPos center = CloudseaSanctum.anchor(p.level(), BlockPos.containing(p.position().add(look.scale(22))));
         CloudseaSanctum.build((ServerLevel) p.level(), center);
         src.sendSuccess(() -> Component.translatable("command.jixue.sanctum",
                 center.getX(), center.getY(), center.getZ()), false);

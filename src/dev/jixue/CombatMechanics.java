@@ -569,6 +569,19 @@ final class CombatMechanics {
         return move == Move.FROST || move == Move.HAIL || move == Move.TAIL;
     }
 
+    // Vanilla adds one frozen tick per tick. Exposure, not a single hit, causes full freezing.
+    static int freezingTicks(Move move) {
+        return switch (move) {
+            case FROST -> 110;
+            case HAIL -> 80;
+            default -> 0;
+        };
+    }
+
+    static boolean shattersMark(Move move) {
+        return isLightningAspect(move) || move == Move.DASH;
+    }
+
     static boolean isLightningAspect(Move move) {
         return isStormCast(move) || move == Move.LANCE || move == Move.RING;
     }

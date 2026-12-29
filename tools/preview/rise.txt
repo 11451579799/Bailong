@@ -1,0 +1,8 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:advance_time false
+time set 1000
+gamemode spectator @a
+tp @a 0.5 112 19.5 0 -16
+WAIT 5000
+RISE_TRIAL
+PIC cleared

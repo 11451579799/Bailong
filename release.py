@@ -62,10 +62,11 @@ with ZipFile(jar) as z:
     for style in ('jade','violet'):
         item='dragon_parts_jade' if style=='jade' else 'dragon_parts'
         texture='jixue:item/dragon_'+style
-        path=f'assets/jixue/textures/item/dragon_{style}.png'
-        assert z.read(path)==Path(f'art/variants/{style}.png').read_bytes()
         with ZipFile(f'resourcepacks/Jixue-{style.title()}-26.4.zip') as pack:
-            assert pack.testzip() is None and pack.read(path)==z.read(path)
+            assert pack.testzip() is None
+            for suffix in ('', '_n', '_s'):
+                path=f'assets/jixue/textures/item/dragon_{style}{suffix}.png'
+                assert pack.read(path)==z.read(path)==Path(f'art/variants/{style}{suffix}.png').read_bytes()
             assert pack.read('assets/jixue/dragon_palette.txt').decode().strip()==style
         parts=json.loads(z.read(f'assets/jixue/items/{item}.json'))['model']['entries']
         lids='dragon_lids_jade' if style=='jade' else 'dragon_lids'
@@ -84,13 +85,14 @@ with ZipFile(jar) as z:
 files = [jar, Path("README.md"), Path("build.py"), Path("BossEnv.py"), Path("release.py"),
          Path("art/src/content_pack.py"), Path("art/src/dragon_colors.py"), Path("art/src/form.py"),
          Path("art/src/flight_storage.py"), Path("art/src/dragon_voice.py"), Path("art/src/sentinel.py")]
-for pattern in ("src/**/*.java", "resources/**/*", "test/**/*.java", "art/src/materials/*.py",
+for pattern in ("src/**/*.java", "resources/**/*", "test/**/*.java", "test/test_*.py", "art/src/materials/*.py",
                 "tools/*.py", "tools/preview/*.java", "tools/preview/*.txt", "PROJECT_MAP.md", "AGENTS.md"):
     files.extend(f for f in sorted(Path(".").glob(pattern)) if f.is_file())
 for name in ("dragon.json", "uv.json", "flight.bin", "frost_sentinel.bbmodel"):
     files.append(Path("art/work") / name)
 for style in ("Jade", "Violet"):
-    files.extend([Path(f"art/variants/{style.lower()}.png"), Path(f"resourcepacks/Jixue-{style}-26.4.zip")])
+    files.extend(Path(f"art/variants/{style.lower()}{suffix}.png") for suffix in ("", "_n", "_s"))
+    files.append(Path(f"resourcepacks/Jixue-{style}-26.4.zip"))
 
 if not args.compact:
     for name in ("Bailong", "Sentinel", "Flight", "Pursuit", "variants/Jade", "variants/Violet"):
