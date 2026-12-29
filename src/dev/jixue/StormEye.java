@@ -42,6 +42,6 @@ final class StormEye extends Entity {
                 || source.is(DamageTypeTags.IS_EXPLOSION)
                 || source.getDirectEntity() != player && !source.is(DamageTypeTags.IS_PROJECTILE))
             return false;
-        return dragon.pierceEye(s, this, player, player.getEyePosition());
+        return dragon.pierceEye(s, this, player, player.getEyePosition(), source.is(DamageTypeTags.IS_PROJECTILE));
     }
 }

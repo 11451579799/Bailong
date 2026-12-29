@@ -26,7 +26,7 @@ import net.minecraft.world.phys.Vec3;
 
 /** Offline test fixture. Capture only the game render target, never the desktop. */
 final class Duel {
-    private static final long[] frameTimes = new long[9000];
+    private static final long[] frameTimes = new long[11000];
     private static int samples;
     private static long lastFrame;
 
@@ -110,10 +110,11 @@ final class Duel {
         }
         if (!player.isAlive())
             throw new IllegalStateException("Preview player died");
-        if (boss.isAlive() && (player.distanceToSqr(boss) > 58 * 58 || player.getY() < ALTAR.getY() - 9))
+        if (boss.isAlive() && (player.distanceToSqr(boss) > 88 * 88 || player.getY() < ALTAR.getY() - 9))
             throw new IllegalStateException("Preview left the arena at tick " + boss.tickCount
                     + ", player=" + player.position() + ", boss=" + boss.position() + ", target=" + DuelTrace.focusName(boss));
         if (boss.isAlive()) {
+            DuelTrace.shootWard(player, boss);
             float ratio = boss.getHealth() / boss.getMaxHealth();
             phases |= ratio > .66f ? 1 : ratio > .33f ? 2 : 4;
         }
@@ -330,8 +331,8 @@ final class Duel {
                     + " melee=" + duelTicks + " buried=" + maxBuried);
         System.out.printf("DUEL_PASS challenge=%b melee=%d victory=%b buried=%d%n", challenge, duelTicks, victory, maxBuried);
         java.util.Arrays.sort(frameTimes, 0, samples);
-        System.out.printf("DUEL_PASS ice=%d aftershock=%b frames=%d p50=%.2fms p95=%.2fms p99=%.2fms%n",
+        System.out.printf("DUEL_PASS ice=%d aftershock=%b frames=%d p50=%.2fms p95=%.2fms p99=%.2fms max=%.2fms%n",
                 bankCount, aftershock, samples, frameTimes[samples / 2] / 1e6, frameTimes[samples * 95 / 100] / 1e6,
-                frameTimes[samples * 99 / 100] / 1e6);
+                frameTimes[samples * 99 / 100] / 1e6, frameTimes[samples - 1] / 1e6);
     }
 }

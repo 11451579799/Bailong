@@ -19,6 +19,13 @@ final class CombatMechanics {
     static final int TEMPEST = 1, GALE = 2, BOTH_HORNS = TEMPEST | GALE;
     static final int HORN_HITS = 3;
 
+    static double sentinelEdge(boolean slam) { return slam ? .5 : -.12; }
+    static float sentinelReach(boolean slam) { return slam ? 5 : 5.75F; }
+
+    static boolean sentinelArc(double distance, double dot, boolean slam) {
+        return distance <= sentinelReach(slam) && dot >= sentinelEdge(slam);
+    }
+
     static int exposedHorn(int severed, boolean left) {
         int preferred = left ? TEMPEST : GALE;
         return (severed & preferred) == 0 ? preferred : BOTH_HORNS & ~severed;
@@ -102,7 +109,6 @@ final class CombatMechanics {
     static final int REVERSAL_MIRROR_WINDOW_TICKS = 36;
     static final float REVERSAL_RELEASE_DAMAGE = 18.0F;
     static final float REVERSAL_MIRROR_DAMAGE = 28.0F;
-    static final int REVERSAL_RELEASE_STANCE = 55;
     static final float REVERSAL_BACKFIRE_DAMAGE = 6.0F;
 
     // 5. Storm Pylon Tether Snare (引雷镇龙碑 · 锁龙雷链)
@@ -142,11 +148,7 @@ final class CombatMechanics {
 
     /** Heavy slams and storms shatter a passively held shield (Perfect Deflect & Reversal remain completely safe). */
     static boolean breaksPassiveShield(Move move, int phase, boolean ascended) {
-        if (move == null)
-            return false;
-        return move == Move.ECLIPSE || move == Move.WAVE || move == Move.THUNDER
-                || (phase >= 2 && (move == Move.TAIL || move == Move.STAR || move == Move.PETAL))
-                || (ascended && (move == Move.DASH || move == Move.LANCE));
+        return move != null && move.spec.breaksGuard(phase, ascended);
     }
 
     static int guardBreakCooldownTicks(Move move, int phase, boolean ascended) {
@@ -208,7 +210,7 @@ final class CombatMechanics {
     /** Active mid-air lightning reversal charge held by a player. */
     static final class ReversalState {
         int remainingTicks;
-        boolean borrowed;
+        boolean borrowed, returned;
         final boolean mirrorBoosted;
         private final SwingDescription catchSwing;
 
@@ -315,9 +317,56 @@ final class CombatMechanics {
         }
     }
 
+    static boolean galeActive(double height, boolean broken, boolean resting, boolean boarding, boolean duel) {
+        return height >= 12 && !broken && !resting && !boarding && !duel;
+    }
+
+    static boolean repulse(float lost, float max) {
+        return lost >= max * 18 / 100;
+    }
+
+    enum Return { FULL, HALF, CHALLENGE, REPEL, DOUBLE }
+
+    static final class Adaptation {
+        private int count, last;
+
+        Return release(int tick, int phase, boolean ward, boolean returned) {
+            if (returned)
+                return Return.DOUBLE;
+            if (tick - last > 360)
+                count = 0;
+            last = tick;
+            if (++count >= 3)
+                return Return.REPEL;
+            if (ward || phase >= 2 && count == 2)
+                return Return.CHALLENGE;
+            return count == 1 ? Return.FULL : Return.HALF;
+        }
+    }
+
     /** Tracks per-player parry chains, jump-evades, mid-air lightning reversals, spine rides, and updrafts. */
     static final class ExchangeTracker {
         private static final int PRESSURE_TICKS = 40;
+        private final Map<UUID, Adaptation> adaptation = new HashMap<>();
+        private final Map<UUID, CombatDirector.AirTime> air = new HashMap<>();
+
+        boolean aloft(UUID id, int now, boolean flying, boolean launched) {
+            return air.computeIfAbsent(id, key -> new CombatDirector.AirTime()).observe(now, flying, launched);
+        }
+
+        Return release(UUID id, int tick, int phase, boolean ward, boolean returned) {
+            return adaptation.computeIfAbsent(id, key -> new Adaptation()).release(tick, phase, ward, returned);
+        }
+
+        void vary(UUID id) { adaptation.remove(id); }
+
+        void clearStorm() {
+            reversals.clear();
+            updrafts.clear();
+            air.clear();
+            adaptation.clear();
+        }
+
         private final Map<UUID, Integer> lastStrike = new HashMap<>();
         private final Map<UUID, Integer> lastParryTick = new HashMap<>();
         private final Map<UUID, Integer> parryStreak = new HashMap<>();
@@ -331,9 +380,8 @@ final class CombatMechanics {
             lastParryTick.clear();
             parryStreak.clear();
             lastEvadeTick.clear();
-            reversals.clear();
+            clearStorm();
             spineRides.clear();
-            updrafts.clear();
         }
 
         boolean underPressure(UUID player, int tick) {
@@ -353,6 +401,7 @@ final class CombatMechanics {
         }
 
         ParryOutcome recordParry(UUID playerId, int nowTick) {
+            vary(playerId);
             int prev = lastParryTick.getOrDefault(playerId, Integer.MIN_VALUE / 2);
             int streak = (nowTick - prev <= PARRY_CHAIN_WINDOW_TICKS)
                     ? Math.min(4, parryStreak.getOrDefault(playerId, 0) + 1)
@@ -374,6 +423,8 @@ final class CombatMechanics {
         }
 
         void removeAbsentPlayers(Predicate<UUID> absent) {
+            air.keySet().removeIf(absent);
+            adaptation.keySet().removeIf(absent);
             if (!lastStrike.isEmpty())
                 lastStrike.keySet().removeIf(absent);
             if (!reversals.isEmpty())
@@ -400,6 +451,7 @@ final class CombatMechanics {
         boolean startSpineRide(UUID playerId, int slot) {
             if (spineRides.containsKey(playerId) || slot < 0 || slot > 9)
                 return false;
+            vary(playerId);
             spineRides.put(playerId, new SpineRideState(slot));
             return true;
         }
@@ -462,7 +514,7 @@ final class CombatMechanics {
 
     /** True when an airborne player can catch an incoming lightning move for Mid-Air Lightning Reversal. */
     static boolean canCatchLightningReversal(Move move, boolean onGround, boolean activelyCatching) {
-        return !onGround && activelyCatching && isStormCast(move);
+        return !onGround && activelyCatching && (move == Move.REBOUND || isStormCast(move));
     }
 
     static boolean isStormCast(Move move) {

@@ -172,7 +172,7 @@ public final class DragonRemains extends Entity {
 
     Vec3 knot() { return position().add(0, KNOT_HEIGHT, 0); }
 
-    @Override public boolean isPickable() { return !passThrough && !released() && !waiting(); }
+    @Override public boolean isPickable() { return !passThrough && !released(); }
     @Override public boolean isAttackable() { return false; }
     @Override public boolean canBeHitByProjectile() { return false; }
     @Override public boolean hurtServer(ServerLevel s, DamageSource damage, float amount) { return false; }
@@ -186,12 +186,12 @@ public final class DragonRemains extends Entity {
         if (!(who instanceof ServerPlayer player))
             return InteractionResult.SUCCESS;
         if (!player.getMainHandItem().isEmpty()) {
-            player.sendOverlayMessage(Component.literal("§6逆鳞  §f·  腾出主手，右键握住龙筋"));
+            player.sendOverlayMessage(Component.translatable("combat.jixue.grip"));
             return InteractionResult.SUCCESS;
         }
         if (holder() >= 0) {
             if (holder() != player.getId())
-                player.sendOverlayMessage(Component.literal("§7有人正守在龙首旁"));
+                player.sendOverlayMessage(Component.translatable("combat.jixue.occupied"));
             return InteractionResult.SUCCESS;
         }
         if (player.level() != level() || !player.isAlive() || !canReach(player))
@@ -211,7 +211,12 @@ public final class DragonRemains extends Entity {
     }
 
     private boolean clearLine(ServerPlayer p) {
-        return level().clip(new ClipContext(p.getEyePosition(), knot(), ClipContext.Block.COLLIDER,
+        Vec3 eye = p.getEyePosition();
+        return clearRay(p, eye, knot()) || clearRay(p, eye, position().add(0, 1.2, 0));
+    }
+
+    private boolean clearRay(ServerPlayer p, Vec3 from, Vec3 to) {
+        return level().clip(new ClipContext(from, to, ClipContext.Block.COLLIDER,
                 ClipContext.Fluid.NONE, p)).getType() == HitResult.Type.MISS;
     }
 
@@ -248,9 +253,7 @@ public final class DragonRemains extends Entity {
                 discard();
             return;
         }
-        if (waiting())
-            return;
-        if (entityData.get(SOURCE) >= 0)
+        if (!waiting() && entityData.get(SOURCE) >= 0)
             entityData.set(SOURCE, -1);
         if (holder() < 0)
             return;
@@ -260,7 +263,7 @@ public final class DragonRemains extends Entity {
                 || (bow ? !canReach(p) : !clearLine(p))) {
             stop();
             if (actor instanceof ServerPlayer sp)
-                sp.sendOverlayMessage(Component.literal("§7已松手，可以重新靠近逆鳞"));
+                sp.sendOverlayMessage(Component.translatable("combat.jixue.released"));
             return;
         }
         int progress = bow ? -100 * heldTicks / BOW_TICKS : Presentation.sinewPull(radius(p) - startRadius, heldTicks);
@@ -281,10 +284,10 @@ public final class DragonRemains extends Entity {
                 ItemStack prize = new ItemStack(ModItems.DRAGON_SINEW);
                 if (!p.getInventory().add(prize))
                     p.spawnAtLocation(s, prize);
-                p.sendOverlayMessage(Component.literal("§6霁雪龙筋  §f·  对准高处的方块右键借力"));
+                p.sendOverlayMessage(Component.translatable("combat.jixue.leap"));
             } else {
                 stop();
-                p.sendOverlayMessage(Component.literal("§b送龙归云  §f·  长风再起，故鳞归雪"));
+                ModBlocks.farewell(p, blockPosition());
             }
             s.sendParticles(ParticleTypes.END_ROD, getX(), getY() + KNOT_HEIGHT, getZ(), bow ? 26 : 12,
                     .42, .42, .42, .07);

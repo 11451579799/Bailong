@@ -4,14 +4,9 @@ import dev.jixue.Battle.Move;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import com.google.gson.*;
-import java.net.URI;
-import java.net.http.*;
 import java.nio.file.*;
-import java.security.*;
-import java.security.interfaces.*;
 import java.util.*;
 import static java.nio.charset.StandardCharsets.UTF_8;
-import static dev.jixue.OAuth.*;
 
 public final class SelfTest {
     private static int passed;
@@ -36,16 +31,42 @@ public final class SelfTest {
         throw new AssertionError("should have rejected #" + (passed + 1));
     }
 
-    static String enc(String s) {
-        return b64(s.getBytes(UTF_8));
+    private static void checkGateClearance() {
+        // Relative to terrace floor. Allow four ticks of takeoff delay before horizontal steering.
+        double speed = WindEye.GATE_LIFT, y = -5;
+        double distance = Math.hypot(FrostPass.GATE_X, FrostPass.GATE_Z - 3);
+        int first = (int)((distance - 19) / WindEye.GATE_SPEED);
+        int last = (int)Math.ceil((distance - 11) / WindEye.GATE_SPEED) + 4;
+        double lowest = Double.POSITIVE_INFINITY;
+        for (int tick = 1; tick <= last; tick++) {
+            y += speed;
+            speed = (speed - (speed > 0 ? .08 : .01)) * .98;
+            if (tick >= first)
+                lowest = Math.min(lowest, y);
+        }
+        check(lowest > 13.5);
     }
 
-    static String jwt(PrivateKey privateKey, String body) throws Exception {
-        String full = enc("{\"kid\":\"unit\",\"alg\":\"RS256\"}") + "." + enc(body);
-        var sign = Signature.getInstance("SHA256withRSA");
-        sign.initSign(privateKey);
-        sign.update(full.getBytes(UTF_8));
-        return full + "." + b64(sign.sign());
+    private static void testLanguages() throws Exception {
+        try (var zh = SelfTest.class.getResourceAsStream("/assets/jixue/lang/zh_cn.json");
+                var en = SelfTest.class.getResourceAsStream("/assets/jixue/lang/en_us.json")) {
+            var chinese = JsonParser.parseString(new String(zh.readAllBytes(), UTF_8)).getAsJsonObject();
+            var english = JsonParser.parseString(new String(en.readAllBytes(), UTF_8)).getAsJsonObject();
+            check(chinese.keySet().equals(english.keySet()));
+            for (var key : chinese.keySet()) {
+                String a = chinese.get(key).getAsString(), b = english.get(key).getAsString();
+                check(!a.isBlank() && !b.isBlank() && b.codePoints().noneMatch(cp ->
+                        Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN));
+                check(a.split("%s", -1).length == b.split("%s", -1).length);
+            }
+            for (Move move : Move.values()) {
+                check(english.has(move.title));
+                for (int age : new int[] {-1, 1, 25, 50})
+                    check(english.has(Presentation.evadeHint(move, age)));
+            }
+            for (var response : Presentation.Response.values())
+                check(response == Presentation.Response.NONE || english.has(response.text));
+        }
     }
 
     private static void testDragonPalette() throws Exception {
@@ -87,6 +108,7 @@ public final class SelfTest {
                         TerrainTest.run();
                     }
                     case "fx" -> {
+                        SentinelTest.run();
                         testDragonPalette();
                         presentationEffects();
                         FlightTest.run();
@@ -98,91 +120,16 @@ public final class SelfTest {
             return;
         }
         testDragonPalette();
+        testLanguages();
+        SpectacleTest.run();
+        SentinelTest.run();
         MotionStorageTest.run();
         FlightTest.run();
-        var book = new Book(Files.createTempDirectory(Path.of("build"), "test-"));
-        var a = new Attempt(DYNAMIC, book.host());
-        try {
-            var fields = query(a.browser().getRawQuery());
-            check(a.browser().getHost().equals("auth.openai.com"));
-            check(fields.get("client_id").equals(DYNAMIC) && fields.get("agent_name_hint").equals("Jixue Dragon"));
-            check(fields.get("code_challenge").equals(hash(a.verifier)));
-            check(fields.get("scope").contains(PERMISSION) && fields.get("redirect_uri").equals(a.redirect));
-            check(a.redirect.startsWith("http://127.0.0.1:"));
-            reject(() -> query("state=abc&state=twice"));
-            var client = HttpClient.newHttpClient();
-            check(client.send(HttpRequest.newBuilder(URI.create(a.redirect + "?state=nope")).build(),
-                    HttpResponse.BodyHandlers.discarding()).statusCode() == 400 && !a.result.isDone());
-            var endpoint = URI.create(a.redirect + "?state=" + a.state + "&client_id=oaiapp_unit&code=test");
-            check(client.send(HttpRequest.newBuilder(endpoint).build(), HttpResponse.BodyHandlers.discarding())
-                    .statusCode() == 200);
-            check(a.issued(a.result.get()).equals("oaiapp_unit"));
-            check(client.send(HttpRequest.newBuilder(endpoint).build(), HttpResponse.BodyHandlers.discarding())
-                    .statusCode() == 400);
-            reject(() -> a.issued(Map.of("state", a.state, "code", "invalid")));
-            reject(() -> a.issued(Map.of("state", a.state, "error", "access_denied")));
-        } finally {
-            a.close();
-        }
-        var n = book.retain(0, "oaiapp_unit");
-        check(book.bind(n, "test1"));
-        reject(() -> book.bind(n, "other-subject"));
-        var same = new Book(book.file.getParent());
-        check(same.client(n).equals("oaiapp_unit") && same.host().equals(book.host()));
-        var b = new Attempt(same.client(n), same.host());
-        try {
-            check(!query(b.browser().getRawQuery()).containsKey("agent_name_hint"));
-            reject(() -> b.issued(Map.of("state", b.state, "code", "xyz", "client_id", "different")));
-            check(b.issued(Map.of("state", b.state, "code", "xyz")).equals(same.client(n)));
-        } finally {
-            b.close();
-        }
-        KeyPairGenerator gen = KeyPairGenerator.getInstance("RSA");
-        gen.initialize(2048);
-        var pair = gen.generateKeyPair();
-        var pub = (RSAPublicKey) pair.getPublic();
-        var keys = new JsonArray();
-        var key = new JsonObject();
-        key.addProperty("kid", "unit");
-        key.addProperty("kty", "RSA");
-        key.addProperty("alg", "RS256");
-        key.addProperty("n", b64(pub.getModulus().toByteArray()));
-        key.addProperty("e", b64(pub.getPublicExponent().toByteArray()));
-        keys.add(key);
-        String data = "{\"nonce\":\"unique\",\"iss\":\"https://auth.openai.com\",\"sub\":\"abc\",\"aud\":\"oaiapp_unit\",\"exp\":2000,\"iat\":995}";
-        var token = jwt(pair.getPrivate(), data);
-        check(verify(token, "oaiapp_unit", "unique", keys, 1000).equals("abc"));
-        reject(() -> verify(token, "oaiapp_unit", "other", keys, 1000));
-        reject(() -> verify(token, "different", "unique", keys, 1000));
-        reject(() -> verify(token, "oaiapp_unit", "unique", keys, 3000));
-        reject(() -> verify(jwt(pair.getPrivate(), data.replace("auth.openai.com", "example.org")), "oaiapp_unit",
-                "unique", keys, 1000));
-        reject(() -> verify(jwt(gen.generateKeyPair().getPrivate(), data), "oaiapp_unit", "unique", keys, 1000));
-        var t = JsonParser.parseString(
-                "{\"scope\":\"openid\",\"access_token\":\"test\",\"token_type\":\"bearer\",\"expires_in\":3600}")
-                .getAsJsonObject();
-        reject(() -> new Connection("oaiapp_unit", n, t));
-        t.addProperty("scope", PERMISSION + " openid");
-        check(new Connection("oaiapp_unit", n, t).bearer().equals("Bearer test"));
-        check(!Files.readString(book.file).contains("token_type") && !Files.readString(book.file).contains("test1"));
-        var options = catalog(JsonParser.parseString(
-                "{\"models\":[{\"slug\":\"test-gpt\",\"visibility\":\"list\"},{\"slug\":\"private\",\"visibility\":\"hide\"}]}")
-                .getAsJsonObject());
-        check(options.size() == 1 && options.get(0).slug().equals("test-gpt"));
         check(Battle.tail(10, 10, -.17));
         check(!Battle.tail(2, 2, -.17) && !Battle.tail(10, 10, .89));
         check(!Battle.tail(10, -10, 0) && !Battle.tail(16, 16, 0));
         check(new Battle.State(1, 100, 100, 12, 1, false, 0, 0, null, false).local(0) == Battle.Move.FROST);
         var s = new Battle.State(2, 64, 85, 10, 1, true, 2, 11, Battle.Move.DASH, false);
-        var request = JsonParser.parseString(payload(options.getFirst(), s)).getAsJsonObject();
-        check(request.size() == 4 && !request.get("store").getAsBoolean() && request.get("stream").getAsBoolean()
-                && request.get("input").isJsonArray());
-        String partial = "event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"HA\"}\n\ndata: {\"type\":\"response.output_text.delta\",\"delta\":\"IL\"}\n\n";
-        String ok = partial + "data: {\"type\":\"response.completed\"}\n\n";
-        check(stream(ok.getBytes(UTF_8)) == Battle.Move.HAIL && s.suitable(Battle.Move.HAIL));
-        check(stream(partial.getBytes(UTF_8)) == null);
-        check(stream(ok.replace("HA", "CMD:").getBytes(UTF_8)) == null);
-        reject(() -> stream(ok.replace("completed", "failed").getBytes(UTF_8)));
         check(Battle.phase(.8F) == 1 && Battle.phase(.5F) == 2 && Battle.phase(.3F) == 3);
         check(Battle.cone(11, .99) && !Battle.cone(11, .1) && !Battle.cone(18, 1));
         check(!Battle.ring(2) && Battle.ring(6) && !Battle.ring(13));
@@ -199,7 +146,7 @@ public final class SelfTest {
         presentationEffects();
         TerrainTest.run();
         System.out.println("PASS " + passed
-                + " checks: loopback PKCE, registration, OIDC, scope, SSE, tactics, chains, arena geometry, presentation.");
+                + " checks: combat director, chains, arena geometry, presentation.");
     }
 
     private static Battle.State duel(int phase, int range, Move last) {
@@ -291,6 +238,7 @@ public final class SelfTest {
         var active = shake.sample(1.0, 1.0);
         check(Math.abs(active.yawDeg()) + Math.abs(active.pitchDeg()) + Math.abs(active.rollDeg()) > 0.25f);
         check(active.fovDeltaDeg() > 0.3f);
+        check(shake.sample(0, 1).fovDeltaDeg() == 0);
         var muted = shake.sample(0.0, 0.0);
         check(muted.yawDeg() == 0f && muted.pitchDeg() == 0f && muted.rollDeg() == 0f && muted.fovDeltaDeg() == 0f);
         for (int i = 0; i < 40; i++)
@@ -302,7 +250,8 @@ public final class SelfTest {
 
         shake.triggerCue(Presentation.PARRY, 4.0);
         shake.advance(0.04);
-        check(shake.sample(1.0, 1.0).fovDeltaDeg() < -0.2f);
+        // Four render frames now own the complete punch. Never stack the old slow spring on top.
+        check(Presentation.punch(Presentation.PARRY, 0) < -2 && shake.sample(1, 1).fovDeltaDeg() == 0);
 
         var hud = new Presentation.HudModel();
         hud.syncHealth(360, 360, 0.05);
@@ -325,14 +274,14 @@ public final class SelfTest {
         hud.triggerCue(Presentation.DEATH, true);
         hud.advanceEffects(0.5, 3, false, false);
         check(hud.bannerVictory && hud.bannerAlpha() > 0.8 && hud.bannerLineExpand() > 0.95);
-        check(hud.currentFlashAlpha() == 0 && hud.bannerTitle.equals("长 风 止 息"));
+        check(hud.currentFlashAlpha() == 0 && hud.bannerTitle.equals("hud.jixue.victory"));
         check(Presentation.REST_TICK < Presentation.VICTORY_TICK && Presentation.REST_TICK + 45 < Presentation.DEATH_TICKS);
         for (int i = 0; i < 50; i++)
             hud.advanceEffects(0.1, 3, false, false);
         check(hud.bannerAlpha() == 0.0 && hud.currentFlashAlpha() == 0.0);
         check(!hud.hasEffects());
         hud.triggerCue(Presentation.PYLON_SNARE, true);
-        check(hud.hasEffects() && hud.bannerTitle.contains("雷"));
+        check(hud.hasEffects() && hud.bannerTitle.equals("hud.jixue.snare"));
         hud.reset();
         hud.syncHealth(120, 360, 0.05);
         check(!hud.hasEffects() && hud.comboDamage == 0 && hud.trailRatio == hud.hpRatio);
@@ -438,7 +387,7 @@ public final class SelfTest {
         check(Presentation.clawResponse(-18, 3, 0) == Presentation.Response.NONE);
         for (Move move : Move.values()) {
             int lead = Presentation.warningLead(move);
-            check(lead >= 12 && lead <= 24 && Presentation.warningTicks(move, -lead - 1) == 0
+            check(lead >= 12 && lead <= move.wind && Presentation.warningTicks(move, -lead - 1) == 0
                     && Presentation.warningTicks(move, -lead) == lead);
             check(Presentation.warningTicks(move, -7) == 7 && !Presentation.evadeHint(move, -7).isBlank());
             for (int t = 0; t < move.duration(); t++) {
@@ -464,7 +413,7 @@ public final class SelfTest {
         // M1-M3: Config parsing, multiplayer & ascended scaling
         BossConfig cfg = BossConfig.parse("healthScale=1.5\ndamageScale=99\nterrainDestruction=false\nshakeIntensity=-2");
         check(Math.abs(cfg.healthScale - 1.5) < 1e-6 && Math.abs(cfg.damageScale - 4.0) < 1e-6
-                && !cfg.terrainDestruction && cfg.shakeIntensity == 0.0);
+                && !cfg.worldTerrainDestruction && cfg.shakeIntensity == 0.0);
         BossConfig def = new BossConfig();
         check(BossConfig.parse(cfg.serialize()).healthScale == cfg.healthScale);
         check(def.scaledMaxHealth(360F, 1, false) == 360F);
@@ -587,15 +536,15 @@ public final class SelfTest {
             check(used.contains(net.minecraft.core.BlockPos.asLong(0, 72, sign * 48)));
             check(used.contains(net.minecraft.core.BlockPos.asLong(23, 38, sign * 48)));
         }
-        check(PursuitPath.orbitHeight(1, false, -1) == 22 && PursuitPath.orbitHeight(3, true, 1) == 36);
+        check(PursuitPath.orbitHeight(1, false, -1) == 4 && PursuitPath.orbitHeight(3, true, 1) == 50);
         for (int phase = 1; phase <= 3; phase++) {
             for (double gap : new double[] { 0, 3.5, 12.5, 21 }) {
                 Vec3 p = new Vec3(gap, 112, 0);
                 Vec3 target = new Vec3(0, 111, 0);
                 Vec3 frost = PursuitPath.spellAnchor(p, target, 80, 111, true, phase, false);
                 Vec3 ring = PursuitPath.spellAnchor(p, target, 80, 111, false, phase, true);
-                check(frost.y >= 129 && frost.horizontalDistance() >= 12 && frost.horizontalDistance() <= Battle.FROST_REACH);
-                check(ring.y >= 132 && Battle.ring(ring.horizontalDistance()));
+                check(frost.y >= (phase == 1 ? 120 : 128) && frost.horizontalDistance() >= 12 && frost.horizontalDistance() <= Battle.FROST_REACH);
+                check(ring.y >= (phase == 1 ? 120 : 131) && Battle.ring(ring.horizontalDistance()));
             }
             for (Move previous : new Move[] { Move.DASH, Move.WAVE, Move.TAIL, Move.LANCE, Move.ECLIPSE }) {
                 var state = duel(phase, 9, previous);
@@ -732,11 +681,11 @@ public final class SelfTest {
         check(!CloudseaSanctum.loadBearing(-6, -1, 7, true));
         check(CloudseaSanctum.loadBearing(0, -1, 10, true) && CloudseaSanctum.loadBearing(11, 0, 0, true));
         check(!CloudseaSanctum.loadBearing(16, -2, 16, true) && !CloudseaSanctum.loadBearing(0, 1, 0, false));
-        check(CloudseaSanctum.turn(0, 1, 360).contains("直行"));
-        check(CloudseaSanctum.turn(1, 0, 0).contains("左转"));
-        check(CloudseaSanctum.turn(-1, 0, 0).contains("右转"));
-        check(CloudseaSanctum.turn(0, -1, 0).contains("回头"));
-        check(CloudseaSanctum.turn(0, -1, -179).contains("直行"));
+        check(CloudseaSanctum.turn(0, 1, 360).key().equals("nav.jixue.forward"));
+        check(CloudseaSanctum.turn(1, 0, 0).key().equals("nav.jixue.left"));
+        check(CloudseaSanctum.turn(-1, 0, 0).key().equals("nav.jixue.right"));
+        check(CloudseaSanctum.turn(0, -1, 0).key().equals("nav.jixue.back"));
+        check(CloudseaSanctum.turn(0, -1, -179).key().equals("nav.jixue.forward"));
         check(CloudseaSanctum.floorY(67, 319) == -1 && CloudseaSanctum.floorY(68, 319) == 86);
         check(CloudseaSanctum.floorY(120, 319) == 122 && CloudseaSanctum.floorY(250, 319) == -1);
         int cueHi = Presentation.packCue(99, Presentation.EXECUTION);
@@ -907,6 +856,39 @@ public final class SelfTest {
         return c.next(duel(phase, 9, last), 2, suggestion, false, false, false, false, false, false);
     }
 
+    private static void guardrails() {
+        BossConfig defaults = new BossConfig();
+        check(defaults.ruinDestruction && defaults.worldTerrainDestruction && !defaults.perPlayerLoot);
+        check(defaults.hudHintLevel == BossConfig.HudHintLevel.FULL);
+        check(defaults.scaledMaxHealth(BossConfig.BASE_HEALTH, 1, false) == 820);
+        check(BossConfig.parse(defaults.serialize()).scaledMaxHealth(BossConfig.BASE_HEALTH, 1, true) == 1250);
+        check(!BossConfig.parse("maxHitDamageRatio=.02").serialize().contains("maxHitDamageRatio"));
+        check(BossConfig.parse("customHud=false").hudHintLevel == BossConfig.HudHintLevel.IMMERSIVE);
+        check(BossConfig.parse("hudHintLevel=unknown").hudHintLevel == BossConfig.HudHintLevel.FULL);
+        var cfg = BossConfig.parse("""
+                customHud=false
+                hudHintLevel=minimal
+                maxHitDamageRatio=0.125
+                worldTerrainDestruction=false
+                perPlayerLoot=true
+                """);
+        var restored = BossConfig.parse(cfg.serialize());
+        check(restored.hudHintLevel == BossConfig.HudHintLevel.MINIMAL);
+        check(!restored.allowWorld(true) && restored.ruinDestruction && restored.perPlayerLoot);
+        check(!defaults.allowWorld(false) && defaults.ruinDestruction);
+        var ruins = BossConfig.parse("ruinDestruction=false");
+        check(ruins.allowWorld(true) && !BossConfig.parse(ruins.serialize()).ruinDestruction);
+        var loot = new DragonLoot();
+        var first = UUID.randomUUID();
+        loot.credit(first);
+        loot.credit(first);
+        check(!loot.personal(true));
+        loot.credit(UUID.randomUUID());
+        check(loot.personal(true) && !loot.personal(false));
+        loot.reset();
+        check(!loot.personal(true));
+    }
+
     private static void tempo() {
         var c = new Battle.Chain();
         var stationary = duel(2, 9, null);
@@ -990,6 +972,9 @@ public final class SelfTest {
     }
 
     private static void chains() {
+        DirectorTest.run();
+        CombatSyncTest.run();
+        guardrails();
         crownAndClaws();
         tempo();
         check(Battle.phase(.66F) == 2 && Battle.phase(Math.nextUp(.66F)) == 1);
@@ -997,10 +982,10 @@ public final class SelfTest {
         var c = new Battle.Chain();
         for (boolean escaped : new boolean[]{false, true}) {
             c.reset();
-            check(choose(c, 2, null, Move.FROST) == Move.FROST && c.assisted() && !c.pending());
+            check(choose(c, 2, null, Move.FROST) == Move.FROST && !c.pending());
             c.finish(true, false, true, false, false);
             check(c.pending() && c.gap(false) == 2 && c.rest(false) == 0);
-            check(choose(c, 2, Move.FROST, Move.WAVE) == Move.HAIL && !c.assisted());
+            check(choose(c, 2, Move.FROST, Move.WAVE) == Move.HAIL);
             check(c.step() == Battle.Link.FENCE && c.windup(true) < c.windup(false));
             c.finish(false, false, true, escaped, false);
             check(choose(c, 2, Move.HAIL, null) == (escaped ? Move.DASH : Move.THUNDER));
@@ -1061,7 +1046,12 @@ public final class SelfTest {
         check(c.pending());
         c.holdStorm();
         check(!c.pending());
-        check(!Battle.lastStand(0) && Battle.lastStand(.14F) && !Battle.lastStand(.141F));
+        checkGateClearance();
+        check(Battle.wardHealth(0, 820, false) == 820 * .14F && Battle.wardHealth(0, 820, true) == 0);
+        check(Battle.wardHealth(0, 1250, false) == 175 && Battle.wardHealth(160, 1000, false) == 160);
+        check(Battle.nextPhase(1, .1F) == 2 && Battle.nextPhase(2, .33F) == 3);
+        check(Battle.nextPhase(1, .66F) == 2 && Battle.nextPhase(2, .34F) == 2);
+        check(Battle.lastStand(.14F) && !Battle.lastStand(.141F));
         check(!CombatMechanics.braceForDuel(3, false, 34, 81.968F / 480));
         check(CombatMechanics.braceForDuel(3, false, 21, 40.568F / 480));
         check(CombatMechanics.braceForDuel(3, false, 1, .001F));
@@ -1071,9 +1061,9 @@ public final class SelfTest {
         Move[] duel = {Move.DASH, Move.TAIL, Move.LANCE, Move.WAVE};
         for (int beat = 0; beat < 8; beat++) {
             check(c.duel(duel(3, 9, beat == 0 ? null : duel[(beat - 1) & 3]), beat) == duel[beat & 3]);
-            check(c.windup(true) >= 26 && c.step() == Battle.Link.DUEL);
+            check(c.windup(true) >= 18 && c.windup(true) <= 32 && c.step() == Battle.Link.DUEL);
             c.finish(true, false, false, false, true);
-            check(!c.pending() && c.rest(true) >= 28);
+            check(!c.pending() && c.rest(true) == (beat % 4 == 0 ? 26 : 14));
         }
         c.reset();
         choose(c, 3, null, Move.STAR);

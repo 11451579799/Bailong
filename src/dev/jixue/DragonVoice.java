@@ -7,6 +7,7 @@ import net.minecraft.sounds.SoundEvent;
 /** The same ranges are used by the mono samples in sounds.json for positional attenuation. */
 final class DragonVoice {
     static final SoundEvent ALOFT = voice("aloft", 48);
+    static final SoundEvent FAR = voice("aloft_far", 48);
     static final SoundEvent CHALLENGE = voice("challenge", 48);
     static final SoundEvent INHALE = voice("inhale", 32);
     static final SoundEvent FANG = voice("fang", 32);

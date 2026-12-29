@@ -1,0 +1,30 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing false
+gamerule minecraft:advance_time false
+time set 1000
+gamemode creative @a
+tp @a 0.5 112 19.5 0 0
+WAIT 1200
+fill -53 109 -31 53 110 75 minecraft:snow_block
+tp @a 0.5 111 19.5 0 5
+effect give @a minecraft:resistance 150 4 true
+attribute @p minecraft:knockback_resistance base set 1
+gamemode survival @a
+execute as @p at @s run jixue boss
+WAIT 4200
+STAGE BREAK
+WAIT 1200
+STAGE REPULSE
+WAIT 1800
+PIC gate
+WAIT 6900
+STAGE COVER
+execute as @p at @s run tp @s ~ ~ ~ facing entity @e[type=jixue:white_dragon,limit=1] eyes
+WAIT 300
+PIC frostfall
+WAIT 4100
+execute as @p at @s run tp @s ~ ~ ~ facing entity @e[type=jixue:white_dragon,limit=1] eyes
+WAIT 260
+PIC skyfall
+STAGE CLEAN
+WAIT 450

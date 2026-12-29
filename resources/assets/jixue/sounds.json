@@ -132,5 +132,108 @@
         "attenuation_distance": 16
       }
     ]
+  },
+  "music.approach": {
+    "sounds": [
+      {
+        "name": "jixue:music/approach",
+        "stream": true
+      }
+    ]
+  },
+  "music.battle": {
+    "sounds": [
+      {
+        "name": "jixue:music/battle",
+        "stream": true
+      }
+    ]
+  },
+  "music.eclipse_hush": {
+    "sounds": [
+      {
+        "name": "jixue:music/eclipse_hush",
+        "stream": true
+      }
+    ]
+  },
+  "music.last_stand": {
+    "sounds": [
+      {
+        "name": "jixue:music/last_stand",
+        "stream": true
+      }
+    ]
+  },
+  "music_disc.frost_thunder": {
+    "sounds": [
+      {
+        "name": "jixue:music/disc_frost_thunder",
+        "stream": true
+      }
+    ]
+  },
+  "sfx.parry_clang": {
+    "subtitle": "subtitles.jixue.parry_clang",
+    "sounds": [
+      {
+        "name": "jixue:sfx/parry_clang",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "sfx.double_parry": {
+    "subtitle": "subtitles.jixue.double_parry",
+    "sounds": [
+      {
+        "name": "jixue:sfx/double_parry",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "sfx.reversal_catch": {
+    "subtitle": "subtitles.jixue.reversal_catch",
+    "sounds": [
+      {
+        "name": "jixue:sfx/reversal_catch",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "sfx.reversal_release": {
+    "subtitle": "subtitles.jixue.reversal_release",
+    "sounds": [
+      {
+        "name": "jixue:sfx/reversal_release",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "sfx.horn_break": {
+    "subtitle": "subtitles.jixue.horn_break",
+    "sounds": [
+      {
+        "name": "jixue:sfx/horn_break",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "sfx.frost_shatter": {
+    "subtitle": "subtitles.jixue.frost_shatter",
+    "sounds": [
+      {
+        "name": "jixue:sfx/frost_shatter",
+        "attenuation_distance": 32
+      }
+    ]
+  },
+  "entity.white_dragon.aloft_far": {
+    "subtitle": "subtitles.jixue.dragon.aloft",
+    "sounds": [
+      {
+        "name": "jixue:dragon/aloft_far",
+        "attenuation_distance": 48
+      }
+    ]
   }
 }

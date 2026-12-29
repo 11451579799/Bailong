@@ -1,8 +1,10 @@
 package dev.jixue.preview;
 
 import dev.jixue.ModBlocks;
+import java.util.List;
 import dev.jixue.ModItems;
 import net.minecraft.core.BlockPos;
+import net.minecraft.tags.ItemTags;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.item.ItemEntity;
@@ -29,7 +31,22 @@ final class RelicTrial {
         matches.getFirst().discard();
     }
 
+    static void equipment() {
+        ItemStack scale = new ItemStack(ModItems.FROST_SCALE);
+        for (var item : List.of(ModItems.CLOUD_CLEAVER, ModItems.SKY_PEARL, ModItems.MIRROR_AEGIS)) {
+            ItemStack stack = new ItemStack(item);
+            check(stack.isDamageableItem() && stack.isEnchantable() && stack.isValidRepairItem(scale),
+                    "Missing equipment components for " + item);
+            check(stack.is(ItemTags.DURABILITY_ENCHANTABLE) && stack.is(ItemTags.VANISHING_ENCHANTABLE),
+                    "Missing durability tags for " + item);
+            check(stack.is(ItemTags.SHARP_WEAPON_ENCHANTABLE) == (item == ModItems.CLOUD_CLEAVER),
+                    "Wrong weapon tags for " + item);
+        }
+        System.out.println("RELIC_PASS repair=3 enchantable=3 sword=1");
+    }
+
     static void run(ServerPlayer player) {
+        equipment();
         var level = player.level();
         check(!player.hasInfiniteMaterials(), "Expected survival");
         dev.jixue.DuelTrace.checkSummons(player);

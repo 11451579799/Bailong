@@ -72,6 +72,7 @@ public final class SkyPearlItem extends Item {
                 if (y % 2 == 0)
                     sl.sendParticles(ParticleTypes.SMALL_GUST, pos.x, pos.y + y * 0.8, pos.z, 2, 0.7, 0.2, 0.7, 0.04);
             }
+            stack.hurtAndBreak(1, sp, sp.getUsedItemHand());
             sp.getCooldowns().addCooldown(stack, 80);
             return true;
         }
@@ -87,6 +88,7 @@ public final class SkyPearlItem extends Item {
             sl.addFreshEntity(pearl);
             sl.playSound(null, eye.x, eye.y, eye.z, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 1.1F, 1.45F);
             sl.sendParticles(ParticleTypes.END_ROD, spawn.x, spawn.y + 0.3, spawn.z, 10, 0.25, 0.25, 0.25, 0.06);
+            stack.hurtAndBreak(1, sp, sp.getUsedItemHand());
             sp.getCooldowns().addCooldown(stack, 28);
             return true;
         }

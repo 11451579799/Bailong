@@ -1,7 +1,7 @@
 """Build the Fabric mod offline against the installed, unobfuscated 26.4 client."""
 from BossEnv import *
 import struct
-from art.src import content_pack, dragon_colors, flight_storage
+from art.src import content_pack, dragon_colors, flight_storage, sentinel
 name='jixue-boss-'+json.loads((root/'resources/fabric.mod.json').read_text('utf8'))['version']
 jar=root/(name+'.jar')
 def compile_java(src,dest,extra=()):
@@ -44,6 +44,7 @@ def write_motion(z):
     z.writestr('dev/jixue/flight.bin', flight_storage.flight((root/'art/work/flight.bin').read_bytes()))
 
 def write_assets(z):
+    z.writestr('dev/jixue/sentinel.bin', sentinel.bake())
     write_tree(z, root / 'resources')
     content_pack.write_all(z, VOICE_CAPTIONS)
 

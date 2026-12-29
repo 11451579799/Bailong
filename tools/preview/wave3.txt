@@ -1,0 +1,85 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:advance_time false
+gamerule minecraft:mob_griefing true
+time set 1000
+gamemode spectator @a
+tp @a 0.5 110 0.5 0 0
+WAIT 1100
+fill -55 101 -33 55 102 77 minecraft:snow_block
+fill -22 103 0 22 104 44 minecraft:stone
+fill -19 105 3 19 106 41 minecraft:snow_block
+fill -14 107 8 14 108 36 minecraft:stone
+setblock 0 109 0 minecraft:stone
+gamemode creative @a
+tp @a 0.5 110 0.5 0 0
+WAIT 650
+execute as @p at @s run jixue sanctum
+WAIT 1200
+gamemode spectator @a
+tp @a 24 112 82 151 16
+WAIT 1500
+PIC pass
+tp @a 18.5 106 76.5 164 0
+WAIT 650
+PIC sentinel
+tp @a 16.5 105 72.8 180 2
+attribute @p minecraft:knockback_resistance base set 1
+effect give @a minecraft:resistance infinite 4 true
+gamemode survival @a
+WAIT 510
+PIC sweep
+WAIT 2500
+PIC smash
+STAGE PASS
+WAIT 600
+tp @a 16.5 105.5 64.5 159 0
+WAIT 3000
+STAGE LIFT
+gamemode creative @a
+tp @a 0.5 111 15.5 0 5
+WAIT 650
+STAGE BLADE
+WAIT 850
+PIC blade
+STAGE MORPH
+WAIT 145
+PIC morph
+WAIT 1250
+PIC whip
+STAGE LASH
+WAIT 160
+PIC lash
+WAIT 800
+STAGE BLESS
+time set 13500
+gamemode spectator @a
+tp @a 4.5 112 19 42 16
+WAIT 1800
+PIC blessing
+tp @a 1.5 112 18.5 0 15
+WAIT 1400
+PIC altar
+setblock 2 111 22 minecraft:air
+time set 1000
+gamemode creative @a
+tp @a 0.5 111 17.5 0 -16
+STAGE ARRIVAL
+WAIT 2200
+MIX APPROACH
+STAGE BATTLE
+WAIT 2000
+MIX BATTLE
+gamemode spectator @a
+tp @a 11 126 1 28 29
+STAGE ECLIPSE 16
+WAIT 1500
+PIC solar
+STAGE ECLIPSE 68
+WAIT 1400
+PIC shelter
+STAGE WARD
+WAIT 950
+PIC ward
+tp @a -4 119 17 -34 0
+WAIT 1300
+PIC scales

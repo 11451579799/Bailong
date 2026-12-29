@@ -29,7 +29,24 @@ final class Presentation {
     static final int EXECUTION = 19;
     static final int DIVE_LOCK = 20;
     static final int FALLING = 21;
-    static final int LAST_STAND = 22;
+    static final int LAST_STAND = 22, FIRST_EYE = 23, BUCK = 24, DOUBLE_RETURN = 25;
+
+    static double punch(int kind, int frame) {
+        double force = switch (kind) {
+            case PARRY -> 3.4;
+            case SHATTER, REVERSAL_RELEASE -> 4.4;
+            case EXECUTION, FIRST_EYE, DOUBLE_RETURN -> 5.2;
+            default -> 0;
+        };
+        return force * switch (frame) {
+            case 0 -> -1.;
+            case 1 -> -.52;
+            case 2 -> .34;
+            case 3 -> .13;
+            default -> 0.;
+        };
+    }
+
 
     static final int STAGGER_DURATION = 68;
     static final int DEATH_TICKS = 240, VICTORY_TICK = 182, REST_TICK = 170;
@@ -53,6 +70,10 @@ final class Presentation {
         return smooth(ticks / RECOIL_TICKS);
     }
 
+    static double horizon(double distance) {
+        return smooth((distance - 88) / 56) * smooth((284 - distance) / 24);
+    }
+
     static double cyclone(double time) {
         return smooth((time - Battle.OPEN_EYE + 6) / 22) * smooth((Battle.SLAM + 30 - time) / 30);
     }
@@ -64,14 +85,14 @@ final class Presentation {
     }
 
     enum Response {
-        NONE("", 0), OUT("天劫 · 退出内圈", 0xFFFFB290), IN("天劫 · 回到中心", 0xFFFFB290),
-        AWAY("天劫 · 退至外沿", 0xFFFFB290), GALE("卷雪 · 蹲伏避风", 0xFF91E9FF),
-        HOLD("雷环 · 保持站位", 0xFF8CF6D8), BRACE("冲击波 · 准备跳跃", 0xFFFFDE99),
-        SAFE("已在安全区", 0xFF8CF6D8), CENTRE("进入内圈", 0xFFFFB290),
-        OUTSIDE("退至外沿", 0xFFFFB290), EXIT("离开中心", 0xFFFFB290),
-        JUMP("冲击波 · 起跳", 0xFFFFA064), STEP("回雷 · 横移离线", 0xFFFFAA7D),
-        CLEAR("回雷 · 避开亮线", 0xFF8CF6D8), SHELTER("青线内 · 震波已断", 0xFF82FFE2),
-        RISE("光柱 · 按住跳跃借雷", 0xFF8CF6D8);
+        NONE("", 0), OUT("hud.jixue.out", 0xFFFFB290), IN("hud.jixue.in", 0xFFFFB290),
+        AWAY("hud.jixue.away", 0xFFFFB290), GALE("hud.jixue.gale", 0xFF91E9FF),
+        HOLD("hud.jixue.hold", 0xFF8CF6D8), BRACE("hud.jixue.brace_wave", 0xFFFFDE99),
+        SAFE("hud.jixue.safe", 0xFF8CF6D8), CENTRE("hud.jixue.centre", 0xFFFFB290),
+        OUTSIDE("hud.jixue.outside", 0xFFFFB290), EXIT("hud.jixue.exit", 0xFFFFB290),
+        JUMP("hud.jixue.jump_now", 0xFFFFA064), STEP("hud.jixue.step", 0xFFFFAA7D),
+        CLEAR("hud.jixue.clear", 0xFF8CF6D8), SHELTER("hud.jixue.shelter", 0xFF82FFE2),
+        RISE("hud.jixue.rise", 0xFF8CF6D8);
 
         final String text;
         final int color;
@@ -161,13 +182,7 @@ final class Presentation {
     // Lead time for a dodge, separate from the dragon's much longer positioning
     // animation. Broad rings need an extra stride. The eye can be shot throughout.
     static int warningLead(Battle.Move move) {
-        return switch (move) {
-            case TAIL, WAVE -> 12;
-            case DASH, LANCE, FROST -> 14;
-            case HAIL, THUNDER, STAR -> 16;
-            case PETAL, ECLIPSE -> 20;
-            case RING -> 24;
-        };
+        return move.spec.lead;
     }
 
     static boolean nextBloom(Battle.Move move, double clock) {
@@ -209,14 +224,16 @@ final class Presentation {
 
     static String evadeHint(Battle.Move move, int clock) {
         return switch (move) {
-            case TAIL, WAVE -> "跳跃";
-            case DASH, LANCE -> "侧闪";
-            case FROST -> "绕侧";
-            case STAR -> "避开雷线";
-            case RING -> "进内圈";
-            case HAIL, THUNDER -> "离开落点";
-            case PETAL, ECLIPSE -> clock < 0 ? "出圈" : clock < 24 ? "进圈"
-                    : clock < Battle.SLAM ? "跳跃" : "避开裂隙";
+            case TAIL, WAVE -> "hud.jixue.jump";
+            case DASH, LANCE -> "hud.jixue.dodge";
+            case FROST -> "hud.jixue.flank";
+            case STAR -> "hud.jixue.rays";
+            case RING -> "hud.jixue.inside";
+            case CYCLONE -> "hud.jixue.land";
+            case REBOUND -> "hud.jixue.return";
+            case SKYFALL, HAIL, THUNDER -> "hud.jixue.leave";
+            case PETAL, ECLIPSE -> clock < 0 ? "hud.jixue.outward" : clock < 24 ? "hud.jixue.inward"
+                    : clock < Battle.SLAM ? "hud.jixue.jump" : "hud.jixue.fault";
         };
     }
 
@@ -235,9 +252,9 @@ final class Presentation {
     static int cuePriority(int kind) {
         return switch (kind) {
         case FALLING, DEATH -> 5;
-        case PYLON_SNARE, EXECUTION -> 4;
-        case SHATTER, OPENING, PHASE2, PHASE3, LAST_STAND -> 3;
-        case ORB_BREAK, PARRY, REVERSAL_CATCH, REVERSAL_RELEASE -> 2;
+        case PYLON_SNARE, EXECUTION, FIRST_EYE, DOUBLE_RETURN, LAST_STAND -> 4;
+        case SHATTER, OPENING, PHASE2, PHASE3, REVERSAL_RELEASE -> 3;
+        case ORB_BREAK, PARRY, REVERSAL_CATCH -> 2;
         case CRIT_HEAD, FLYBY_GUST, EVADE, DIVE_LOCK -> 0;
         default -> 1;
         };
@@ -315,6 +332,7 @@ final class Presentation {
 
         void triggerCue(int kind, double distance) {
             double falloff = switch (kind) {
+            case DOUBLE_RETURN, LAST_STAND -> 1;
             case ROAR_BLAST, SLAM_ECLIPSE, FALLING, PYLON_SNARE, EXECUTION -> distanceFalloff(distance, 64.);
             case SHATTER, AFTERSHOCK, SLAM_WAVE, CRASH, ORB_BREAK, REVERSAL_RELEASE, DIVE_LOCK -> distanceFalloff(distance, 54.);
             case PARRY, CRIT_HEAD, FLYBY_GUST, EVADE, REVERSAL_CATCH -> distanceFalloff(distance, 34.);
@@ -325,17 +343,17 @@ final class Presentation {
             double s = (cursor + 1) * 2.371;
             switch (kind) {
             case ROAR_BLAST -> add(1.55 * falloff, 9.5, 2.0, 2.8 * falloff, 1.25, s);
-            case SLAM_ECLIPSE -> add(2.40 * falloff, 15.0, 3.3, 3.6 * falloff, 1.45, s);
+            case SLAM_ECLIPSE, DOUBLE_RETURN, LAST_STAND -> add(2.40 * falloff, 15.0, 3.3, 3.6 * falloff, 1.45, s);
             case AFTERSHOCK -> add(1.50 * falloff, 18.0, 4.2, 1.7 * falloff, 1.15, s);
             case SLAM_WAVE -> add(1.45 * falloff, 14.0, 4.0, 1.8 * falloff, 1.05, s);
             case CRASH -> add(1.65 * falloff, 13.0, 3.5, 2.0 * falloff, 1.20, s);
-            case PARRY -> add(0.96 * falloff, 24.0, 8.5, -2.5 * falloff, 1.45, s);
-            case SHATTER -> add(1.80 * falloff, 14.0, 3.2, -3.2 * falloff, 1.30, s);
+            case PARRY -> add(0.96 * falloff, 24.0, 8.5, 0, 1.45, s);
+            case SHATTER -> add(1.80 * falloff, 14.0, 3.2, 0, 1.30, s);
             case ORB_BREAK -> add(1.15 * falloff, 18.0, 5.2, -2.1 * falloff, 1.10, s);
             case REVERSAL_CATCH -> add(0.75 * falloff, 26.0, 9.0, -2.8 * falloff, 1.30, s);
-            case REVERSAL_RELEASE -> add(1.95 * falloff, 17.0, 3.8, 3.2 * falloff, 1.35, s);
+            case REVERSAL_RELEASE -> add(1.95 * falloff, 17.0, 3.8, 0, 1.35, s);
             case PYLON_SNARE -> add(2.00 * falloff, 13.0, 3.0, -2.8 * falloff, 1.25, s);
-            case EXECUTION -> add(2.30 * falloff, 15.0, 2.8, -3.8 * falloff, 1.50, s);
+            case EXECUTION -> add(2.30 * falloff, 15.0, 2.8, 0, 1.50, s);
             case CRIT_HEAD -> add(0.45 * falloff, 22.0, 9.5, -0.9 * falloff, 0.85, s);
             case FLYBY_GUST -> add(0.78 * falloff, 8.5, 4.0, 1.4 * falloff, 0.90, s);
             case DIVE_LOCK -> add(0.62 * falloff, 11.5, 5.5, -1.8 * falloff, 0.80, s);
@@ -396,7 +414,7 @@ final class Presentation {
             float y = (float) clamp(yaw * sScale, -3.2, 3.2);
             float p = (float) clamp(pitch * sScale, -2.8, 2.8);
             float r = (float) clamp(roll * sScale, -2.6, 2.6);
-            float f = (float) clamp(fov * fScale * max(0.25, sScale), -4.5, 4.5);
+            float f = (float) clamp(fov * fScale * sScale, -4.5, 4.5);
             return new Sample(y, p, r, f);
         }
     }
@@ -511,14 +529,14 @@ final class Presentation {
         void triggerCue(int kind, boolean jade, boolean ascended) {
             int frost = ascended ? 0xDCA2FF : jade ? 0x7AFDEC : 0xB9A0FF;
             switch (kind) {
-            case OPENING -> showBanner(ascended ? "天 劫 真 龙  ·  霁 雪" : "霁 雪  ·  白 龙 降 世",
-                    ascended ? "天关既开，雷劫降世。" : "风雪，听令。", frost, 3.2, false);
+            case OPENING -> showBanner(ascended ? "hud.jixue.ascension" : "hud.jixue.opening",
+                    ascended ? "hud.jixue.edict" : "hud.jixue.snow", frost, 3.2, false);
             case PHASE2 -> {
-                showBanner("寒 潮 覆 野", "云海已冻。", 0x62C8FF, 2.8, false);
+                showBanner("hud.jixue.winter", "hud.jixue.frozen", 0x62C8FF, 2.8, false);
                 triggerFlash(0x70D8FF, 0.24, 0.34);
             }
             case PHASE3 -> {
-                showBanner("霜 天 无 极", "此身即天关。", 0xC69CFF, 3.1, false);
+                showBanner("hud.jixue.eternal", "hud.jixue.gate", 0xC69CFF, 3.1, false);
                 triggerFlash(0xB88CFF, 0.32, 0.42);
             }
             case ROAR_BLAST -> {
@@ -556,20 +574,23 @@ final class Presentation {
             case PYLON_SNARE -> {
                 stanceFlashSec = 0.80;
                 triggerFlash(0x78F2FF, 0.36, 0.40);
-                showBanner("锁 龙 雷 链", "天雷缚身，追击龙眼！", 0x7CF6FF, 1.8, false);
+                showBanner("hud.jixue.snare", "hud.jixue.bound", 0x7CF6FF, 1.8, false);
             }
             case EXECUTION -> {
                 stanceFlashSec = 0.95;
                 triggerFlash(0xFFF3A8, 0.44, 0.46);
                 triggerHitConfirm(0xFFF8B8, true, 0.42);
-                showBanner("天 坠 断 角", "逆鳞已碎！", 0xFFE27A, 1.9, false);
+                showBanner("hud.jixue.sever", "hud.jixue.shattered", 0xFFE27A, 1.9, false);
             }
             case CRIT_HEAD -> triggerHitConfirm(0xFFE584, true, 0.24);
             case EVADE -> triggerFlash(0x98F2FF, 0.16, 0.18);
-            case SLAM_ECLIPSE -> triggerFlash(0xC0F4FF, 0.28, 0.30);
-            case LAST_STAND -> triggerFlash(0xFFE2AA, .15, .38);
+            case SLAM_ECLIPSE, DOUBLE_RETURN -> triggerFlash(0xC0F4FF, 0.28, 0.30);
+            case LAST_STAND -> {
+                showBanner("hud.jixue.fourth", "hud.jixue.silence", 0xFFE2AA, 2.8, false);
+                triggerFlash(0xFFE2AA, .15, .38);
+            }
             case FALLING -> triggerFlash(0xFFF5D0, 0.30, 0.50);
-            case DEATH -> showBanner("长 风 止 息", "霁雪已伏，万里天清。", 0xF5D57C, 4.0, true);
+            case DEATH -> showBanner("hud.jixue.victory", "hud.jixue.peace", 0xF5D57C, 4.0, true);
             default -> {}
             }
         }

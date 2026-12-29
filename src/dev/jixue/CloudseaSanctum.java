@@ -1,6 +1,10 @@
 package dev.jixue;
 
 import java.util.Optional;
+import net.minecraft.network.chat.Component;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.server.network.Filterable;
+import net.minecraft.world.item.component.WrittenBookContent;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.HolderSet;
 import net.minecraft.core.registries.Registries;
@@ -8,7 +12,6 @@ import net.minecraft.resources.ResourceKey;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.level.WorldGenLevel;
 import net.minecraft.world.level.levelgen.structure.BoundingBox;
-import net.minecraft.world.level.levelgen.structure.Structure;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
@@ -57,14 +60,16 @@ public final class CloudseaSanctum {
         known.computeIfAbsent(level, k -> new java.util.HashSet<>()).add(altar.immutable());
     }
 
-    static String turn(double dx, double dz, float yaw) {
+    record Bearing(String key, int degrees) {}
+
+    static Bearing turn(double dx, double dz, float yaw) {
         double angle = Math.IEEEremainder(Math.toDegrees(Math.atan2(-dx, dz)) - yaw, 360);
         int degrees = (int) Math.round(Math.abs(angle));
         if (degrees <= 5)
-            return "↑ 直行";
+            return new Bearing("nav.jixue.forward", degrees);
         if (degrees >= 170)
-            return "↓ 回头";
-        return (angle < 0 ? "← 左转 " : "→ 右转 ") + degrees + "°";
+            return new Bearing("nav.jixue.back", degrees);
+        return new Bearing(angle < 0 ? "nav.jixue.left" : "nav.jixue.right", degrees);
     }
 
     record Destination(BlockPos pos, boolean confirmed) {}
@@ -143,7 +148,7 @@ public final class CloudseaSanctum {
     }
 
     // Vanilla processes a structure once per intersecting chunk, possibly on different workers.
-    private record Placement(WorldGenLevel world, BoundingBox clip) {
+    record Placement(WorldGenLevel world, BoundingBox clip) {
         boolean contains(BlockPos pos) {
             return clip == null || clip.isInside(pos);
         }
@@ -152,6 +157,17 @@ public final class CloudseaSanctum {
             if (contains(pos))
                 world.setBlock(pos, state, flags);
         }
+    }
+
+    static ItemStack chronicle() {
+        var pages = java.util.stream.IntStream.rangeClosed(1, 5)
+                .mapToObj(i -> Filterable.<Component>passThrough(Component.translatable("book.jixue.page." + i))).toList();
+        var title = Component.translatable("book.jixue.title");
+        var book = new ItemStack(Items.WRITTEN_BOOK);
+        book.set(DataComponents.WRITTEN_BOOK_CONTENT, new WrittenBookContent(Filterable.passThrough(title.getString()),
+                Component.translatable("book.jixue.author").getString(), 0, pages, true));
+        book.set(DataComponents.CUSTOM_NAME, title);
+        return book;
     }
 
     static void build(WorldGenLevel world, BlockPos center, BoundingBox clip) {
@@ -331,11 +347,14 @@ public final class CloudseaSanctum {
         BlockPos chestPos = new BlockPos(cx, cy + 1, cz - 14);
         level.setBlock(chestPos, Blocks.CHEST.defaultBlockState(), 3);
         if (level.contains(chestPos) && world.getBlockEntity(chestPos) instanceof ChestBlockEntity chest) {
+            chest.setItem(2, chronicle());
+            chest.setItem(6, new ItemStack(ModItems.FROST_TEMPLATE));
             chest.setItem(4, new ItemStack(ModItems.SEAL, 1));
             chest.setItem(11, new ItemStack(Items.GOLDEN_APPLE, 2));
             chest.setItem(13, new ItemStack(Items.SHIELD, 1));
             chest.setItem(15, new ItemStack(Items.AMETHYST_SHARD, 6));
             chest.setItem(22, new ItemStack(Items.SNOW_BLOCK, 8));
         }
+        FrostPass.build(level, center);
     }
 }

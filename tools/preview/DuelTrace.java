@@ -41,7 +41,7 @@ public final class DuelTrace {
         boolean active = !phase.equals("dormant");
         var east = altar.offset(21, 1, 0);
         var state = level.getBlockState(east);
-        if (active ? !state.is(ModBlocks.SEAL_MASONRY) || state.getValue(ModBlocks.CARVING) != 8
+        if (active ? !state.is(ModBlocks.RUIN_SEAL)
                 || state.getCollisionShape(level, east).isEmpty() : !state.isAir())
             throw new IllegalStateException("Unexpected eastern seal at " + east + ": " + state);
         if (!level.getBlockState(altar.offset(-21, 1, 0)).is(net.minecraft.world.level.block.Blocks.STONE_BRICKS))
@@ -65,7 +65,7 @@ public final class DuelTrace {
             try {
                 state.useWithoutItem(level, player, hit);
                 var spent = level.getBlockState(east);
-                if (spent.getValue(ModBlocks.CARVING) != RuinLayout.MASK || !a.linkedWith(b) || !b.linkedWith(a))
+                if (!spent.is(ModBlocks.RUIN_MASK) || !a.linkedWith(b) || !b.linkedWith(a))
                     throw new IllegalStateException("Seal did not link both pylons");
                 a.discharge(level);
                 a.charge(level, CombatMechanics.PYLON_CHARGE_DURATION);
@@ -83,7 +83,7 @@ public final class DuelTrace {
         if (!active && !level.getBlockState(altar.offset(21, 0, 0)).is(net.minecraft.world.level.block.Blocks.BRICKS))
             throw new IllegalStateException("Player replacement lost during cleanup");
         long count = java.util.Arrays.stream(RuinLayout.cells())
-                .filter(c -> level.getBlockState(altar.offset(c.offset())).is(ModBlocks.SEAL_MASONRY)).count();
+                .filter(c -> ModBlocks.isRuinBlock(level.getBlockState(altar.offset(c.offset())))).count();
         if (active ? count * 10 < RuinLayout.cells().length * 8 : count != 0)
             throw new IllegalStateException("Unexpected masonry count " + count);
         System.out.println("RUINS_PASS " + phase + " protected=true blocks=" + count);
@@ -121,8 +121,42 @@ public final class DuelTrace {
     // Reduce the time to reach the phase thresholds. The real AI owns the transition and destruction.
     public static void strike(ServerPlayer player, BlockPos altar, float fraction) {
         var boss = dragon(player, altar);
-        if (!damage(player, boss, boss.getHealth() * fraction))
-            throw new IllegalStateException("Preview strike was rejected");
+        if (fraction >= 1) {
+            finish(player, boss);
+            return;
+        }
+        boss.setHealth(boss.getHealth() * (1 - fraction));
+    }
+
+    private static void finish(ServerPlayer player, WhiteDragon boss) {
+        // Death-only fixtures have no combat AI. Use a player-attributed kill source
+        // there, never a simulated counter or a fake LastStand flag.
+        if (!boss.lastStand()) {
+            var level = player.level();
+            var kill = new net.minecraft.world.damagesource.DamageSource(level.damageSources().genericKill().typeHolder(), player);
+            boss.hurtServer(level, kill, Float.MAX_VALUE);
+            if (boss.isAlive())
+                throw new IllegalStateException("Fixture kill rejected");
+            return;
+        }
+        boss.setHealth(1);
+        if (!damage(player, boss, boss.getMaxHealth()) || boss.isAlive())
+            throw new IllegalStateException("Preview finishing blow was rejected");
+    }
+
+    // Simulate a projectile contact only while the real eye is open. Never bypass the ward.
+    public static void shootWard(ServerPlayer player, WhiteDragon boss) {
+        if (!boss.warded() || !Battle.eyeOpen(boss.clock()) || boss.casting() != Battle.Move.ECLIPSE.ordinal() + 1)
+            return;
+        var level = player.level();
+        for (var eye : level.getEntities(ModEntities.STORM_EYE, boss.getBoundingBox().inflate(96), e -> e.dragon == boss)) {
+            if (boss.pierceEye(level, eye, player, player.getEyePosition(), true)) {
+                if (!boss.lastStand() || !boss.isAlive())
+                    throw new IllegalStateException("Eye shot failed to enter the final duel");
+                System.out.println("DUEL_PASS ward=eye tick=" + boss.tickCount);
+                return;
+            }
+        }
     }
 
     // Raw health pressure is calibrated to body armor so a complete encounter still fits the capture.
@@ -136,10 +170,10 @@ public final class DuelTrace {
         var boss = dragon(player, altar);
         if (!boss.isAscended() || player.isCreative() || player.isSpectator() || !player.isAlive())
             throw new IllegalStateException("Expected a survival encounter with the ascended form");
-        boolean chain = level.getBlockState(altar.offset(-12, 19, -37)).is(ModBlocks.SEAL_MASONRY);
-        boolean east = level.getBlockState(altar.offset(45, 53, 0)).is(ModBlocks.SEAL_MASONRY);
-        boolean north = level.getBlockState(altar.offset(0, 59, -45)).is(ModBlocks.SEAL_MASONRY);
-        boolean seal = level.getBlockState(altar.offset(21, 1, 0)).is(ModBlocks.SEAL_MASONRY);
+        boolean chain = ModBlocks.isRuinBlock(level.getBlockState(altar.offset(-12, 19, -37)));
+        boolean east = ModBlocks.isRuinBlock(level.getBlockState(altar.offset(45, 53, 0)));
+        boolean north = ModBlocks.isRuinBlock(level.getBlockState(altar.offset(0, 59, -45)));
+        boolean seal = ModBlocks.isRuinBlock(level.getBlockState(altar.offset(21, 1, 0)));
         if (chain == broken || east == broken || !north || !seal)
             throw new IllegalStateException("Breach mismatch broken=" + broken + " chain=" + chain + " east=" + east
                     + " north=" + north + " seal=" + seal + " hp=" + boss.getHealth());
@@ -151,7 +185,7 @@ public final class DuelTrace {
     }
 
     // Come in from the cheek, standing on actual terrain. Go through the normal melee and armor paths.
-    public static int strikeEye(ServerPlayer player, BlockPos altar) {
+    public static int strikeEye(ServerPlayer player, BlockPos altar, boolean first) {
         var level = player.level();
         var boss = dragon(player, altar);
         if (boss.staggerTicks() == 0 || player.isCreative() || player.isSpectator())
@@ -197,8 +231,11 @@ public final class DuelTrace {
                 float hp = boss.getHealth();
                 player.attack(skull);
                 float dealt = hp - boss.getHealth();
-                if (dealt < 2.5f)
-                    throw new IllegalStateException("Empty-hand eye strike only dealt " + dealt);
+                // Bare hand, skull scale 1, armor 10, toughness 4. Only the first hit of each break is 4.5x.
+                float raw = first ? 4.5f : 2.75f;
+                float expected = raw * (1 - (10 - raw / 3) / 25);
+                if (Math.abs(dealt - expected) > .01f)
+                    throw new IllegalStateException("Eye damage " + dealt + ", expected " + expected);
                 System.out.printf("SCALE_PASS eye distance=%.2f height=%.2f damage=%.2f stagger=%d side=%d%n",
                         from.distanceTo(eye), eye.y - y, dealt, boss.staggerTicks(), side);
                 return side;
@@ -275,12 +312,12 @@ public final class DuelTrace {
             boolean step() {
                 var player = mc.player;
                 var d = (WhiteDragon) mc.level.getEntity(id);
-                if (slot >= 0 && player.getY() > altar.getY() + 1 && d.posture() != 1) {
+                if (slot >= 0 && d.carryingRider()) {
                     System.out.printf("DUEL_PASS mount slot=%d run=%.2f approachTicks=%d%n",
                             slot, run, lastUse - opened);
                     return true;
                 }
-                if (!d.lastStand() || d.posture() != 1 || d.staggerTicks() > 0) {
+                if (!d.lastStand() || d.posture() != 1 && d.staggerTicks() == 0) {
                     if (start != null && d.tickCount - lastUse > 6)
                         throw new IllegalStateException("Missed recovery " + move(d) + " closest=" + nearest
                                 + " slot=" + slot + " player=" + player.position());
@@ -373,10 +410,11 @@ public final class DuelTrace {
                         System.out.println("CLAW guard opened " + move(d));
                         return true;
                     }).get();
+                boolean guardOpened = raised;
                 boolean parried = server.submit(() -> {
                     if (!boss.lastStand())
                         return false;
-                    if (boss.staggerTicks() > 0 && player.hasEffect(ModEffects.STORM_RESONANCE))
+                    if (guardOpened && boss.staggerTicks() > 0 && player.hasEffect(ModEffects.STORM_RESONANCE))
                         return true;
                     if (Battle.Move.fromCast(boss.casting()) != Battle.Move.DASH)
                         return false;
@@ -417,9 +455,13 @@ public final class DuelTrace {
     public static void checkLanding(net.minecraft.client.Minecraft mc) {
         if (impacts == 0 && mc.level.getEntity(fallingId) instanceof WhiteDragon d && d.flight != null) {
             var events = d.flight.landings();
+            int lastTick = 0, lastLink = -1;
             for (var hit : events) {
-                if (Math.abs(hit.ground().y - 111) > .02 || hit.tick() < 8)
+                // Final melee can begin its fall already touching the snow.
+                if (Math.abs(hit.ground().y - 111) > .02 || hit.tick() <= lastTick || hit.link() <= lastLink)
                     throw new IllegalStateException("False contact " + hit);
+                lastTick = hit.tick();
+                lastLink = hit.link();
             }
             impacts = events.size();
             System.out.println("DUEL_PASS snow impacts=" + impacts + " ticks=" + events.stream()
@@ -453,8 +495,21 @@ public final class DuelTrace {
                 throw new IllegalStateException("No safe dismount");
             player.removeEffect(net.minecraft.world.effect.MobEffects.SLOW_FALLING);
             player.teleportTo(.5, 111, 19.5);
-            boss.setHealth(.09f * boss.getMaxHealth());
+            float max = boss.getMaxHealth();
+            if (max != BossConfig.get().scaledMaxHealth(BossConfig.BASE_HEALTH, 1, true))
+                throw new IllegalStateException("Capped health " + max);
+            System.out.println("CLIMB maxHealth=" + max);
+            boss.setHealth(max * Battle.WARD_FRACTION);
         }).get();
+        long deadline = System.nanoTime() + 55_000_000_000L;
+        while (!server.submit(() -> {
+            shootWard(player, boss);
+            return boss.lastStand();
+        }).get()) {
+            if (System.nanoTime() > deadline)
+                throw new IllegalStateException("Ward did not open " + move(boss));
+            Thread.sleep(50);
+        }
         meetClaw(server, player, boss);
         runToSpine(boss.getId(), altar);
         int start = server.submit(() -> boss.tickCount).get();
@@ -484,7 +539,7 @@ public final class DuelTrace {
             double gap = player.distanceTo(skull);
             System.out.printf("DUEL_PASS ride ticks=%d gap=%.2f height=%.2f%n",
                     boss.tickCount - start, gap, player.getY() - altar.getY());
-            if (gap > 5 || player.getY() - altar.getY() > 26)
+            if (!boss.carryingRider() || gap > 6 || player.getY() - altar.getY() > 10)
                 throw new IllegalStateException("Lost the moving head");
         }).get();
         mc.submit(() -> net.minecraft.client.KeyMapping.click(mc.options.keyAttack.getDefaultKey())).get();
@@ -680,8 +735,9 @@ public final class DuelTrace {
         d.snapTo(pos, yaw, 0);
         d.face(yaw);
         d.setNoAi(true);
-        if (!s.addFreshEntity(d) || !damage(p, d, 4 * d.getMaxHealth()) || d.isAlive())
-            throw new IllegalStateException("Court finish was rejected");
+        if (!s.addFreshEntity(d))
+            throw new IllegalStateException("Court spawn was rejected");
+        finish(p, d);
     }
 
     public static void fallenTerrain(ServerPlayer p, BlockPos altar) {
@@ -753,7 +809,7 @@ public final class DuelTrace {
     public static int lostRim(WhiteDragon d, BlockPos altar) {
         int count = 0;
         for (var c : RuinLayout.brokenRim())
-            if (!d.level().getBlockState(altar.offset(c.offset())).is(ModBlocks.SEAL_MASONRY))
+            if (!ModBlocks.isRuinBlock(d.level().getBlockState(altar.offset(c.offset()))))
                 count++;
         return count;
     }
@@ -801,12 +857,12 @@ public final class DuelTrace {
     public static int lowerWalls(WhiteDragon d, BlockPos altar) {
         int count = 0;
         for (BlockPos p : RuinLayout.lowerWalls())
-            if (d.level().getBlockState(altar.offset(p)).is(ModBlocks.SEAL_MASONRY))
+            if (ModBlocks.isRuinBlock(d.level().getBlockState(altar.offset(p))))
                 count++;
         for (var direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
             var bridge = altar.relative(direction, 21);
-            if (!d.level().getBlockState(bridge.above()).is(ModBlocks.SEAL_MASONRY)
-                    || !d.level().getBlockState(bridge.below()).is(ModBlocks.SEAL_MASONRY))
+            if (!ModBlocks.isRuinBlock(d.level().getBlockState(bridge.above()))
+                    || !ModBlocks.isRuinBlock(d.level().getBlockState(bridge.below())))
                 throw new IllegalStateException("Lost seal or bridge at " + bridge);
         }
         return count;

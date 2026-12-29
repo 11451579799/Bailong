@@ -21,7 +21,7 @@ public final class ModEntities {
                     .eyeHeight(1.68F * Flight.SIZE).fireImmune().noLootTable().clientTrackingRange(10)
                     .updateInterval(1));
     public static final EntityType<DragonRemains> REMAINS = entity("dragon_remains",
-            EntityType.Builder.of(DragonRemains::new, MobCategory.MISC).sized(1.9F, 2.7F)
+            EntityType.Builder.of(DragonRemains::new, MobCategory.MISC).sized(2.4F, 2.8F)
                     .noSummon().fireImmune().noLootTable().clientTrackingRange(10).updateInterval(20));
     public static final EntityType<DragonPart> PART = entity("dragon_part",
             EntityType.Builder.of(DragonPart::new, MobCategory.MISC).sized(2.0F, 2.0F)
@@ -32,11 +32,15 @@ public final class ModEntities {
     public static final EntityType<SkyPearlEntity> SKY_PEARL = entity("sky_pearl",
             EntityType.Builder.of(SkyPearlEntity::new, MobCategory.MISC).sized(0.85F, 0.85F)
                     .fireImmune().noLootTable().clientTrackingRange(8).updateInterval(1));
+    public static final EntityType<FrostSentinel> SENTINEL = entity("frost_sentinel",
+            EntityType.Builder.of(FrostSentinel::new, MobCategory.CREATURE).sized(1.12F, 2.88F).eyeHeight(2.45F)
+                    .noLootTable().clientTrackingRange(8).updateInterval(2));
     public static final EntityType<StormWispEntity> STORM_WISP = entity("storm_wisp",
             EntityType.Builder.of(StormWispEntity::new, MobCategory.MONSTER).sized(0.95F, 0.95F).eyeHeight(0.5F)
                     .fireImmune().noLootTable().clientTrackingRange(8).updateInterval(1));
 
     static void registerAttributes() {
+        FabricDefaultAttributeRegistry.register(SENTINEL, FrostSentinel.attributes());
         FabricDefaultAttributeRegistry.register(DRAGON, WhiteDragon.attributes());
         FabricDefaultAttributeRegistry.register(STORM_WISP, StormWispEntity.attributes());
     }

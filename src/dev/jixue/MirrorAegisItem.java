@@ -60,8 +60,8 @@ public final class MirrorAegisItem extends Item {
     public Component getName(ItemStack stack) {
         int c = charge(stack);
         return c >= BEAM_COST
-                ? Component.literal("§6玄霄照返镜 §e〔满蓄 · 潜行右键返照〕")
-                : Component.literal("§b玄霄照返镜 §7〔雷蓄 " + c + "%〕");
+                ? Component.translatable("relic.jixue.ready")
+                : Component.translatable("relic.jixue.charging", c);
     }
 
     @Override
@@ -89,24 +89,15 @@ public final class MirrorAegisItem extends Item {
 
     /** Called by ServerLivingEntityEvents.ALLOW_DAMAGE when a player blocks an attack with Mirror Aegis. */
     static boolean tryPerfectGuard(ServerLevel level, ServerPlayer player, DamageSource source, float amount) {
-        if (!player.isUsingItem())
-            return false;
         ItemStack use = player.getUseItem();
-        if (!use.is(ModItems.MIRROR_AEGIS) || player.getTicksUsingItem() > 10)
-            return false;
-        if (amount <= 0.5F || source.getEntity() == null)
-            return false;
-        Vec3 toAttacker = source.getEntity().position().subtract(player.position()).horizontal();
-        if (toAttacker.lengthSqr() > 1e-4
-                && player.getLookAngle().horizontal().normalize().dot(toAttacker.normalize()) < 0.25)
+        if (amount <= .5F || !use.is(ModItems.MIRROR_AEGIS) || !(source.getEntity() instanceof LivingEntity foe)
+                || !Charms.parry(player, foe, 10))
             return false;
 
         int next = addCharge(use, 35);
         ModEffects.applyStormResonance(player, 90, 0);
         Vec3 clash = player.getEyePosition().add(player.getLookAngle().scale(1.2));
-        level.playSound(null, clash.x, clash.y, clash.z, SoundEvents.ANVIL_LAND, SoundSource.PLAYERS, 0.78F, 1.48F);
-        level.playSound(null, clash.x, clash.y, clash.z, SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS, 1.15F,
-                1.75F);
+        level.playSound(null, clash.x, clash.y, clash.z, BossSounds.PARRY_CLANG, SoundSource.PLAYERS, .95F, 1F);
         level.sendParticles(ParticleTypes.CRIT, clash.x, clash.y, clash.z, 28, 0.25, 0.25, 0.25, 0.35);
         level.sendParticles(ParticleTypes.ELECTRIC_SPARK, clash.x, clash.y, clash.z, 22, 0.3, 0.3, 0.3, 0.18);
         if (source.getEntity() instanceof LivingEntity attacker && !(attacker instanceof WhiteDragon)) {
@@ -118,9 +109,8 @@ public final class MirrorAegisItem extends Item {
                 attacker.push(away.normalize().scale(0.55).add(0, 0.18, 0));
             ModEffects.triggerFrostShatter(level, attacker, player, 6.0F);
         }
-        player.sendOverlayMessage(Component.literal(next >= BEAM_COST
-                ? "§6玄镜满蓄（" + next + "%） §7· §e潜行右键释放「镜界返照」！ "
-                : "§b玄镜照返  §7·  §f雷蓄 §e" + next + "%"));
+        player.sendOverlayMessage(Component.translatable(next >= BEAM_COST
+                ? "relic.jixue.charged" : "relic.jixue.parry", next));
         return true;
     }
 

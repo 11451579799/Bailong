@@ -61,7 +61,6 @@ import java.util.List;
 import java.util.Map;
 
 public final class JixueClient implements ClientModInitializer {
-    private static boolean open;
     private static final Path SKIN_FILE = FabricLoader.getInstance().getConfigDir().resolve("jixue-dragon.properties");
     private static DragonPalette preference = DragonPalette.AUTO;
     private static volatile boolean activeJade = true;
@@ -94,13 +93,13 @@ public final class JixueClient implements ClientModInitializer {
                 preference = choice;
             }
         } catch (IOException | IllegalArgumentException e) {
-            source.sendError(Component.literal("无法更新白龙配色，请检查 " + SKIN_FILE + " 和 palette 设置。"));
+            source.sendError(Component.translatable("tip.jixue.palette_error", SKIN_FILE.toString()));
             return 0;
         }
         var current = preference.resolve(packPalette());
         activeJade = current == DragonPalette.JADE;
-        source.sendFeedback(Component.literal("霁雪  ·  " + current.title +
-                (preference == DragonPalette.AUTO ? "（跟随资源包）" : "（本地指定）")));
+        source.sendFeedback(Component.translatable(preference == DragonPalette.AUTO ? "tip.jixue.pack" : "tip.jixue.override",
+                Component.translatable(current.title)));
         return 1;
     }
 
@@ -129,15 +128,11 @@ public final class JixueClient implements ClientModInitializer {
         renderer(ModEntities.PART, NoopRenderer::new);
         renderer(ModEntities.STORM_EYE, NoopRenderer::new);
         renderer(ModEntities.SKY_PEARL, ctx -> new JixueRenderers.OrbRenderer<>(ctx, false));
+        renderer(ModEntities.SENTINEL, JixueRenderers.SentinelRenderer::new);
         renderer(ModEntities.STORM_WISP, ctx -> new JixueRenderers.OrbRenderer<>(ctx, true));
         blockRenderer(ModBlocks.ALTAR_ENTITY, JixueRenderers.AltarRenderer::new);
         blockRenderer(ModBlocks.PYLON_ENTITY, JixueRenderers.PylonRenderer::new);
         blockRenderer(ModBlocks.TROPHY_ENTITY, JixueRenderers.TrophyRenderer::new);
-        ClientCommandRegistrationCallback.EVENT.register((d, registry) -> d.register(
-                ClientCommands.literal("jixueai").executes(c -> {
-                    open = true;
-                    return 1;
-                })));
         ClientCommandRegistrationCallback.EVENT.register((d, registry) -> {
             var command = ClientCommands.literal("jixueskin").executes(c -> skin(c.getSource(), null, false))
                     .then(ClientCommands.literal("reload").executes(c -> skin(c.getSource(), null, true)));
@@ -148,9 +143,15 @@ public final class JixueClient implements ClientModInitializer {
         });
         BossHud.init();
         HudElementRegistry.attachElementAfter(VanillaHudElements.BOSS_BAR, Jixue.id("boss_hud"), BossHud.ELEMENT);
+        ClientPlayNetworking.registerGlobalReceiver(CombatFrame.TYPE, (frame, context) -> {
+            if (context.player().level().getEntity(frame.entity()) instanceof WhiteDragon dragon)
+                receive(dragon, frame);
+        });
         ClientPlayNetworking.registerGlobalReceiver(FrostPattern.TYPE, (pattern, context) -> {
             var player = context.player();
             var level = player.level();
+            if (pattern.shape() == FrostPattern.Shape.WHIP)
+                StormHorizon.lash(pattern, level.getGameTime());
             if (pattern.shape() == FrostPattern.Shape.BOLT)
                 BossAtmosphere.strike(pattern.center(), level.getGameTime());
             var random = level.getRandom();
@@ -165,6 +166,11 @@ public final class JixueClient implements ClientModInitializer {
                 level.addParticle(particle, point.x, point.y + random.nextGaussian() * .012f, point.z, 0, 0, 0);
             });
         });
+        StormHorizon.register();
+        ClientPlayNetworking.registerGlobalReceiver(StormSignal.TYPE, (signal, ctx) ->
+                BossAtmosphere.locate(signal.center(), ctx.player()));
+        ClientPlayNetworking.registerGlobalReceiver(RideSignal.TYPE, (signal, ctx) ->
+                CameraImpulse.mount(signal.active()));
         ClientPlayNetworking.registerGlobalReceiver(LightningBeam.TYPE, (beam, context) -> {
             var player = context.player();
             var level = player.level();
@@ -178,49 +184,67 @@ public final class JixueClient implements ClientModInitializer {
             });
         });
         ItemTooltipCallback.EVENT.register((stack, ctx, flag, lines) -> {
-            if (stack.is(ModItems.SEAL)) {
-                lines.add(Component.literal("§7寒玉刻星，叩之云开。"));
-                lines.add(Component.literal("§3于霜天祭坛或开阔地右键唤起白龙降世。"));
+            if (stack.is(ModItems.FROST_TEMPLATE) || stack.is(ModItems.PARRY_JADE)
+                    || stack.is(ModItems.GALE_PLUME) || stack.is(ModItems.THUNDER_SEAL)) {
+                lines.add(Component.translatable("tip.jixue." + BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath()));
+                if (stack.is(ModItems.FROST_TEMPLATE))
+                    lines.add(Component.translatable("tip.jixue.copy"));
+            } else if (stack.is(ModItems.SEAL)) {
+                lines.add(Component.translatable("tip.jixue.seal"));
+                lines.add(Component.translatable("tip.jixue.seal_use"));
             } else if (stack.is(ModItems.HEART)) {
-                lines.add(Component.literal("§7白龙遗魄所凝，犹存霜雷余温。"));
-                lines.add(Component.literal("§b与独立模组「霁雪」同装时，右键可召龙娘。"));
+                lines.add(Component.translatable("tip.jixue.heart"));
+                lines.add(Component.translatable("tip.jixue.heart_use"));
             } else if (stack.is(ModItems.ECLIPSE_EDICT)) {
-                lines.add(Component.literal("§7紫金天劫敕令，唯伏龙者可启。"));
-                lines.add(Component.literal("§d对霜天祭坛右键，唤醒「天劫真龙」。"));
+                lines.add(Component.translatable("tip.jixue.edict"));
+                lines.add(Component.translatable("tip.jixue.edict_use"));
             } else if (stack.is(ModItems.ASTROLABE)) {
-                lines.add(Component.literal("§7观星测脉，循霜赴阙。"));
-                lines.add(Component.literal("§3右键寻台，手持持续导航，收起停止。"));
+                lines.add(Component.translatable("tip.jixue.astrolabe"));
+                lines.add(Component.translatable("tip.jixue.astrolabe_use"));
             } else if (stack.is(ModItems.DRAGON_SINEW)) {
                 lines.add(Component.translatable("tip.jixue.sinew.aim").withStyle(net.minecraft.ChatFormatting.GOLD));
                 lines.add(Component.translatable("tip.jixue.sinew.glide").withStyle(net.minecraft.ChatFormatting.DARK_AQUA));
+            } else if (stack.is(ModItems.DISC)) {
+                lines.add(Component.translatable("tip.jixue.disc"));
             } else if (stack.is(ModItems.FROST_SCALE)) {
-                lines.add(Component.literal("§7白龙逆鳞寒片，锻造霜雷神兵之基。"));
+                lines.add(Component.translatable("tip.jixue.scale"));
             } else if (stack.is(ModItems.THUNDER_HORN)) {
-                lines.add(Component.literal("§7古龙天雷玉角，踏鳞断角可额外斩落。"));
+                lines.add(Component.translatable("tip.jixue.horn"));
             } else if (stack.is(ModItems.CLOUD_CLEAVER)) {
-                lines.add(Component.literal("§7潜行+右键切换 §b太刀 §7⇄ §d七格龙脊雷鞭 §7并触发变形斩。"));
-                lines.add(Component.literal("§3太刀叠寒霜印记+缩地斩 · 雷鞭大范围连锁引爆霜雷。"));
+                lines.add(Component.translatable("tip.jixue.cleaver"));
+                lines.add(Component.translatable("tip.jixue.cleaver_use"));
             } else if (stack.is(ModItems.SKY_PEARL)) {
-                lines.add(Component.literal("§7短按右键掷出悬空龙珠：§e刀箭击中即折射三道追踪雷链！"));
-                lines.add(Component.literal("§3长按右键唤起上升气流柱，借风升空十格。"));
+                lines.add(Component.translatable("tip.jixue.pearl"));
+                lines.add(Component.translatable("tip.jixue.pearl_use"));
             } else if (stack.is(ModItems.MIRROR_AEGIS)) {
-                lines.add(Component.literal("§7抬镜 10 刻内精准照返：寸劲定身并积蓄雷能。"));
-                lines.add(Component.literal("§6满蓄潜行右键释放「镜界返照」 · 滞空雷返威力倍增。"));
+                lines.add(Component.translatable("tip.jixue.aegis"));
+                lines.add(Component.translatable("tip.jixue.aegis_use"));
             } else if (stack.is(ModBlocks.FROST_ALTAR.asItem())) {
-                lines.add(Component.literal("§7供奉唤龙玉/天劫玉简的霜天祭坛，铭刻试炼战绩。"));
+                lines.add(Component.translatable("tip.jixue.altar"));
             } else if (stack.is(ModBlocks.STORM_PYLON.asItem())) {
-                lines.add(Component.literal("§7落雷充能。双碑亮起后潜行空手鸣碑，引龙扑入雷链。"));
+                lines.add(Component.translatable("tip.jixue.pylon"));
             } else if (stack.is(ModBlocks.DRAGON_TROPHY.asItem())) {
-                lines.add(Component.literal("§6天劫真龙讨伐印记，置地呈现星盘浮珠奇景。"));
+                lines.add(Component.translatable("tip.jixue.trophy"));
             }
         });
         ClientTickEvents.END_CLIENT_TICK.register(client -> {
             BossHud.tick(client);
-            if (open) {
-                open = false;
-                client.gui.setScreen(new PlanScreen());
-            }
         });
+    }
+
+    private record Reaction(int tick, boolean buck, float force) {}
+    private static final java.util.Map<WhiteDragon, Reaction> reactions = new java.util.WeakHashMap<>();
+
+    private static void receive(WhiteDragon dragon, CombatFrame frame) {
+        int prior = dragon.cuePacked(), horns = dragon.severedHorns();
+        if (!dragon.sync.accept(frame) || dragon.tickCount < 2)
+            return;
+        boolean sever = (dragon.severedHorns() & ~horns) != 0;
+        int kind = prior == dragon.cuePacked() ? 0 : Presentation.cueKind(dragon.cuePacked());
+        if (sever || kind == Presentation.CRIT_HEAD || kind == Presentation.ORB_BREAK
+                || kind == Presentation.FIRST_EYE || kind == Presentation.BUCK)
+            reactions.put(dragon, new Reaction(dragon.tickCount, kind == Presentation.BUCK,
+                    sever ? 1.28f : kind == Presentation.CRIT_HEAD ? .72f : 1f));
     }
 
     static int celestialLight(int packedLight, int minSky, int minBlock) {
@@ -444,6 +468,7 @@ public final class JixueClient implements ClientModInitializer {
         final Matrix4f lidTransform = new Matrix4f();
         ItemStackRenderState[] horns;
         int severed;
+        float ward;
         BakedLayer[] batch;
         float lid, death, ox, oy, oz, pearlScale, whiskerFlex;
         int bodyLight, faceLight;
@@ -598,6 +623,7 @@ public final class JixueClient implements ClientModInitializer {
             f.batch = meshes.cachedBatch;
             f.lids = meshes.cachedLids;
             f.horns = meshes.cachedHorns;
+            f.ward = 0;
             if (entity instanceof DragonRemains body) {
                 f.spine = body.pose();
                 if (f.spine == null)
@@ -614,16 +640,18 @@ public final class JixueClient implements ClientModInitializer {
                 f.fx = FrostArt.remains(body, tick, f.spine, meshes.rendered == DragonPalette.JADE, f.bodyLight,
                         IrisCompat.isShaderPackInUse(), f.distanceToCameraSq);
                 if (body.pull() > 0) {
-                    var line = f.fx.offering();
+                    var line = f.fx.aftermath().offering();
                     f.whiskerFlex = (float) (body.released()
                             ? .096 * Math.sin(line.recoil() * 13) * (1 - line.recoil())
-                            : .036 * line.pull() * Math.sin(f.fx.age() * 1.23));
+                            : .036 * line.pull() * Math.sin(f.fx.frame().age() * 1.23));
                 }
-                f.death = (float) f.fx.fade();
+                f.death = (float) f.fx.aftermath().fade();
                 f.clearView(false);
                 return;
             }
             WhiteDragon dragon = (WhiteDragon) entity;
+            if (dragon.warded())
+                f.ward = dragon.tickCount + tick;
             if (dragon.flight == null)
                 dragon.flight = new Flight(dragon.bodyScale());
             Flight.RenderFrame rf = dragon.flight.renderFrame(dragon, tick);
@@ -639,6 +667,16 @@ public final class JixueClient implements ClientModInitializer {
                 f.ox += ((float) (body.getX() - dragon.getX()) - f.ox) * t;
                 f.oy += ((float) (body.getY() - dragon.getY()) - f.oy) * t;
                 f.oz += ((float) (body.getZ() - dragon.getZ()) - f.oz) * t;
+            }
+            var reaction = reactions.get(dragon);
+            if (reaction != null && dragon.isAlive()) {
+                double t = (dragon.tickCount + tick - reaction.tick) / 12.;
+                if (t >= 1)
+                    reactions.remove(dragon);
+                else if (reaction.buck)
+                    f.spine.react(0, (float) (1.55 * Math.sin(Math.PI * t)));
+                else
+                    f.spine.react((float) (reaction.force * Math.sin(6.28 * t) * Math.exp(-2.9 * t) * 1.85), 0);
             }
             f.severed = dragon.severedHorns();
             f.lid = dragon.flight.lid(tick) * .19f;
@@ -659,11 +697,11 @@ public final class JixueClient implements ClientModInitializer {
             // A brief white impact keeps ivory scales and amber weak points readable under rapid hits.
             f.overlay = dragon.hurtTime > 6 && dragon.isAlive()
                     ? OverlayTexture.pack((dragon.hurtTime - 6) * .095f, false) : OverlayTexture.NO_OVERLAY;
-            f.death = dragon.remainsId() >= 0 ? 0 : (float) f.fx.fade();
+            f.death = dragon.remainsId() >= 0 ? 0 : (float) f.fx.aftermath().fade();
             if (dragon.deathTime > 0 || dragon.carryingRider())
                 f.clearView(dragon.deathTime == 0);
-            if (f.fx.fade() > 0)
-                f.lid = Math.max(f.lid, (float) Presentation.smooth((f.fx.fade() - .045) / .105));
+            if (f.fx.aftermath().fade() > 0)
+                f.lid = Math.max(f.lid, (float) Presentation.smooth((f.fx.aftermath().fade() - .045) / .105));
             if (f.lid > .015f)
                 Flight.lidTransform(f.lid, f.lidTransform);
         }
@@ -677,6 +715,8 @@ public final class JixueClient implements ClientModInitializer {
             }
             boolean shadowPass = IrisCompat.isRenderingShadowPass();
             pose.pushPose();
+            if (f.ward > 0 && !shadowPass)
+                JixueRenderers.ward(pose, collector, f.ward);
             pose.translate(f.ox, Flight.RENDER_Y_OFFSET * f.spine.scale() + f.oy, f.oz);
             int overlay = f.overlay;
             if (f.death < .84f) {
@@ -732,7 +772,7 @@ public final class JixueClient implements ClientModInitializer {
                         collector.submitCustomGeometry(pose, layer.type, (basePose, out) -> {
                             Quaternionf rotation = new Quaternionf();
                             PoseStack.Pose partPose = new PoseStack.Pose();
-                            Matrix4f inverse = CULL_SOLIDS && !shadowPass && f.fx.shaderMode() ? new Matrix4f() : null;
+                            Matrix4f inverse = CULL_SOLIDS && !shadowPass && f.fx.frame().shaderMode() ? new Matrix4f() : null;
                             QuadInstance qi = new QuadInstance();
                             qi.setOverlayCoords(overlay);
                             for (int i : indices) {

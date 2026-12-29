@@ -12,7 +12,7 @@ import net.minecraft.world.phys.Vec3;
 /** One event per pattern. Only the client expands the dots. Damage stays in StrikeZone. */
 record FrostPattern(Shape shape, Vec3 center, double radius, boolean electric, Vec3 axis, double length)
         implements CustomPacketPayload {
-    enum Shape { LANE, BREATH, SWEEP, RING, MARK, VORTEX, WAVE, ICE, SLAM, ROAR, FALL, BOLT }
+    enum Shape { LANE, BREATH, SWEEP, RING, MARK, VORTEX, WAVE, ICE, SLAM, ROAR, FALL, BOLT, WHIP }
     enum Style { FROST, SPARK, ICE, GUST, SNOW }
 
     static final Type<FrostPattern> TYPE = new Type<>(Identifier.fromNamespaceAndPath("jixue", "frost_pattern"));
@@ -40,7 +40,9 @@ record FrostPattern(Shape shape, Vec3 center, double radius, boolean electric, V
         Vec3.STREAM_CODEC.encode(buf, p.center);
         buf.writeDouble(p.radius);
         buf.writeBoolean(p.electric);
-        if (directional(p.shape)) {
+        if (p.shape == Shape.WHIP)
+            Vec3.STREAM_CODEC.encode(buf, p.axis);
+        else if (directional(p.shape)) {
             buf.writeDouble(p.axis.x);
             buf.writeDouble(p.axis.z);
         }
@@ -56,7 +58,8 @@ record FrostPattern(Shape shape, Vec3 center, double radius, boolean electric, V
         Vec3 center = Vec3.STREAM_CODEC.decode(buf);
         double radius = buf.readDouble();
         boolean electric = buf.readBoolean();
-        Vec3 axis = directional(shape) ? new Vec3(buf.readDouble(), 0, buf.readDouble()) : Vec3.ZERO;
+        Vec3 axis = shape == Shape.WHIP ? Vec3.STREAM_CODEC.decode(buf)
+                : directional(shape) ? new Vec3(buf.readDouble(), 0, buf.readDouble()) : Vec3.ZERO;
         double length = shape == Shape.LANE ? buf.readDouble() : 0;
         return new FrostPattern(shape, center, radius, electric, axis, length);
     }
@@ -129,6 +132,10 @@ record FrostPattern(Shape shape, Vec3 center, double radius, boolean electric, V
         case SLAM -> circle(visible, Style.ICE, .25, radius, 20);
         case ROAR -> circle(visible, Style.SNOW, 0, radius, 22);
         case FALL -> circle(visible, Style.ICE, .28, radius, 32);
+        case WHIP -> {
+            for (int i = -6; i <= 6; i++)
+                visible.add(warning, center.add(axis.yRot(i * .17F).scale(radius * .88)));
+        }
         case BOLT -> circle(visible, Style.SPARK, .22, .68, 4);
         }
     }

@@ -28,6 +28,8 @@ record StrikeZone(Move move, int age, Vec3 origin, Vec3 axis, Vec3 head, List<Ve
     }
 
     static boolean resolves(Move move, int age) {
+        if (move == Move.SKYFALL)
+            return age >= Battle.SKY_IMPACT;
         return move.pulse(age) || wave(move, age) || move == Move.FROST || move == Move.LANCE || move == Move.DASH;
     }
 
@@ -38,6 +40,12 @@ record StrikeZone(Move move, int age, Vec3 origin, Vec3 axis, Vec3 head, List<Ve
         double across = dx * axis.z - dz * axis.x, along = dx * axis.x + dz * axis.z;
         double height = Math.min(Math.abs(dy), Math.abs(pos.y - head.y));
         return switch (move) {
+        case SKYFALL -> {
+            int t = age - Battle.SKY_IMPACT;
+            yield hit(t >= 0 && (t == 0 && radius <= 4 && Math.abs(dy) < 12
+                    || Math.abs(radius - Battle.wave(t)) <= 1.15 && Math.abs(dy) < 2.6));
+        }
+        case CYCLONE, REBOUND -> hit(pos.distanceToSqr(marks.getFirst()) < 5 * 5);
         case TAIL -> ground(Battle.tail(radius, along, dy), Battle.tail(radius, along, 0));
         case WAVE -> shockwave(radius, Battle.waveTick(age), dy, Battle.WAVE_HALF, 1.10);
         case STAR -> hit(Battle.crossing(across, along, age >= Battle.SECOND_BLOOM) && height < 4.2);

@@ -27,6 +27,8 @@ import net.minecraft.sounds.SoundSource;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
+import net.minecraft.world.effect.MobEffectInstance;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LightningBolt;
@@ -63,56 +65,62 @@ import net.minecraft.world.phys.Vec3;
  * - {@link #DRAGON_TROPHY}: animated celestial astrolabe & pearl trophy earned in endgame
  */
 public final class ModBlocks {
+    static final BooleanProperty BLESSED = BooleanProperty.create("blessed");
     public static final BooleanProperty LIT = BlockStateProperties.LIT;
 
     private static final Map<Level, PylonIndex> LOADED_PYLONS = new WeakHashMap<>();
 
+    static final Block WIND_EYE = registerTechnicalBlock("wind_eye", Blocks.SEA_LANTERN,
+            props -> new WindEye(props.noLootTable().strength(6, 1200)));
+
     // A scheduled tick survives a chunk unload. No item, drops, water or movable permanent walls.
-    private static final ResourceKey<Block> ICE_KEY = ResourceKey.create(Registries.BLOCK, Jixue.id("rime_bank"));
-    static final Block RIME_BANK = Registry.register(BuiltInRegistries.BLOCK, ICE_KEY,
-            new Block(BlockBehaviour.Properties.ofFullCopy(Blocks.PACKED_ICE).setId(ICE_KEY)
-                    .noLootTable().strength(.18F).pushReaction(net.minecraft.world.level.material.PushReaction.POPPED)) {
-                @Override
-                protected void tick(BlockState state, ServerLevel level, BlockPos pos, net.minecraft.util.RandomSource rng) {
-                    level.removeBlock(pos, false);
-                }
-            });
+    static final Block RIME_BANK = registerTechnicalBlock("rime_bank", Blocks.PACKED_ICE,
+            props -> new RimeBankBlock(props.noLootTable().strength(1.5F, 100.0F)
+                    .pushReaction(net.minecraft.world.level.material.PushReaction.POPPED)));
 
-    // One ordinary terrain block. Its carving selects the masonry or a live lightning seal.
-    static final net.minecraft.world.level.block.state.properties.IntegerProperty CARVING =
-            net.minecraft.world.level.block.state.properties.IntegerProperty.create("carving", 0, 15);
-    private static final ResourceKey<Block> RUIN_KEY = ResourceKey.create(Registries.BLOCK, Jixue.id("seal_masonry"));
-    static final Block SEAL_MASONRY = Registry.register(BuiltInRegistries.BLOCK, RUIN_KEY,
-            new Block(BlockBehaviour.Properties.ofFullCopy(Blocks.DEEPSLATE_TILES).setId(RUIN_KEY)
-                    .noLootTable().strength(2.5F, 120F).pushReaction(net.minecraft.world.level.material.PushReaction.IMMOVEABLE)
-                    .lightLevel(s -> switch (s.getValue(CARVING)) {
-                        case RuinLayout.SEAL -> 15;
-                        case RuinLayout.LAMP -> 13;
-                        case RuinLayout.STUD -> 10;
-                        default -> 0;
-                    })) {
-                @Override
-                protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
-                    builder.add(CARVING);
-                }
+    static final Block RUIN_STONE = registerRuinBlock("ruin_stone", Blocks.DEEPSLATE_TILES, 0);
+    static final Block RUIN_ASHLAR = registerRuinBlock("ruin_ashlar", Blocks.STONE_BRICKS, 0);
+    static final Block RUIN_TILE = registerRuinBlock("ruin_tile", Blocks.DEEPSLATE_TILES, 0);
+    static final Block RUIN_COPPER = registerRuinBlock("ruin_copper", Blocks.CUT_COPPER.waxed().oxidized(), 0);
+    static final Block RUIN_GOLD = registerRuinBlock("ruin_gold", Blocks.GOLD_BLOCK, 0);
+    static final Block RUIN_IVORY = registerRuinBlock("ruin_ivory", Blocks.SMOOTH_QUARTZ, 0);
+    static final Block RUIN_KEY_FRET = registerRuinBlock("ruin_key_fret", Blocks.CHISELED_DEEPSLATE, 0);
+    static final Block RUIN_TIMBER = registerRuinBlock("ruin_timber", Blocks.DARK_OAK_PLANKS, 0);
+    static final Block RUIN_SEAL = registerTechnicalBlock("ruin_seal", Blocks.CHISELED_DEEPSLATE,
+            props -> new RuinSealBlock(props.noLootTable().strength(2.5F, 120.0F)
+                    .pushReaction(net.minecraft.world.level.material.PushReaction.IMMOVEABLE)
+                    .lightLevel(s -> 15)));
+    static final Block RUIN_SILK = registerRuinBlock("ruin_silk", Blocks.WOOL.red(), 0);
+    static final Block RUIN_LANTERN = registerRuinBlock("ruin_lantern", Blocks.SHROOMLIGHT, 13);
+    static final Block RUIN_MASK = registerRuinBlock("ruin_mask", Blocks.CHISELED_DEEPSLATE, 0);
+    static final Block RUIN_SLATE = registerRuinBlock("ruin_slate", Blocks.POLISHED_DEEPSLATE, 0);
+    static final Block RUIN_SNOW_STONE = registerRuinBlock("ruin_snow_stone", Blocks.SNOW_BLOCK, 0);
+    static final Block RUIN_IRON = registerRuinBlock("ruin_iron", Blocks.IRON_BLOCK, 0);
+    static final Block RUIN_STUD = registerRuinBlock("ruin_stud", Blocks.GOLD_BLOCK, 10);
 
-                @Override
-                protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
-                        Player player, BlockHitResult hit) {
-                    if (state.getValue(CARVING) != RuinLayout.SEAL)
-                        return InteractionResult.PASS;
-                    if (level instanceof ServerLevel server && player instanceof ServerPlayer sp && !sp.isSpectator()) {
-                        WhiteDragon dragon = Jixue.find(server, Vec3.atCenterOf(pos));
-                        if (dragon != null)
-                            dragon.invokeSeal(server, pos, sp);
-                    }
-                    return InteractionResult.SUCCESS;
-                }
-            });
+    private static final Block[] RUIN_BLOCKS = {
+            RUIN_STONE, RUIN_ASHLAR, RUIN_TILE, RUIN_COPPER,
+            RUIN_GOLD, RUIN_IVORY, RUIN_KEY_FRET, RUIN_TIMBER,
+            RUIN_SEAL, RUIN_SILK, RUIN_LANTERN, RUIN_MASK,
+            RUIN_SLATE, RUIN_SNOW_STONE, RUIN_IRON, RUIN_STUD
+    };
+    private static final Set<Block> RUIN_BLOCK_SET = Set.of(RUIN_BLOCKS);
+
+    static Block ruinBlock(int carving) {
+        return RUIN_BLOCKS[carving];
+    }
+
+    static BlockState ruinState(int carving) {
+        return RUIN_BLOCKS[carving].defaultBlockState();
+    }
+
+    static boolean isRuinBlock(BlockState state) {
+        return RUIN_BLOCK_SET.contains(state.getBlock());
+    }
 
     public static final Block FROST_ALTAR = registerBlock("frost_altar", Blocks.DEEPSLATE_BRICKS,
             props -> new FrostAltarBlock(props.strength(12.0F, 1200.0F)
-                    .lightLevel(s -> s.getValue(LIT) ? 15 : 8)),
+                    .lightLevel(s -> s.getValue(LIT) || s.getValue(BLESSED) ? 15 : 8)),
             Rarity.EPIC);
 
     public static final Block STORM_PYLON = registerBlock("storm_pylon", Blocks.AMETHYST_BLOCK,
@@ -122,7 +130,7 @@ public final class ModBlocks {
 
     public static final Block DRAGON_TROPHY = registerBlock("dragon_trophy", Blocks.AMETHYST_BLOCK,
             props -> new DragonTrophyBlock(props.strength(3.0F, 1200.0F)
-                    .lightLevel(s -> 12)),
+                    .lightLevel(s -> s.getValue(BLESSED) ? 15 : 12)),
             Rarity.EPIC);
 
     public static final BlockEntityType<AltarEntity> ALTAR_ENTITY = registerBE("frost_altar",
@@ -139,6 +147,23 @@ public final class ModBlocks {
         // Ensures static initializers register all blocks, items, and block entity types.
     }
 
+    private static Block registerRuinBlock(String name, Block baseSoundCopy, int light) {
+        return registerTechnicalBlock(name, baseSoundCopy, props -> {
+            BlockBehaviour.Properties p = props.noLootTable().strength(2.5F, 120.0F)
+                    .pushReaction(net.minecraft.world.level.material.PushReaction.IMMOVEABLE);
+            if (light > 0)
+                p = p.lightLevel(s -> light);
+            return new Block(p);
+        });
+    }
+
+    private static Block registerTechnicalBlock(String name, Block baseSoundCopy,
+            java.util.function.Function<BlockBehaviour.Properties, Block> ctor) {
+        ResourceKey<Block> key = ResourceKey.create(Registries.BLOCK, Jixue.id(name));
+        return Registry.register(BuiltInRegistries.BLOCK, key,
+                ctor.apply(BlockBehaviour.Properties.ofFullCopy(baseSoundCopy).setId(key)));
+    }
+
     private static Block registerBlock(String name, Block baseSoundCopy,
             java.util.function.Function<BlockBehaviour.Properties, Block> ctor, Rarity rarity) {
         Identifier id = Jixue.id(name);
@@ -149,6 +174,34 @@ public final class ModBlocks {
         Item.Properties iProps = new Item.Properties().setId(iKey).useBlockDescriptionPrefix().rarity(rarity);
         Registry.register(BuiltInRegistries.ITEM, iKey, new BlockItem(block, iProps));
         return block;
+    }
+
+    private static final class RimeBankBlock extends Block {
+        RimeBankBlock(Properties props) {
+            super(props);
+        }
+
+        @Override
+        protected void tick(BlockState state, ServerLevel level, BlockPos pos, net.minecraft.util.RandomSource rng) {
+            level.removeBlock(pos, false);
+        }
+    }
+
+    private static final class RuinSealBlock extends Block {
+        RuinSealBlock(Properties props) {
+            super(props);
+        }
+
+        @Override
+        protected InteractionResult useWithoutItem(BlockState state, Level level, BlockPos pos,
+                Player player, BlockHitResult hit) {
+            if (level instanceof ServerLevel server && player instanceof ServerPlayer sp && !sp.isSpectator()) {
+                WhiteDragon dragon = Jixue.find(server, Vec3.atCenterOf(pos));
+                if (dragon != null)
+                    dragon.invokeSeal(server, pos, sp);
+            }
+            return InteractionResult.SUCCESS;
+        }
     }
 
     private static <T extends BlockEntity> BlockEntityType<T> registerBE(String name, BlockEntityType<T> type) {
@@ -260,6 +313,29 @@ public final class ModBlocks {
         }
     }
 
+    static void farewell(ServerPlayer player, BlockPos center) {
+        ServerLevel level = player.level();
+        Advancements.grant(player, "farewell_cloud");
+        player.sendOverlayMessage(Component.translatable("combat.jixue.farewell"));
+        int cx = center.getX() >> 4, cz = center.getZ() >> 4;
+        for (int x = cx - 3; x <= cx + 3; x++)
+            for (int z = cz - 3; z <= cz + 3; z++) {
+                var chunk = level.getChunkSource().getChunkNow(x, z);
+                if (chunk == null)
+                    continue;
+                for (BlockPos pos : chunk.getBlockEntitiesPos()) {
+                    if (!pos.closerThan(center, 48))
+                        continue;
+                    BlockState state = level.getBlockState(pos);
+                    if (state.is(FROST_ALTAR) || state.is(DRAGON_TROPHY)) {
+                        level.setBlock(pos, state.setValue(BLESSED, true), 3);
+                        level.sendParticles(ParticleTypes.END_ROD, pos.getX() + .5, pos.getY() + 1.5,
+                                pos.getZ() + .5, 30, .6, .45, .6, .065);
+                    }
+                }
+            }
+    }
+
     public static final class FrostAltarBlock extends CarvedBlock {
         FrostAltarBlock(Properties props) {
             super(props, Shapes.or(
@@ -270,12 +346,12 @@ public final class ModBlocks {
                     box(13, 13, 0, 16, 16, 3),
                     box(0, 13, 13, 3, 16, 16),
                     box(13, 13, 13, 16, 16, 16)));
-            registerDefaultState(stateDefinition.any().setValue(LIT, false));
+            registerDefaultState(stateDefinition.any().setValue(LIT, false).setValue(BLESSED, false));
         }
 
         @Override
         protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
-            builder.add(LIT);
+            builder.add(LIT, BLESSED);
         }
 
         @Override
@@ -314,7 +390,14 @@ public final class ModBlocks {
                 BlockHitResult hit) {
             if (level instanceof ServerLevel && player instanceof ServerPlayer sp
                     && level.getBlockEntity(pos) instanceof AltarEntity altar) {
-                altar.reportRecord(sp);
+                if (state.getValue(BLESSED) && sp.getMainHandItem().isEmpty()) {
+                    sp.addEffect(new MobEffectInstance(ModEffects.LEGACY, 600));
+                    sp.addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING, 600));
+                    sp.setTicksFrozen(0);
+                    sp.playSound(SoundEvents.AMETHYST_BLOCK_CHIME, .85F, 1.2F);
+                    sp.sendOverlayMessage(Component.translatable("effect.jixue.snow_blessing"));
+                } else
+                    altar.reportRecord(sp);
             }
             return InteractionResult.SUCCESS;
         }
@@ -336,7 +419,7 @@ public final class ModBlocks {
             openingPin = pin.immutable();
             setChanged();
             LightningBeam.send(s, Vec3.atCenterOf(pin), Vec3.atCenterOf(worldPosition));
-            player.sendOverlayMessage(Component.literal("§6碑鸣  §f·  白龙首扑此碑，侧移后追击"));
+            player.sendOverlayMessage(Component.translatable("combat.jixue.ring"));
         }
 
         void markSanctum() {
@@ -375,20 +458,20 @@ public final class ModBlocks {
         boolean startRitual(ServerLevel level, ServerPlayer player, ItemStack stack) {
             boolean ascended = stack.is(ModItems.ECLIPSE_EDICT);
             if (level.getDifficulty() == Difficulty.PEACEFUL) {
-                player.sendSystemMessage(Component.literal("§7和平难度下白龙不会应战。"));
+                player.sendSystemMessage(Component.translatable("altar.jixue.peaceful"));
                 return false;
             }
             if (RuinCourt.occupied(level, worldPosition)) {
-                player.sendSystemMessage(Component.literal("§7镇龙遗址尚未沉降，请稍候。"));
+                player.sendSystemMessage(Component.translatable("altar.jixue.sinking"));
                 return false;
             }
             if (ritualTicks > 0) {
-                player.sendSystemMessage(Component.literal("§7霜天祭坛正在聚雷唤醒……"));
+                player.sendSystemMessage(Component.translatable("altar.jixue.busy"));
                 return false;
             }
             Vec3 center = Vec3.atCenterOf(worldPosition);
             if (Jixue.find(level, center) != null) {
-                player.sendSystemMessage(Component.literal("§7附近已有一条白龙盘踞。"));
+                player.sendSystemMessage(Component.translatable("altar.jixue.occupied"));
                 return false;
             }
             if (!player.hasInfiniteMaterials())
@@ -401,8 +484,8 @@ public final class ModBlocks {
             level.sendBlockUpdated(worldPosition, getBlockState(), getBlockState(), 3);
             level.playSound(null, center.x, center.y, center.z, DragonVoice.INHALE, SoundSource.HOSTILE, 1.3F,
                     ascended ? 0.82F : 0.96F);
-            player.sendOverlayMessage(Component.literal(hasCourt(level) ? "§b四碑聚雷  §f·  右键任选一碑，引白龙首扑"
-                    : ascended ? "§d天劫玉简共鸣  §7·  §f百刻后「天劫真龙」降世" : "§b唤龙玉升空  §7·  §f霜天聚雷，白龙将至"));
+            player.sendOverlayMessage(Component.translatable(hasCourt(level) ? "altar.jixue.court"
+                    : ascended ? "altar.jixue.ascend" : "altar.jixue.jade"));
             // Pulse nearby Storm Pylons as ceremonial prelude
             for (PylonEntity p : nearbyPylons(level, center, 36.0))
                 p.charge(level, 120);
@@ -411,16 +494,14 @@ public final class ModBlocks {
 
         void reportRecord(ServerPlayer player) {
             if (totalClears == 0) {
-                player.sendSystemMessage(Component.literal(
-                        "§b霜天祭坛 §8· §f手持「唤龙玉」右键唤醒白龙，或以「天劫玉简」开启高阶重战。"));
+                player.sendSystemMessage(Component.translatable(
+                        "altar.jixue.offer"));
                 return;
             }
             double secs = bestTicks / 20.0;
-            String medal = clearedNoHit ? "  §6★ 无伤伏龙" : "";
-            player.sendSystemMessage(Component.literal(
-                    "§b霜天试炼碑 §8· §f累计讨伐 " + totalClears + " 次  §7|  §f最快 §e"
-                            + String.format(java.util.Locale.ROOT, "%.1fs", secs) + "  §7|  §f最高照返/雷返 §b"
-                            + bestParries + " 次" + medal));
+            Component medal = clearedNoHit ? Component.translatable("altar.jixue.medal") : Component.empty();
+            player.sendSystemMessage(Component.translatable("altar.jixue.record",
+                    totalClears, String.format(java.util.Locale.ROOT, "%.1fs", secs), bestParries, medal));
         }
 
         public void recordVictory(int durationTicks, int parries, boolean noHit) {
@@ -654,9 +735,9 @@ public final class ModBlocks {
                 WhiteDragon dragon = Jixue.find(server, Vec3.atCenterOf(pos));
                 if (dragon != null && dragon.usePylon(server, sp, pe))
                     return InteractionResult.SUCCESS;
-                sp.sendOverlayMessage(Component.literal(pe.isCharged()
-                        ? "§b引雷镇龙碑  §7·  §e已充能（剩余 " + (pe.chargeTicks / 20) + " 秒）— 潜行鸣碑引龙穿过双碑可锁龙！"
-                        : "§b引雷镇龙碑  §7·  §f引诱白龙落雷劈中此碑以充能点亮。"));
+                sp.sendOverlayMessage(pe.isCharged()
+                        ? Component.translatable("altar.jixue.charged", pe.chargeTicks / 20)
+                        : Component.translatable("altar.jixue.empty"));
             }
             return InteractionResult.SUCCESS;
         }
@@ -802,6 +883,12 @@ public final class ModBlocks {
                     box(3, 2, 3, 13, 4, 13),
                     box(5, 4, 5, 11, 9, 11),
                     box(2, 9, 2, 14, 11, 14)));
+            registerDefaultState(stateDefinition.any().setValue(BLESSED, false));
+        }
+
+        @Override
+        protected void createBlockStateDefinition(StateDefinition.Builder<Block, BlockState> builder) {
+            builder.add(BLESSED);
         }
 
         @Override

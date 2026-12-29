@@ -3,9 +3,9 @@ from pathlib import Path
 
 GROUPS = {
     "hud": {"BossHud", "BossAtmosphere", "CameraImpulse", "Presentation"},
-    "combat": {"CombatMechanics", "BossConfig", "DragonTerrain", "TerrainTest"},
+    "combat": {"Battle", "AttackCycle", "AttackTest", "CombatDirector", "DirectorTest", "MoveSpec", "CombatMechanics", "BossConfig", "DragonTerrain", "TerrainTest"},
     "flight": {"BodyFlow", "PursuitPath", "MotionTrack", "FlightTest", "MotionStorageTest"},
-    "fx": {"FrostArt", "FrostFloor", "EclipseIce", "JixueRenderers", "DragonPalette", "VoxelDraw", "IrisCompat"},
+    "fx": {"FrostGeometry", "FrostAftermath", "FrostCourt", "StormClouds", "FrostArt", "FrostFloor", "EclipseIce", "JixueRenderers", "SentinelModel", "SentinelTest", "DragonPalette", "VoxelDraw", "IrisCompat"},
 }
 
 def select(request, changed):
@@ -15,6 +15,10 @@ def select(request, changed):
     for name in changed:
         path = Path(name)
         group = next((g for g, files in GROUPS.items() if path.stem in files), None)
+        if group is None and "moves" in path.parts:
+            group = "combat"
+        if group is None and "client" in path.parts:
+            group = "fx"
         if path.suffix != ".java" or group is None:
             return "full"
         scopes.add(group)

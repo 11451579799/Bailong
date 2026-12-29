@@ -152,6 +152,35 @@ final class Flight {
             return shifted;
         }
 
+        // Only the extracted client frame is touched. Rotate all skull children
+        // around the same socket, then taper the transform along the front rings.
+        void react(float kick, float arch) {
+            Vector3f pivot = joint(this, HEAD, HEAD);
+            Vector3f forward = skullForward(this), up = skullUp(this);
+            Vector3f axis = forward.cross(up, new Vector3f()).normalize();
+            Quaternionf turn = new Quaternionf(), rot = new Quaternionf();
+            Vector3f point = new Vector3f();
+            for (int i = 0, k = 0; i < PARTS; i++, k += STRIDE) {
+                int ring = i <= 6 || i == HEAD ? 0 : attach[i];
+                if (ring >= 34)
+                    continue;
+                float weight = (float) Presentation.smooth(1 - ring / 14.);
+                float archWeight = (float) Math.sin(Math.PI * ring / 34.);
+                float hit = kick * weight;
+                turn.rotationAxis(hit * .19f, axis).rotateY(.095f * hit);
+                point.set(x(i), y(i), z(i)).sub(pivot).rotate(turn).add(pivot)
+                        .fma(.53f * hit * scale, up).fma(-.61f * hit * scale, forward);
+                data[k] = point.x;
+                data[k + 1] = point.y + archWeight * archWeight * arch * scale;
+                data[k + 2] = point.z;
+                rotation(i, rot).premul(turn);
+                data[k + 3] = rot.x;
+                data[k + 4] = rot.y;
+                data[k + 5] = rot.z;
+                data[k + 6] = rot.w;
+            }
+        }
+
         RenderPose settle(RenderPose rest, float t) {
             if (t <= 0) return this;
             if (t >= 1) return rest;
@@ -2083,12 +2112,15 @@ final class Flight {
             coil = lungeCast ? castBlend * coil(clk) : 0f;
             // Set the crest and shoulders early, then release in the original hit window.
             windup = move != null ? castBlend * smoother((clk + 21f) / 12f) * smoother((2f - clk) / 4f) : 0f;
+            if (move == Move.SKYFALL || move == Move.REBOUND)
+                windup = castBlend * smoother((clk + move.wind) / 16f) * smoother((3f - clk) / 6f);
             float calm = tier == 1 && posture == 0 && move == null && !engaged ? 1f : 0f;
             restLid += (calm - restLid) * (1f - (float) Math.exp(-dt * (calm > 0f ? .17f : (engaged ? .72f : .48f))));
             float inhale = move == Move.FROST || move == Move.THUNDER || move == Move.ECLIPSE || move == Move.STAR
-                    || move == Move.PETAL ? windup : 0f;
+                    || move == Move.PETAL || move == Move.REBOUND || move == Move.SKYFALL ? windup : 0f;
             chest = Math.max(inhale, ceremony);
             claw = move == Move.WAVE ? clawBeat(clk) + clawBeat(clk - 22f)
+                    : move == Move.SKYFALL ? clawBeat(clk - Battle.SKY_IMPACT)
                     : move == Move.ECLIPSE ? clawBeat(clk - 48f) : 0f;
             recovery = move != null ? castBlend * tuckWindow(clk - move.duration(), -3f, 3f, 13f) : 0f;
             movePitch = 0f;
@@ -2098,6 +2130,16 @@ final class Flight {
             spineRipple = 0f;
             if (windup > 0f) {
                 switch (move) {
+                case SKYFALL -> {
+                    moveRoll = -.53f * windup;
+                    movePitch = -.32f * windup;
+                    spineRipple = 1.4f * windup;
+                }
+                case REBOUND -> movePitch = -.46f * windup;
+                case CYCLONE -> {
+                    moveRoll = .64f * windup;
+                    moveYaw = 34 * windup;
+                }
                 case RING -> {
                     moveRoll = (-.38f - .14f * combat) * windup;
                     movePitch = (-.10f - .08f * combat) * windup;
@@ -2127,6 +2169,17 @@ final class Flight {
             }
             if (move != null && !isTail && clk >= 0f) {
                 switch (move) {
+                case SKYFALL -> {
+                    moveStreamline = tuckWindow(clk, 0f, 5f, 17f);
+                    movePitch = .78f * moveStreamline - .28f * pulseBell(clk, 20, 5, 10);
+                    spineRipple = 1.85f * pulseBell(clk, 16, 6, 14);
+                }
+                case REBOUND, CYCLONE -> {
+                    float snap = pulseBell(clk, 2, 3, 6);
+                    movePitch = .45f * snap;
+                    moveRoll = move == Move.CYCLONE ? -.8f * snap : 0;
+                    spineRipple = 1.6f * snap;
+                }
                 case DASH -> {
                     float burst = smoother(clk / 2f) * smoother(1f - clk / 14f);
                     movePitch = (0.30f + 0.08f * combat) * burst;
@@ -2226,7 +2279,7 @@ final class Flight {
             float drive = driveSpring.step(thrust, thrust > driveSpring.val ? 0.44f : 0.11f, dt);
             moveDashActive = (move == Move.DASH && clk >= 0f) ? moveStreamline : 0f;
             // These poses tuck the limbs without borrowing the dash acceleration and corkscrew.
-            specialTuck = move == Move.LANCE || move == Move.ECLIPSE ? castBlend * moveStreamline : 0f;
+            specialTuck = move == Move.LANCE || move == Move.SKYFALL || move == Move.ECLIPSE ? castBlend * moveStreamline : 0f;
             flying = Math.min(1f, Math.max(drive, moveDashActive)) * (1f - action);
 
             float yawRate = yawSpring.vel;

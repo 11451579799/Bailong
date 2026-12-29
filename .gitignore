@@ -24,7 +24,7 @@ Thumbs.db
 .idea/
 .vscode/
 
-# Only the standalone white dragon inputs belong to this repository.
+# Editable model inputs used by the build.
 /art/*
 !/art/src/
 !/art/work/
@@ -38,3 +38,6 @@ Thumbs.db
 !/art/work/dragon.json
 !/art/work/uv.json
 !/art/work/flight.bin
+!/art/src/form.py
+!/art/src/sentinel.py
+!/art/work/frost_sentinel.bbmodel

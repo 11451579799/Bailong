@@ -19,8 +19,8 @@ import verify
 CACHE = ROOT / "build/dev"
 STATE = CACHE / "state.json"
 LOG = CACHE / "latest.log"
-CLIENT = {"BossAtmosphere", "BossHud", "CameraImpulse", "EclipseIce", "FrostArt", "StormClouds",
-          "FrostFloor", "IrisCompat", "JixueClient", "JixueRenderers", "PlanScreen", "VoxelDraw"}
+CLIENT = {"BossMusic", "StormHorizon", "BossAtmosphere", "BossHud", "CameraImpulse", "EclipseIce", "FrostArt", "StormClouds",
+          "FrostFloor", "IrisCompat", "JixueClient", "JixueRenderers", "SentinelModel", "FrostGeometry", "FrostAftermath", "FrostCourt", "VoxelDraw"}
 
 def digest(path):
     if not path.is_file():
@@ -36,7 +36,8 @@ def snapshot(build):
     files = [*Path("src").rglob("*.java"), *Path("test").rglob("*.java"),
              *tree(Path("resources")), *Path("art/src/materials").glob("*.py"),
              *map(Path, ("BossEnv.py", "build.py", "tools/dev.py", "tools/verify.py",
-                         "art/src/content_pack.py", "art/src/dragon_colors.py", "art/src/flight_storage.py", "art/src/form.py",
+                         "art/src/content_pack.py", "art/src/sentinel.py", "art/work/frost_sentinel.bbmodel",
+                         "art/src/dragon_colors.py", "art/src/flight_storage.py", "art/src/form.py",
                          "art/work/flight.bin", "art/work/dragon.json", "art/work/uv.json"))]
     inputs = {f.as_posix(): digest(f) for f in files}
     libs = build.classpath() + [build.fab(), build.jdk.parent / "release"]
@@ -57,7 +58,7 @@ def execute(args, temp):
     changed = {k for k in inputs.keys() | previous.keys() if inputs.get(k) != previous.get(k)}
     common, client = [], []
     for p in sorted(Path("src").rglob("*.java")):
-        (client if p.stem in CLIENT or "mixin" in p.parts else common).append(p)
+        (client if p.stem in CLIENT or {"client", "mixin"}.intersection(p.parts) else common).append(p)
     files = {key: CACHE / (key + ".zip") for key in ("common", "client", "models", "motion", "assets", "tests")}
     files["jar"] = build.jar
     for style in build.dragon_colors.TITLES:
@@ -80,8 +81,9 @@ def execute(args, temp):
         "art/src/dragon_colors.py", "art/src/form.py", "art/work/dragon.json", "art/work/uv.json", "@parts"
     } for k in changed) or bool(invalid - {"common", "client", "tests", "jar", "motion", "assets"})
     motion = force or "motion" in invalid or bool(changed & {"art/work/flight.bin", "art/src/flight_storage.py"})
-    assets = force or "assets" in invalid or any(k.startswith("resources/") or k == "art/src/content_pack.py"
-                                               for k in changed)
+    assets = force or "assets" in invalid or any(k.startswith("resources/") or k in {
+        "art/src/content_pack.py", "art/src/sentinel.py", "art/work/frost_sentinel.bbmodel"
+    } for k in changed)
     tests = render or "tests" in invalid or any(k.startswith("test/") for k in changed)
     staged = {}
     def compile_group(name, sources, extra=()):

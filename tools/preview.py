@@ -1,5 +1,6 @@
 """Run multiple trusted local command plans in a single isolated Fabric world."""
 import argparse
+import os
 from pathlib import Path
 import re
 import shutil
@@ -100,7 +101,8 @@ def main():
         shutil.copyfile(b.jar, mods/"jixue.jar")
         shutil.copyfile(b.fab(), mods/"fabric-api.jar")
         (game/"plan.txt").write_text("\n".join(commands), encoding="utf8")
-        distance = 10 if any(c.startswith(("REVEAL ", "CIRCUIT ", "BREACH ")) for c in commands) else 6
+        mix = any(c.startswith("MIX ") for c in commands)
+        distance = 10 if any(c.startswith(("STAGE ", "REVEAL ", "CIRCUIT ", "BREACH ")) for c in commands) else 6
         (game/"options.txt").write_text(f"""version:5136
 guiScale:3
 pauseOnLostFocus:false
@@ -114,7 +116,9 @@ enableVsync:false
 inactivityFpsLimit:"minimized"
 maxFps:70
 maxFpsLowPower:45
-soundCategory_master:0.0
+soundCategory_master:{1.0 if mix else 0.0}
+soundCategory_music:1.0
+soundCategory_record:1.0
 lang:zh_cn
 """, encoding="utf8")
         cmd = [b.binary("java"), "-XX:ActiveProcessorCount=4" if args.shader else "-XX:ActiveProcessorCount=6", "-Xmx3100m", "-Dfile.encoding=UTF-8",
@@ -131,13 +135,13 @@ lang:zh_cn
         if args.timing_only:
             cmd.insert(1, "-Djixue.preview.timingOnly=true")
         with log.open("wb") as stream:
-            proc = subprocess.run(cmd, cwd=game, stdout=stream, stderr=subprocess.STDOUT, timeout=300 if any(c.split()[0] in RECORDINGS for c in commands) else 180)
+            proc = subprocess.run(cmd, cwd=game, env=dict(os.environ, ALSOFT_DRIVERS="null") if mix else None, stdout=stream, stderr=subprocess.STDOUT, timeout=300 if any(c.split()[0] in RECORDINGS for c in commands) else 180)
         output = log.read_text("utf8", errors="replace")
         if proc.returncode or "JIXUE_PREVIEW_PASS" not in output:
             print("\n".join(output.splitlines()[-15:]))
             sys.exit(f"Preview failed (exit {proc.returncode}). See {log}")
         for line in output.splitlines():
-            if any(tag in line for tag in ("DUEL_PASS", "RELIC_PASS", "RUINS_PASS", "SCALE_PASS", "SUMMON_PASS")):
+            if any(tag in line for tag in ("DUEL_PASS", "RELIC_PASS", "RUINS_PASS", "SCALE_PASS", "SUMMON_PASS", "MIX_PASS")):
                 print(line.split("]: ")[-1])
         print("World", "reused" if "JIXUE_WORLD_REUSE" in output else "created")
         for frame in frames:

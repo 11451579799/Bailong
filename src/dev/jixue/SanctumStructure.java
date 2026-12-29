@@ -51,7 +51,7 @@ final class SanctumStructure extends Structure {
     }
 
     private static final class Terrace extends StructurePiece {
-        private static final int EXTENT = 17, DEPTH = 8;
+        private static final int EXTENT = 56, DEPTH = 8;
 
         Terrace(BlockPos center) {
             super(PIECE, 0, BoundingBox.fromCorners(center.offset(-EXTENT, -DEPTH, -EXTENT),
@@ -71,8 +71,8 @@ final class SanctumStructure extends Structure {
         public void postProcess(WorldGenLevel level, StructureManager manager, ChunkGenerator generator,
                 RandomSource random, BoundingBox clip, ChunkPos chunk, BlockPos pivot) {
             var box = getBoundingBox();
-            CloudseaSanctum.build(level, new BlockPos(box.minX() + EXTENT, box.minY() + DEPTH,
-                    box.minZ() + EXTENT), clip);
+            CloudseaSanctum.build(level, new BlockPos(box.getCenter().getX(), box.minY() + DEPTH,
+                    box.getCenter().getZ()), clip);
         }
     }
 }

@@ -1,84 +1,26 @@
 package dev.jixue;
 
-import java.util.Locale;
+import dev.jixue.moves.MoveSpec;
 
 final class Battle {
     static final int HAIL_REPEAT = 12;
 
     enum Move {
-        TAIL("扫冰摆尾", 45, 11),
-        FROST("亢龙扫息", 30, 9), DASH("雷爪掠袭", 32, 12),
-        HAIL("落雷冰霰", 36, 10), RING("盘龙雷涡", 34, 11),
-        WAVE("裂冰爪震", 34, 8),
-        STAR("亢宿六雷", 38, 9),
-        LANCE("雷牙双噬", 30, 11),
-        THUNDER("亢首召雷", 34, 8),
-        PETAL("照鉴雷环", 40, 10),
-        ECLIPSE("亢龙天劫", 46, 11);
+        TAIL, FROST, DASH, HAIL, RING, WAVE, STAR, LANCE, THUNDER, PETAL, ECLIPSE, SKYFALL, CYCLONE, REBOUND;
 
-        final String title;
-        final int wind, damage;
+        final MoveSpec spec = MoveSpec.valueOf(name());
+        final String title = "move.jixue." + name().toLowerCase(java.util.Locale.ROOT);
+        final int wind = spec.wind, damage = spec.damage;
 
-        boolean lowPass() {
-            return this == DASH || this == LANCE || this == WAVE || this == TAIL;
-        }
-
-        int duration() {
-            return switch (this) {
-            case FROST -> 18;
-            case TAIL -> 19;
-            case DASH -> 14;
-            case HAIL -> 16;
-            case RING -> 20;
-            case STAR, PETAL -> 28;
-            case LANCE -> 32;
-            case THUNDER -> 33;
-            case WAVE -> 45;
-            case ECLIPSE -> AFTERSHOCK + 6;
-            };
-        }
-
-        int tier() {
-            return switch (this) {
-            case THUNDER, STAR, LANCE -> 2;
-            case ECLIPSE, PETAL -> 3;
-            default -> 1;
-            };
-        }
-
-        boolean pulse(int age) {
-            return age == 0 || switch (this) {
-            case DASH, RING -> age == 10;
-            case HAIL -> age == HAIL_REPEAT;
-            case LANCE -> age == 12 || age == RETURN_BITE || age == 28;
-            case THUNDER -> age == 15 || age == 30;
-            case STAR, PETAL -> age == SECOND_BLOOM;
-            case WAVE -> age == SECOND_CLAW;
-            case ECLIPSE -> age == 24 || age == SLAM || age == AFTERSHOCK;
-            default -> false;
-            };
-        }
-
-        Move(String title, int wind, int damage) {
-            this.title = title;
-            this.wind = wind;
-            this.damage = damage;
-        }
+        boolean lowPass() { return spec.lowPass; }
+        int duration() { return spec.duration; }
+        int tier() { return spec.tier; }
+        boolean pulse(int age) { return spec.pulse(age); }
 
         private static final Move[] BY_ID = values();
 
         static Move fromCast(int id) {
             return id > 0 && id <= BY_ID.length ? BY_ID[id - 1] : null;
-        }
-
-        static Move only(String token) {
-            if (token == null || token.length() > 24)
-                return null;
-            try {
-                return valueOf(token.strip().toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException e) {
-                return null;
-            }
         }
     }
 
@@ -88,68 +30,13 @@ final class Battle {
 
     record State(int phase, int bossHealth, int playerHealth, int range, int party, boolean blocking,
             int speed, int incoming, Move last, boolean lastHit) {
-        String instruction() {
-            return """
-                    Pick the next fair move for a Kang-Jin Loong inspired white frost-lightning celestial dragon boss in Minecraft.
-                    Return exactly one uppercase word, no punctuation: TAIL, RING, FROST, DASH, HAIL, WAVE, STAR, LANCE, THUNDER, PETAL or ECLIPSE.
-                    Favor regal aerial sorcery and dragon martial arts: THUNDER, STAR, HAIL, PETAL, sweeping FROST breath, claw slam WAVE, storm vortex RING, and TAIL sweep.
-                    Use DASH and LANCE sparingly as occasional diving talon-swoop accents or obstacle breaches rather than repeating ramming charges.
-                    TAIL swoops low for a 3-to-15 block tail whip across the surface (dodge by jumping or shield parry). FROST sweeps a 22-block dragon breath beam laterally (-26 to +26 deg, dodge by flanking or jumping).
-                    DASH performs a rare high-speed diving talon-rake followed by a trailing lightning wake. HAIL calls delayed sky-lightning and icicle strikes onto predicted target positions (twice in phase 2+).
-                    RING whips in a tight rapid whirlwind vortex blasting 3.25 to 12 blocks around the head. WAVE dives twice to slam its claws into the arena, sending two expanding shockwaves.
-                    Starting in phase 2, LANCE performs an occasional double aerial thunder-rake leaving erupting lightning wake marks, STAR rotates six constellation lightning rays twice, and THUNDER drops three tracking sky-lightning pillars.
-                    In phase 3, PETAL blooms inner then outer lightning rings, and ECLIPSE follows an inner/outer thunder sequence with a dive-slam shockwave and delayed lightning on six ground fractures.
-                    Avoid repeating the last move. Adapt to movement and the last outcome. Current numeric snapshot:
-                    """
-                    + "phase=" + phase + "/3 bossPct=" + bossHealth + " targetPct=" + playerHealth + " distance="
-                    + range +
-                    " nearbyPlayers=" + party + " shield=" + blocking + " movementTenthsPerSecond=" + speed +
-                    " recentDamageToBoss=" + incoming + " previous=" + last + " previousHit=" + lastHit;
-        }
-
         // Only observed movement matters. A bow, a meal and an idle player look alike.
         boolean openLane(boolean visible, boolean circling, boolean retreating) {
             return visible && range <= 21 && !circling && (retreating || speed <= 10 + 5 * phase);
         }
 
         Move local(int turn) {
-            return choose(turn, null, false, false);
-        }
-
-        // Vary priorities within a narrow band. Sustained behaviour outweighs the variation.
-        Move choose(int turn, Move recent, boolean circling, boolean fleeing) {
-            Move best = Move.HAIL;
-            int high = Integer.MIN_VALUE;
-            for (Move m : Move.BY_ID) {
-                if (!suitable(m) || m == Move.ECLIPSE || needsSky() && m.lowPass())
-                    continue;
-                int score = switch (m) {
-                case FROST -> circling ? 40 : range <= 17 ? 21 : 17;
-                case TAIL -> range <= 11 ? 22 : 10;
-                case RING -> incoming > 8 || range <= 6 ? 36 : speed < 12 && range >= 14 ? 17 : 11;
-                case HAIL -> party > 1 || range > 16 ? 24 : 10;
-                case DASH -> fleeing || playerHealth < 28 && range > 12 ? 33 : -2;
-                case WAVE -> range < 6 || blocking ? 31 : phase >= 2 && range <= 13 ? 24 : 13;
-                case LANCE -> incoming > 12 && range > 11 ? 28 : 6;
-                case THUNDER -> speed > 42 && !circling ? 29 : 14;
-                case STAR -> circling ? 32 : 18;
-                case PETAL -> speed < 15 ? 23 : 15;
-                default -> 0;
-                };
-                if (m == recent)
-                    score -= 17;
-                if ((m == Move.DASH || m == Move.LANCE)
-                        && (last == Move.DASH || last == Move.LANCE || recent == Move.DASH || recent == Move.LANCE))
-                    score -= 45;
-                score += Math.floorMod(Integer.rotateLeft((turn + 31 * m.ordinal()) * 0x9e3779b9, 13), 17);
-                if (turn == 0 && m == Move.FROST && range >= 6 && range <= 16)
-                    score += 18;
-                if (score > high) {
-                    high = score;
-                    best = m;
-                }
-            }
-            return best;
+            return new CombatDirector().choose(this, turn, false, false, false);
         }
 
         // A committed follow-up still resolves. After the whole pass, open a
@@ -159,17 +46,7 @@ final class Battle {
         }
 
         boolean suitable(Move m) {
-            return m != null && m != last && m.tier() <= phase && switch (m) {
-            case TAIL -> range >= 3 && range <= 15;
-            case RING -> range >= 3 && range <= 23;
-            case FROST -> range <= 22;
-            case DASH -> range >= 4 && range <= 24;
-            case HAIL -> true;
-            case THUNDER, PETAL, ECLIPSE -> true;
-            case STAR -> range <= 22;
-            case WAVE -> range <= 22;
-            case LANCE -> range >= 5 && range <= 20;
-            };
+            return m != null && m != last && m.tier() <= phase && m.spec.inRange(range);
         }
     }
 
@@ -296,52 +173,70 @@ final class Battle {
 
     static final int STORM_INTERVAL = 480;
 
+    static final float WARD_FRACTION = .14F;
+
+    static final int SKY_IMPACT = 16, DOME_WIND = 150, DOME_RAIN = 70;
+    static final int DOME_TICKS = DOME_WIND + DOME_RAIN;
+
+    static float wardHealth(float hp, float max, boolean duel) {
+        return duel ? hp : Math.max(hp, max * WARD_FRACTION);
+    }
+
+    static int nextPhase(int current, float ratio) {
+        return Math.min(current + 1, phase(ratio));
+    }
+
     static boolean lastStand(float ratio) {
-        return ratio > 0 && ratio <= .14F;
+        return ratio > 0 && ratio <= WARD_FRACTION;
     }
 
     /** Phase- and difficulty-scaled telegraph windup duration (crisper in P2/P3 and Ascended mode). */
     static int windupTicks(Move move, int phase, boolean ascended) {
-        if (move == Move.ECLIPSE)
-            return -OPEN_EYE + (ascended ? 6 : 10);
-        int base = move == Move.TAIL ? Math.max(28, move.wind - 5 * (phase - 1))
-                : Math.max(16, move.wind - 4 * (phase - 1));
-        return ascended ? Math.max(14, (int) Math.round(base * 0.85)) : base;
+        return move.spec.windup(phase, ascended);
     }
 
     enum Link { OPEN, PRESS, FENCE, STRIKE, INTERCEPT, LANDING, RETURN, FUNNEL, STORM, SWEEP, HEAVY, DUEL, LURE }
 
     /** Decide on contact, then check range and cover again before committing the next cast. */
     static final class Chain {
-        private Move current, lastOpener, lastSpell, lastPass;
+        final CombatDirector director = new CombatDirector();
+        private Move current, lastPass, scripted;
+        private boolean ascended, respite;
+
+        void script(Move opener) { scripted = opener; }
+        void difficulty(boolean ascended) { this.ascended = ascended; }
         private Link step = Link.OPEN, queued = Link.OPEN;
-        private boolean assisted, punished;
+        private boolean punished;
         private int depth, phase, spells, passes;
 
         void reset() {
-            current = lastOpener = lastSpell = lastPass = null;
+            director.reset();
+            resetLinks();
+        }
+
+        void resetLinks() {
+            current = lastPass = null;
             spells = passes = 0;
             depth = phase = 0;
             step = queued = Link.OPEN;
-            assisted = punished = false;
+            respite = punished = false;
         }
 
-        boolean assisted() { return assisted; }
         boolean pending() { return queued != Link.OPEN; }
         Link step() { return step; }
 
         Move lure(int tier) {
-            reset();
+            resetLinks();
             phase = tier;
             depth = passes = 1;
             step = Link.LURE;
-            return current = lastPass = lastOpener = Move.DASH;
+            return current = lastPass = Move.DASH;
         }
 
         // The first challenge is independent of the optional STAR -> PETAL pursuit.
         // Once committed, breaking the cast spends it just like a successful dodge.
         Move challenge() {
-            reset();
+            resetLinks();
             phase = 3;
             step = Link.STORM;
             depth = 1;
@@ -353,8 +248,15 @@ final class Battle {
                 queued = Link.OPEN;
         }
 
+        Move special(Move move, int tier) {
+            resetLinks();
+            phase = tier;
+            depth = 1;
+            return current = move;
+        }
+
         Move duel(State s, int beat) {
-            reset();
+            resetLinks();
             phase = 3;
             step = Link.DUEL;
             depth = 1;
@@ -374,6 +276,15 @@ final class Battle {
         }
 
         void finish(boolean hit, boolean countered, boolean frosted, boolean escaped, boolean openLane) {
+            resolve(hit, countered, frosted, escaped, openLane);
+            if (current != null) {
+                respite = director.finish(current, hit, punished, ascended);
+                if (respite)
+                    queued = Link.OPEN;
+            }
+        }
+
+        private void resolve(boolean hit, boolean countered, boolean frosted, boolean escaped, boolean openLane) {
             punished = countered || step == Link.LURE && !hit;
             queued = Link.OPEN;
             if (punished || depth >= 3 || passes >= 2 || current == null
@@ -417,11 +328,13 @@ final class Battle {
             if (punished)
                 return 35;
             if (step == Link.DUEL)
-                return current == Move.DASH ? 38 : 28;
+                return current == Move.DASH ? 26 : 14;
+            if (respite && current != Move.ECLIPSE)
+                return ascended ? 35 : 40;
             if (step == Link.HEAVY)
                 return ascended ? 35 : 40;
             int base = switch (current) {
-            case ECLIPSE -> 52;
+            case ECLIPSE, SKYFALL -> 52;
             case DASH, LANCE, TAIL, WAVE -> 33;
             default -> depth >= 2 ? 29 : 0;
             };
@@ -433,7 +346,7 @@ final class Battle {
             if (current == null || rest(ascended) > 0)
                 return 0;
             if (pending())
-                return 2;
+                return ascended && phase == 3 ? 1 : 2;
             // Count the quiet frames after the last pulse towards the turn, not on top of it.
             return Math.max(3, 16 - phase * 2 - (ascended ? 3 : 0) - followThrough());
         }
@@ -443,7 +356,7 @@ final class Battle {
             return switch (step) {
             case OPEN, STORM -> base;
             case LURE -> 38;
-            case DUEL -> current == Move.DASH ? 36 : Math.max(base, 26);
+            case DUEL -> current == Move.DASH ? 32 : Math.clamp(base, 18, 23);
             case PRESS -> Math.min(base, 24 - phase - (ascended ? 2 : 0));
             case FENCE, STRIKE -> Math.min(base, ascended ? 13 : 16);
             case FUNNEL -> Math.min(base, 19);
@@ -455,10 +368,12 @@ final class Battle {
 
         Move next(State s, int turn, Move suggestion, boolean transition, boolean obstacle, boolean pillar,
                 boolean shielding, boolean circling, boolean fleeing) {
+            if (suggestion == null)
+                suggestion = scripted;
             if (transition || s.phase != phase)
-                reset();
+                resetLinks();
             phase = s.phase;
-            assisted = punished = false;
+            respite = punished = false;
             step = queued;
             if (step == Link.PRESS && !s.openLane(!obstacle, circling, fleeing))
                 step = Link.OPEN;
@@ -480,14 +395,16 @@ final class Battle {
                     step = Link.OPEN;
                     pick = null;
                 }
-            } else if (shielding) {
+            } else if (shielding && (step != Link.OPEN || s.last == null)) {
                 boolean counter = step == Link.LANDING || !s.needsSky();
                 step = Link.OPEN;
-                pick = counter && s.suitable(Move.WAVE) ? Move.WAVE : phase >= 2 ? Move.THUNDER : Move.HAIL;
+                Move answer = counter && s.suitable(Move.WAVE) ? Move.WAVE : phase >= 2 ? Move.THUNDER : Move.HAIL;
+                if (s.suitable(answer))
+                    pick = answer;
             } else if (step != Link.OPEN) {
                 pick = switch (step) {
                 case PRESS -> (current == Move.RING || current == Move.HAIL) && s.range >= 5 && s.range <= 17
-                        ? Move.FROST : current == Move.HAIL ? Move.THUNDER : Move.HAIL;
+                        ? Move.FROST : current == Move.HAIL ? phase >= 2 ? Move.THUNDER : Move.DASH : Move.HAIL;
                 case FENCE -> Move.HAIL;
                 case STRIKE -> Move.THUNDER;
                 case INTERCEPT -> Move.DASH;
@@ -505,7 +422,7 @@ final class Battle {
             }
             if (pick == null) {
                 if (transition && phase >= 2)
-                    pick = phase == 2 ? Move.THUNDER : Move.STAR;
+                    pick = phase == 2 ? Move.SKYFALL : Move.STAR;
                 else if (spells >= 3 && s.range <= 24) {
                     // A player with no bow or pylons should still get a pass.
                     // Vary the approach, preserving a full windup and escape lane.
@@ -514,20 +431,15 @@ final class Battle {
                             : s.range <= 22 && lastPass != Move.WAVE && !fleeing ? Move.WAVE
                             : phase >= 2 && lastPass == Move.DASH && s.range <= 20 ? Move.LANCE : Move.DASH;
                 } else if (s.suitable(suggestion) && suggestion != Move.ECLIPSE && !(s.needsSky() && suggestion.lowPass())) {
-                    assisted = true;
                     pick = suggestion;
                 } else
-                    pick = s.choose(turn, s.needsSky() ? lastSpell : lastOpener, circling, fleeing);
-            }
-            if (step == Link.OPEN) {
-                lastOpener = pick;
+                    pick = director.choose(s, turn, circling, fleeing, ascended);
             }
             if (pick.lowPass() || pick == Move.ECLIPSE) {
                 if (passes++ == 0)
                     lastPass = pick;
                 spells = 0;
             } else {
-                lastSpell = pick;
                 spells++;
                 passes = 0;
             }

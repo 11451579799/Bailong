@@ -6,7 +6,8 @@ import net.minecraft.core.particles.BlockParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.server.level.ServerLevel;
-import net.minecraft.sounds.SoundEvents;
+import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.effect.MobEffect;
 import net.minecraft.world.effect.MobEffectCategory;
 import net.minecraft.world.effect.MobEffectInstance;
@@ -27,6 +28,9 @@ public final class ModEffects {
             new JixueEffect(MobEffectCategory.HARMFUL, 0x64E6FF)
                     .addAttributeModifier(Attributes.MOVEMENT_SPEED, Jixue.id("effect.frost_mark"), -0.12,
                             AttributeModifier.Operation.ADD_MULTIPLIED_TOTAL));
+
+    public static final Holder<MobEffect> LEGACY = register("snow_blessing",
+            new JixueEffect(MobEffectCategory.BENEFICIAL, 0xA5F7EA));
 
     public static final Holder<MobEffect> STORM_RESONANCE = register("storm_resonance",
             new JixueEffect(MobEffectCategory.BENEFICIAL, 0xFFE47A)
@@ -78,6 +82,8 @@ public final class ModEffects {
             return 0F;
         int stacks = mark.getAmplifier() + 1;
         target.removeEffect(FROST_MARK);
+        if (attacker instanceof ServerPlayer p && Charms.wears(p, ModItems.THUNDER_SEAL))
+            p.addEffect(new MobEffectInstance(MobEffects.SPEED, 50, 1));
         float burst = CombatMechanics.frostShatterDamage(baseBonus, stacks);
         var src = attacker != null ? level.damageSources().mobAttack(attacker) : level.damageSources().lightningBolt();
         target.hurtServer(level, src, burst);
@@ -85,9 +91,7 @@ public final class ModEffects {
         level.sendParticles(ICE_SHARD, x, y, z, 10 + stacks * 3, 0.45, 0.35, 0.45, 0.12);
         level.sendParticles(ParticleTypes.ELECTRIC_SPARK, x, y, z, 10 + stacks * 3, 0.5, 0.4, 0.5, 0.10);
         level.sendParticles(ParticleTypes.END_ROD, x, y - .35, z, 3, 0.35, 0.18, 0.35, 0.04);
-        level.playSound(null, x, y, z, SoundEvents.LIGHTNING_BOLT_IMPACT, target.getSoundSource(), 0.72F, 1.42F);
-        level.playSound(null, x, y, z, SoundEvents.GLASS.breakSound().map(Holder::value)
-                .orElse(SoundEvents.AMETHYST_BLOCK_CHIME), target.getSoundSource(), 0.85F, 1.35F);
+        level.playSound(null, x, y, z, BossSounds.FROST_SHATTER, target.getSoundSource(), 1F, 1F);
         return burst;
     }
 

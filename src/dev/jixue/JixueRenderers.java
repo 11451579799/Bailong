@@ -122,6 +122,66 @@ final class JixueRenderers {
     // Entity Renderers: SkyPearlEntity & StormWispEntity
     // -------------------------------------------------------------------------
 
+    static final class SentinelState extends EntityRenderState {
+        int beat, clip;
+        float yaw, time, frame, step, stride;
+    }
+
+    static final class SentinelRenderer extends EntityRenderer<FrostSentinel, SentinelState> {
+        SentinelRenderer(EntityRendererProvider.Context ctx) { super(ctx); }
+        @Override public SentinelState createRenderState() { return new SentinelState(); }
+
+        @Override public void extractRenderState(FrostSentinel mob, SentinelState s, float partial) {
+            super.extractRenderState(mob, s, partial);
+            s.beat = mob.poseTick();
+            s.yaw = mob.getYRot(partial);
+            s.time = mob.tickCount + partial;
+            s.step = mob.walkAnimation.position(partial) * 2.2F;
+            s.stride = min(1, mob.walkAnimation.speed(partial) * 2);
+            float age = mob.poseAge(partial);
+            if (s.beat == FrostSentinel.STUN) {
+                s.clip = SentinelModel.STUN;
+                s.frame = age;
+            } else {
+                // The server clears POSE on impact. Continue the same clip through recovery.
+                boolean slam = mob.lastAttack() < 0;
+                s.clip = slam ? SentinelModel.SLAM : SentinelModel.SWEEP;
+                s.frame = FrostSentinel.windup(slam) - abs(s.beat)
+                        + (s.beat == 0 ? age : partial);
+                if (mob.lastAttack() == 0 || s.frame >= SentinelModel.LENGTH[s.clip])
+                    s.clip = SentinelModel.IDLE;
+            }
+        }
+
+        @Override public void submit(SentinelState s, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
+            pose.pushPose();
+            pose.rotate(new org.joml.Quaternionf().rotationY((float)toRadians(-s.yaw)));
+            SentinelModel.submit(pose, collector, s);
+            if (s.beat != 0 && s.beat != FrostSentinel.STUN && !IrisCompat.isRenderingShadowPass())
+                collector.submitCustomGeometry(pose, RenderTypes.lightning(), (m, out) -> {
+                    boolean slam = s.beat < 0;
+                    double extent = acos(CombatMechanics.sentinelEdge(slam));
+                    float radius = CombatMechanics.sentinelReach(slam);
+                    int tint = slam ? 0xff5411 : 0x16bfdb;
+                    float charge = s.frame / FrostSentinel.windup(slam);
+                    for (int i = -22; i <= 22; i++) {
+                        float x = radius * (float)sin(i * extent / 22);
+                        float z = radius * (float)cos(i * extent / 22);
+                        if (i % 4 == 0 || abs(i) == 22)
+                            VoxelDraw.box(m, out, x, .085F, z, .074F, .085F, .074F, tint, .78);
+                        if (i == 22) break;
+                        float u = radius * (float)sin((i + 1) * extent / 22);
+                        float v = radius * (float)cos((i + 1) * extent / 22);
+                        VoxelDraw.bar(m, out, x, .06F, z, u, .06F, v, .032F, tint, .72, .72);
+                        VoxelDraw.bar(m, out, x * charge, .08F, z * charge, u * charge, .08F, v * charge,
+                                .018F + .028F * charge, slam ? 0xffb52b : 0x57efff, .76, .76);
+                    }
+                });
+            pose.popPose();
+            super.submit(s, pose, collector, camera);
+        }
+    }
+
     static final class OrbState extends EntityRenderState {
         double age;
         boolean wisp;
@@ -223,7 +283,37 @@ final class JixueRenderers {
         }
     }
 
+    static void ward(PoseStack pose, SubmitNodeCollector collector, float t) {
+        collector.submitCustomGeometry(pose, RenderTypes.lightning(), (m, out) -> {
+            for (int band = -1; band <= 1; band += 2) {
+                double spin = band * t * .014;
+                int tint = band > 0 ? 0x59f7ff : 0xffbe59;
+                ring(m,out,0,2.1F,0,4.9F,.035F,32,band * .54,spin,tint,.65);
+                for (int i = 0; i < 12; i++) {
+                    double a = i * PI / 6 + spin;
+                    float x = (float)sin(a) * 4.9F, z = (float)cos(a) * 4.9F;
+                    float y = 2.1F + band * z * .51F;
+                    octahedron(m,out,x,y,z*.86F,.27F,.54F,a,tint,0xeaffff,.85);
+                }
+            }
+        });
+    }
+
+    private static void blessing(PoseStack pose, SubmitNodeCollector collector, double t) {
+        collector.submitCustomGeometry(pose, RenderTypes.lightning(), (m, out) -> {
+            ring(m, out, .5f, 1.12f, .5f, .91f, .021f, 24, .12, t * .018, 0x76e8d1, .58);
+            ring(m, out, .5f, 1.18f, .5f, .79f, .013f, 12, -.12, -t * .021, 0xffdb91, .64);
+            for (int j = 0; j < 32; j++) {
+                double h = (j * .618 + t * .008) % 1, a = t * .032 + j * 2.4;
+                float r = (float)(.93 - .47 * h + .12 * sin(3 * a));
+                VoxelDraw.box(m, out, .5f + r * (float)cos(a), (float)(.72 + h * 1.55), .5f + r * (float)sin(a),
+                        .026f, .026f, .026f, j % 4 == 0 ? 0xffdf9d : 0xacfff8, sin(h * PI));
+            }
+        });
+    }
+
     static final class AltarState extends BlockEntityRenderState {
+        boolean blessed;
         int ritualTicks;
         boolean ascended;
         double time, rise;
@@ -247,6 +337,7 @@ final class JixueRenderers {
         @Override
         public void extractRenderState(ModBlocks.AltarEntity be, AltarState s, float partial, Vec3 camPos,
                 ModelFeatureRenderer.CrumblingOverlay overlay) {
+            s.blessed = be.getBlockState().getValue(ModBlocks.BLESSED);
             BlockEntityRenderState.extractBase(be, s, overlay);
             s.ritualTicks = be.ritualTicks();
             s.ascended = be.isAscendedRitual();
@@ -258,6 +349,8 @@ final class JixueRenderers {
         public void submit(AltarState s, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
             if (IrisCompat.isRenderingShadowPass())
                 return;
+            if (s.blessed)
+                blessing(pose, collector, s.time);
             double rise = s.rise;
             if (rise >= 0 && rise < RuinLayout.WHEEL_CLOSE + 25)
                 collector.submitCustomGeometry(pose, RenderTypes.lightning(),
@@ -319,6 +412,7 @@ final class JixueRenderers {
     }
 
     static final class TrophyState extends BlockEntityRenderState {
+        boolean blessed;
         double time;
     }
 
@@ -334,6 +428,7 @@ final class JixueRenderers {
         @Override
         public void extractRenderState(ModBlocks.TrophyEntity be, TrophyState s, float partial, Vec3 camPos,
                 ModelFeatureRenderer.CrumblingOverlay overlay) {
+            s.blessed = be.getBlockState().getValue(ModBlocks.BLESSED);
             BlockEntityRenderState.extractBase(be, s, overlay);
             s.time = (be.getLevel() != null ? be.getLevel().getGameTime() : 0L) + partial;
         }
@@ -342,6 +437,8 @@ final class JixueRenderers {
         public void submit(TrophyState s, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
             if (IrisCompat.isRenderingShadowPass())
                 return;
+            if (s.blessed)
+                blessing(pose, collector, s.time);
             float cy = (float) (1.13 + .055 * sin(s.time * .08));
             crystal(pose, collector, cy, .22f, .29f, s.time * .05, 0xBC82FF, 0x66EFE0);
             collector.submitCustomGeometry(pose, RenderTypes.lightning(), (matrix, out) -> {

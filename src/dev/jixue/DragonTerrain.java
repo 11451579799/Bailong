@@ -51,7 +51,11 @@ final class DragonTerrain {
     private long start;
 
     static boolean allowed(ServerLevel level) {
-        return BossConfig.get().terrainDestruction && level.getGameRules().get(GameRules.MOB_GRIEFING);
+        return BossConfig.get().allowWorld(level.getGameRules().get(GameRules.MOB_GRIEFING));
+    }
+
+    static boolean canBreach(ServerLevel level, WhiteDragon dragon) {
+        return allowed(level) || dragon.combatAltar() != null && BossConfig.get().ruinDestruction;
     }
 
     static boolean strong(boolean heavy, double speedSquared) {
@@ -110,13 +114,13 @@ final class DragonTerrain {
         if (block instanceof LiquidBlock || block == Blocks.BEDROCK || block == Blocks.OBSIDIAN ||
                 block == Blocks.BEACON || block == Blocks.END_PORTAL_FRAME || state.is(BlockTags.PORTALS))
             return;
-        boolean masonry = state.is(ModBlocks.SEAL_MASONRY);
+        boolean masonry = ModBlocks.isRuinBlock(state);
         if (masonry) {
             BlockPos altar = dragon.combatAltar();
             if (strong && altar != null && RuinLayout.fragileWall(x - altar.getX(), y - altar.getY(), z - altar.getZ()))
                 breakMasonry(level, dragon, altar, cursor, state);
             return;
-        } else if (!eligible(state.is(BlockTags.DRAGON_IMMUNE), state.hasBlockEntity(),
+        } else if (!allowed(level) || !eligible(state.is(BlockTags.DRAGON_IMMUNE), state.hasBlockEntity(),
                 state.getDestroySpeed(level, cursor), block.getExplosionResistance()))
             return;
         if (!impact && dragon.combatAltar() == null && terrace(level, x, y, z))
@@ -136,7 +140,7 @@ final class DragonTerrain {
 
     private void breakMasonry(ServerLevel level, WhiteDragon dragon, BlockPos altar, BlockPos pos,
             net.minecraft.world.level.block.state.BlockState state) {
-        if (!RuinCourt.owns(level, altar, dragon.getUUID(), pos) || !level.removeBlock(pos.immutable(), false))
+        if (!BossConfig.get().ruinDestruction || !RuinCourt.owns(level, altar, dragon.getUUID(), pos) || !level.removeBlock(pos.immutable(), false))
             return;
         budget.edits++;
         if (budget.edits % 4 == 1)
@@ -175,7 +179,7 @@ final class DragonTerrain {
             if (!level.isLoaded(pos))
                 continue;
             var state = level.getBlockState(pos);
-            if (state.is(ModBlocks.SEAL_MASONRY))
+            if (ModBlocks.isRuinBlock(state))
                 breakMasonry(level, dragon, altar, pos, state);
         }
     }
@@ -224,7 +228,7 @@ final class DragonTerrain {
     }
 
     void breach(ServerLevel level, WhiteDragon dragon, Vec3 velocity, boolean heavy) {
-        if (!allowed(level) || velocity.lengthSqr() < 1e-6)
+        if (!canBreach(level, dragon) || velocity.lengthSqr() < 1e-6)
             return;
         budget.begin(dragon.tickCount);
         start = System.nanoTime();
@@ -243,7 +247,7 @@ final class DragonTerrain {
     // Rotate the starting link so a wall touching the head cannot starve the tail.
     boolean clearSpine(ServerLevel level, WhiteDragon dragon, Vec3 origin, Vector3f[] next, Vector3f[] previous,
             Vector3f travel) {
-        if (!allowed(level))
+        if (!canBreach(level, dragon))
             return false;
         budget.begin(dragon.tickCount);
         start = System.nanoTime();
@@ -478,21 +482,21 @@ final class DragonTerrain {
     }
 
     void tick(ServerLevel level, WhiteDragon dragon, DragonPart[] parts, boolean heavy, Vec3 impact, int eclipseTick) {
-        if (!allowed(level)) {
+        if (!canBreach(level, dragon)) {
             epicenter = null;
             cracks.clear();
             return;
         }
         BlockPos altar = dragon.combatAltar();
-        if (altar == null)
+        if (altar == null || !BossConfig.get().ruinDestruction)
             cracks.clear();
         else if (impact != null)
             shock(altar, impact, dragon.tickCount, eclipseTick == 0, dragon.cutChannels());
-        if (eclipseTick <= 0 || eclipseTick > 14)
+        if (!allowed(level) || eclipseTick <= 0 || eclipseTick > 14)
             epicenter = null;
         budget.begin(dragon.tickCount);
         start = System.nanoTime();
-        if (impact != null) {
+        if (impact != null && allowed(level)) {
             level.sendParticles(ParticleTypes.CLOUD, impact.x, impact.y, impact.z, 21, 2.1, .1, 2.1, .10);
             int x = Mth.floor(impact.x), y = Mth.floor(impact.y - .25), z = Mth.floor(impact.z);
             if (eclipseTick == 0 && !shapedArena) {

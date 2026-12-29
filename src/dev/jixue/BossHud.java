@@ -13,6 +13,8 @@ import net.minecraft.client.gui.components.toasts.AdvancementToast;
 import net.minecraft.client.gui.components.toasts.RecipeToast;
 import net.minecraft.client.gui.components.toasts.Toast;
 import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.contents.TranslatableContents;
+import dev.jixue.BossConfig.HudHintLevel;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
@@ -96,6 +98,8 @@ public final class BossHud {
         CameraImpulse.reset();
         VISIBLE_BODIES.clear();
         BossAtmosphere.reset();
+        StormHorizon.reset();
+        BossMusic.reset();
         tracked = null;
         offering = null;
         instruction = null;
@@ -116,16 +120,19 @@ public final class BossHud {
     public static boolean shouldSuppressVanillaBar(Collection<LerpingBossEvent> events) {
         // When several bars share the screen let vanilla lay them all out, including the dragon's.
         otherBars = events.size() > 1;
-        if (!BossConfig.get().customHud || tracked == null || events.size() != 1)
+        if (tracked == null || events.size() != 1)
             return false;
-        String name = events.iterator().next().getName().getString();
-        otherBars = !name.startsWith(WhiteDragon.STANDARD_PREFIX) && !name.startsWith(WhiteDragon.ASCENDED_PREFIX);
+        var contents = events.iterator().next().getName().getContents();
+        otherBars = !(contents instanceof TranslatableContents key && (key.getKey().startsWith("bar.jixue.")
+                || key.getKey().equals("combat.jixue.dragon")));
         return !otherBars;
     }
 
     static void tick(Minecraft mc) {
         if (mc.level == null || mc.player == null || mc.isPaused())
             return;
+        CameraImpulse.tickRide();
+        BossMusic.tick(mc, DRAGONS, REMAINS);
         selectBodies(mc);
         trackOffering(mc);
         if (whooshCooldown > 0)
@@ -139,7 +146,7 @@ public final class BossHud {
             toastWidth = Math.max(advancement == null ? 0 : advancement.width(), recipe == null ? 0 : recipe.width());
         }
         WhiteDragon nearest = null;
-        double bestD2 = 64.0 * 64.0;
+        double bestD2 = 84.0 * 84.0;
         for (int i = 0; i < DRAGONS.size(); i++) {
             WhiteDragon d = DRAGONS.get(i);
             if (d.level() != mc.level || d.isRemoved())
@@ -150,7 +157,7 @@ public final class BossHud {
                 nearest = d;
             }
         }
-        actionHint = BossConfig.get().customHud && !mc.player.isSpectator() ? actionHint(mc, nearest) : null;
+        actionHint = BossConfig.get().hudHintLevel == HudHintLevel.FULL && !mc.player.isSpectator() ? actionHint(mc, nearest) : null;
         if (nearest == null) {
             bossVisible = false;
             tracked = null;
@@ -215,7 +222,7 @@ public final class BossHud {
                 response = Presentation.ringResponse(activeMove, activeClock, delta.horizontalDistance());
             }
         }
-        warning = warningTicks > 0 ? activeMove.title + " · " + Presentation.evadeHint(activeMove, activeClock) : null;
+        warning = warningTicks > 0 ? local(activeMove.title) + " · " + local(Presentation.evadeHint(activeMove, activeClock)) : null;
         MODEL.syncHealth(health, maxHealth, 0.05);
         MODEL.syncStance(activeStance, activeStagger, 0.05);
         double distance = Math.sqrt(bestD2);
@@ -271,7 +278,7 @@ public final class BossHud {
                 continue;
             for (int j = 0; j < DRAGONS.size(); j++) {
                 WhiteDragon d = DRAGONS.get(j);
-                if (!d.isRemoved() && (d.isEngaged() ? d.stormCenter().closerToCenterThan(r.position(), 64)
+                if (d.isAlive() && !d.isRemoved() && (d.isEngaged() ? d.stormCenter().closerToCenterThan(r.position(), 64)
                         : d.distanceToSqr(r) < 64 * 64)) {
                     r.markerOnly = true;
                     break;
@@ -323,20 +330,23 @@ public final class BossHud {
             String key = holder >= 0 ? "busy" : mc.player.getMainHandItem().isEmpty() ? "grip" : "empty";
             instruction = Component.translatable("tip.jixue.sinew." + key);
         }
-        if (!BossConfig.get().customHud && mc.player.tickCount % 5 == 0)
-            mc.player.sendOverlayMessage(instruction);
     }
 
     private static String actionHint(Minecraft mc, WhiteDragon dragon) {
         if (mc.hitResult instanceof BlockHitResult hit && hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK) {
             var pos = hit.getBlockPos();
             var state = mc.level.getBlockState(pos);
+            if (state.is(ModBlocks.FROST_ALTAR) && state.getValue(ModBlocks.BLESSED) && mc.player.getMainHandItem().isEmpty())
+                return local("hud.jixue.pray");
+            if (state.is(ModBlocks.RUIN_SEAL)
+                    && dragon != null && dragon.isEngaged() && !dragon.inRite())
+                return local(dragon.sealReady() ? "combat.jixue.interrupt" : "combat.jixue.seal");
             if (state.is(ModBlocks.STORM_PYLON)) {
                 if (dragon == null || !dragon.isAlive()) {
                     for (var dir : net.minecraft.core.Direction.Plane.HORIZONTAL) {
                         var altar = mc.level.getBlockState(pos.relative(dir, 11).below());
                         if (altar.is(ModBlocks.FROST_ALTAR) && altar.getValue(ModBlocks.LIT))
-                            return "右键鸣碑 · 引龙首扑此处";
+                            return local("hud.jixue.lure");
                     }
                     return null;
                 }
@@ -344,17 +354,17 @@ public final class BossHud {
                 if (Battle.Move.fromCast(dragon.casting()) == Battle.Move.ECLIPSE) {
                     if (!Battle.eyeOpen(dragon.clock()))
                         return null;
-                    return charged ? "右键截雷 · 切断一对雷路" : "碑中无雷 · 射击金瞳";
+                    return charged ? local("hud.jixue.ground") : local("hud.jixue.empty");
                 }
                 if (charged && !dragon.inRite() && !mc.player.isShiftKeyDown()) {
                     if (dragon.staggerTicks() > 0 || dragon.getY() < mc.player.getY() + 6)
-                        return "白龙低飞 · 近身右键登背";
-                    return dragon.canVault() ? "右键借雷登龙" : "雷路回稳中";
+                        return local("hud.jixue.mount");
+                    return dragon.canVault() ? local("hud.jixue.vault") : local("hud.jixue.recharge");
                 }
                 if (dragon.hasCall())
-                    return "已鸣碑 · 侧移避开白线";
+                    return local("hud.jixue.sidestep");
                 if (dragon.canCall())
-                    return charged && mc.player.isShiftKeyDown() ? "潜行空手右键 · 引龙" : "右键鸣碑 · 引龙";
+                    return local(charged ? "hud.jixue.crouch" : "hud.jixue.lure");
                 return null;
             }
         }
@@ -370,15 +380,15 @@ public final class BossHud {
             Vec3 eye = mc.player.getEyePosition().subtract(origin);
             if (sky.hitTile(eye, eye.add(mc.player.getLookAngle().scale(115)), dragon.cloudState(),
                     eclipse ? dragon.cutChannels() : 0) >= 0)
-                return eclipse && Battle.eyeOpen(dragon.clock()) ? "射散乌云 · 截断雷路"
-                        : StormBanks.stored(dragon.cloudState()) == 2 ? "射云反劈 · 已抵两雷" : "射云反劈 · 少一道雷";
+                return eclipse && Battle.eyeOpen(dragon.clock()) ? local("hud.jixue.cloud")
+                        : StormBanks.stored(dragon.cloudState()) == 2 ? local("hud.jixue.stored") : local("hud.jixue.store");
         }
         if (dragon == null || !dragon.isAlive() || !dragon.canCall() || dragon.staggerTicks() > 0
                 || !mc.player.isShiftKeyDown() || !mc.player.onGround() || mc.player.isUsingItem())
             return null;
         Vec3 delta = dragon.getEyePosition().subtract(mc.player.getEyePosition());
         return delta.y >= 7 && delta.lengthSqr() <= 52 * 52 && mc.player.getLookAngle().dot(delta.normalize()) >= .935
-                && mc.player.hasLineOfSight(dragon) ? "挥击叫阵 · 引龙扑向脚下" : null;
+                && mc.player.hasLineOfSight(dragon) ? local("hud.jixue.call") : null;
     }
 
     private static void drawOffering(GuiGraphicsExtractor g, Minecraft mc) {
@@ -408,9 +418,9 @@ public final class BossHud {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null || mc.gui.hud.isHidden())
             return;
-        if (instruction != null && BossConfig.get().customHud)
+        if (instruction != null && BossConfig.get().hudHintLevel == HudHintLevel.FULL)
             drawOffering(g, mc);
-        else if (actionHint != null) {
+        else if (actionHint != null && BossConfig.get().hudHintLevel == HudHintLevel.FULL) {
             int cx = g.guiWidth() / 2, y = g.guiHeight() / 2 + 17, span = mc.font.width(actionHint);
             g.fill(cx - span / 2 - 5, y - 3, cx + span / 2 + 5, y + 11, 0xC50C1924);
             g.text(mc.font, actionHint, cx - span / 2, y, 0xFFFFDC8A, true);
@@ -427,8 +437,17 @@ public final class BossHud {
         double effScale = mc.options.screenEffectScale().get();
         if (effScale > 0.01)
             drawAtmosphere(g, w, h, effScale, now * 1e-9);
-        if (!BossConfig.get().customHud)
+        HudHintLevel mode = BossConfig.get().hudHintLevel;
+        if (mode != HudHintLevel.FULL) {
+            if (bossVisible && !otherBars)
+                drawCompact(g, mc.font, Presentation.hudWidth(w, toastWidth), mode == HudHintLevel.MINIMAL);
+            if (mode == HudHintLevel.MINIMAL && bossVisible) {
+                drawOffscreenThreat(g, mc, w, h, now * 1e-9);
+                if (MODEL.hitConfirmAlpha() > .01)
+                    drawCrosshairConfirm(g, w, h);
+            }
             return;
+        }
         int hudWidth = Presentation.hudWidth(w, toastWidth);
         if (bossVisible) {
             if (!otherBars)
@@ -471,7 +490,7 @@ public final class BossHud {
         var up = cam.upVector();
         Vec3 to = activeBossPos.subtract(cam.position());
         boolean urgent = move == Battle.Move.DASH || move == Battle.Move.LANCE || move == Battle.Move.TAIL
-                || move == Battle.Move.ECLIPSE;
+                || move == Battle.Move.SKYFALL || move == Battle.Move.REBOUND || move == Battle.Move.ECLIPSE;
         var arrow = Presentation.offscreenThreat(fwd.x(), fwd.y(), fwd.z(), -left.x(), -left.y(), -left.z(),
                 up.x(), up.y(), up.z(), to.x, to.y, to.z, urgent);
         if (!arrow.visible())
@@ -498,6 +517,17 @@ public final class BossHud {
     }
 
     private static void drawAtmosphere(GuiGraphicsExtractor g, int w, int h, double scale, double sec) {
+        if (CameraImpulse.edge > .01) {
+            int bright = argb(CameraImpulse.edgeColor, CameraImpulse.edge);
+            int fade = argb(CameraImpulse.edgeColor, 0);
+            g.fillGradient(0, 0, w, h / 7, bright, fade);
+            g.fillGradient(0, h - h / 7, w, h, fade, bright);
+            for (int i = 0; i < 7; i++) {
+                int ink = argb(CameraImpulse.edgeColor, CameraImpulse.edge * (7 - i) / 10);
+                g.fill(i * 2, 0, i * 2 + 2, h, ink);
+                g.fill(w - i * 2 - 2, 0, w - i * 2, h, ink);
+            }
+        }
         double vig = MODEL.vignetteAlpha * scale;
         if (vig > 0.005) {
             double breath = 0.86 + 0.14 * Math.sin(sec * (activePosture == Flight.ROARING ? 6.0 : 2.1));
@@ -523,6 +553,43 @@ public final class BossHud {
         }
     }
 
+    private static void drawCompact(GuiGraphicsExtractor g, Font font, int width, boolean symbols) {
+        int span = Math.max(32, Math.min(204, width - 56)), x = (width - span) / 2;
+        int y = 7, h = symbols ? 4 : 2;
+        g.fill(x, y, x + span, y + h + 2, 0xB408121B);
+        g.fill(x, y, x + (int) (span * MODEL.hpRatio), y + h, activeAscended ? 0xFFD2A4FF : 0xFF8BE8F8);
+        g.fill(x, y + h + 1, x + (int) (span * MODEL.smoothStance), y + h + 2, 0xFFFFDA80);
+        if (!symbols)
+            return;
+        boolean counter = activeStagger > 0 || activePosture == 1 || Battle.exposed(activeMove, activeClock);
+        String icon = counter ? "✦" : switch (response) {
+            case JUMP, BRACE, RISE -> "↑";
+            case CENTRE, IN -> "→←";
+            case AWAY, OUT, OUTSIDE, EXIT -> "←→";
+            case GALE -> "↓";
+            case STEP -> "↔";
+            case SHELTER, SAFE, HOLD -> "◇";
+            default -> warning != null ? "!" : "";
+        };
+        g.text(font, icon, x + span + 4, y - 1, threatColor(counter), true);
+        g.text(font, "◆".repeat(Math.clamp(activePhase, 1, 3)), x - 23, y - 1, 0xFFAEDDE9, true);
+    }
+
+    private static int threatColor(boolean counter) {
+        if (activeMove == null)
+            return 0xFF8CF6D8;
+        return switch (Telegraph.of(activeMove, activePhase, activeAscended, activeClock, counter || response == Presentation.Response.SAFE
+                || response == Presentation.Response.SHELTER || response == Presentation.Response.HOLD)) {
+            case ICE -> 0xFF90E6FF;
+            case SOLAR_GOLD -> 0xFFFFCA59;
+            case JADE -> 0xFF8CF6D8;
+        };
+    }
+
+    private static String local(String key) {
+        return Component.translatable(key).getString();
+    }
+
     private static void drawBossBar(GuiGraphicsExtractor g, Font font, int screenW, double sec) {
         int barW = Math.min(252, screenW - 60);
         int barH = 6;
@@ -531,10 +598,11 @@ public final class BossHud {
 
         // Title & Phase Header (drawn cleanly in separate color segments so accent stays vivid)
         boolean duel = tracked != null && tracked.lastStand();
-        String phaseTitle = duel ? "长风止息" : WhiteDragon.phaseTitle(activePhase);
+        String phaseTitle = local(duel ? "hud.jixue.duel" : tracked != null && tracked.warded()
+                ? "hud.jixue.ward" : WhiteDragon.phaseTitle(activePhase));
         int accent = duel ? 0xFFFFDB87 : activeAscended ? 0xFFE6A4FF
                 : activePhase == 3 ? 0xFFD8AEFF : activePhase == 2 ? 0xFF7CE0FF : activeJade ? 0xFF8EF7E6 : 0xFFC5B3FF;
-        String namePart = activeAscended && barW >= 196 ? "天 劫 真 龙 · 霁 雪" : "霁 雪";
+        String namePart = activeAscended && barW >= 196 ? local("hud.jixue.ascended") : local("hud.jixue.name");
         String sepPart = "  ·  ";
         g.text(font, namePart, x, y - 11, activeAscended ? 0xFFFFE7A4 : 0xFFF5FAFF, true);
 
@@ -543,38 +611,36 @@ public final class BossHud {
         String badge = null;
         int badgeColor = 0xFFFFDF8A;
         if (activeStagger > 0) {
-            badge = tracked != null && tracked.bracingForDuel() ? "收鳞 · 准备迎爪" : "❖ 破势 · 攻眼";
+            badge = tracked != null && tracked.bracingForDuel() ? local("hud.jixue.brace") : local("hud.jixue.stagger");
             badgeColor = 0xFFFFE98A;
         } else if (duel && activePosture == 1) {
-            badge = "近身 · 右键登龙";
+            badge = local("hud.jixue.mount");
         } else if (duel && move == Battle.Move.DASH && activeClock <= 5 && (activeClock >= 0 || warning != null)) {
-            badge = activeClock < -1 ? "雷爪 · 侧闪或弹反" : "迎爪 · 弹反";
+            badge = activeClock < -1 ? local("hud.jixue.talon") : local("hud.jixue.parry");
             badgeColor = activeClock < -1 ? 0xFFFFE5A7 : 0xFFFFA56A;
         } else if (Battle.exposed(move, activeClock)) {
             double pulse = 0.65 + 0.35 * Math.sin(sec * 16.0);
-            badge = "✦ 逆鳞显露";
-            badgeColor = argb(0xFFE06B, pulse);
+            badge = local("hud.jixue.weak");
+            badgeColor = argb(Telegraph.JADE.edge, Math.max(.78, pulse));
         } else if (response != Presentation.Response.NONE) {
-            badge = response.text;
-            if (move == Battle.Move.RING || move == Battle.Move.PETAL || move == Battle.Move.STAR) {
-                String named = move.title + " · " + badge;
-                if (font.width(namePart) + font.width(named) + 4 <= barW)
-                    badge = named;
-            }
+            badge = local(response.text);
             badgeColor = response.color;
         } else if (move == Battle.Move.WAVE && activeClock < 0 && warning != null) {
-            badge = "裂冰爪震 · 留意双波";
+            badge = local("hud.jixue.wave");
         } else if (move == Battle.Move.THUNDER && StormBanks.quiet(tracked.cloudState(), activeClock)) {
-            badge = "破云 · 此雷已消";
+            badge = local("hud.jixue.quiet");
             badgeColor = 0xFF8CF6D8;
         } else if (warning != null && move != Battle.Move.ECLIPSE && move != Battle.Move.WAVE) {
             badge = warning;
             if (font.width(namePart) + font.width(badge) + 4 > barW)
-                badge = Presentation.evadeHint(move, activeClock);
-            badgeColor = warningTicks <= 6 ? 0xFFFF9F80 : 0xFFFFE5A7;
+                badge = local(Presentation.evadeHint(move, activeClock));
+            badgeColor = threatColor(false);
         }
         int right = x + barW;
         if (badge != null) {
+            int available = barW - font.width(namePart) - 5;
+            if (font.width(badge) > available)
+                badge = font.plainSubstrByWidth(badge, Math.max(0, available - font.width("…"))) + "…";
             right -= font.width(badge);
             g.text(font, badge, right, y - 11, badgeColor, true);
         }
@@ -690,20 +756,20 @@ public final class BossHud {
         }
 
         // Scaled Title
-        int tw = font.width(MODEL.bannerTitle);
+        int tw = font.width(local(MODEL.bannerTitle));
         float scale = Math.min(MODEL.bannerVictory ? 1.55f : 1.25f, (screenW - 12f) / Math.max(1, tw));
         int titleCol = argb(MODEL.bannerVictory ? 0xF8DC88 : 0xF4FAFF, alpha);
         var pose = g.pose();
         pose.pushMatrix();
         pose.translate(cx, cy - 4);
         pose.scale(scale, scale);
-        g.text(font, MODEL.bannerTitle, -tw / 2, -4, titleCol, true);
+        g.text(font, local(MODEL.bannerTitle), -tw / 2, -4, titleCol, true);
         pose.popMatrix();
 
         // Poetic Subtitle
         if (MODEL.bannerSub != null && !MODEL.bannerSub.isEmpty()) {
             int subCol = argb(MODEL.bannerAccent, alpha * 0.92);
-            g.centeredText(font, MODEL.bannerSub, cx, cy + 17, subCol);
+            g.centeredText(font, local(MODEL.bannerSub), cx, cy + 17, subCol);
         }
     }
 }

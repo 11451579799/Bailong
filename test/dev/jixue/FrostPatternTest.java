@@ -15,6 +15,7 @@ final class FrostPatternTest {
         for (Shape shape : Shape.values()) {
             Vec3 axis = switch (shape) {
             case LANE, BREATH, SWEEP -> forward;
+            case WHIP -> new Vec3(0, .8, .6);
             default -> Vec3.ZERO;
             };
             double radius = switch (shape) {
@@ -27,7 +28,7 @@ final class FrostPatternTest {
             var buffer = Unpooled.buffer();
             try {
                 FrostPattern.CODEC.encode(buffer, pattern);
-                check(buffer.readableBytes() == (shape == Shape.LANE ? 58 : axis == Vec3.ZERO ? 34 : 50));
+                check(buffer.readableBytes() == (shape == Shape.LANE || shape == Shape.WHIP ? 58 : axis == Vec3.ZERO ? 34 : 50));
                 check(pattern.equals(FrostPattern.CODEC.decode(buffer)) && !buffer.isReadable());
             } finally {
                 buffer.release();
@@ -50,6 +51,7 @@ final class FrostPatternTest {
             case ROAR -> 22;
             case FALL -> 32;
             case BOLT -> 4;
+            case WHIP -> 13;
             };
             check(points.size() == expected);
             check(points.stream().allMatch(p -> p.distanceTo(center) <= Math.hypot(radius, pattern.length()) + 1));

@@ -35,18 +35,28 @@ public final class ModItems {
             p -> new AstrolabeItem(p.stacksTo(1).rarity(Rarity.RARE)));
 
     // Boss loot crafting materials
+    public static final Item DISC = register("music_disc_frost_thunder", p -> new Item(p.stacksTo(1)
+            .rarity(Rarity.RARE).jukeboxPlayable(ResourceKey.create(Registries.JUKEBOX_SONG, Jixue.id("frost_thunder")))));
     public static final Item FROST_SCALE = register("frost_scale", p -> new Item(p.rarity(Rarity.RARE)));
     public static final Item THUNDER_HORN = register("thunder_horn", p -> new Item(p.rarity(Rarity.EPIC)));
     public static final Item DRAGON_SINEW = register("dragon_sinew",
             p -> new DragonSinewItem(p.stacksTo(1).rarity(Rarity.EPIC).fireResistant()));
 
-    // Three zero-filler signature relics
+    public static final Item FROST_TEMPLATE = register("frost_smithing_template", p -> new Item(p.rarity(Rarity.RARE)));
+    public static final Item PARRY_JADE = charm("parry_jade");
+    public static final Item GALE_PLUME = charm("gale_plume");
+    public static final Item THUNDER_SEAL = charm("thunder_seal");
+
+    private static Item charm(String id) {
+        return register(id, p -> new Item(p.stacksTo(1).rarity(Rarity.RARE)));
+    }
+
     public static final Item CLOUD_CLEAVER = register("cloud_cleaver",
-            p -> new CloudCleaverItem(p.stacksTo(1).durability(2400).rarity(Rarity.EPIC).fireResistant()));
+            p -> new CloudCleaverItem(p.stacksTo(1).durability(2400).repairable(FROST_SCALE).enchantable(16).rarity(Rarity.EPIC).fireResistant()));
     public static final Item SKY_PEARL = register("sky_pearl",
-            p -> new SkyPearlItem(p.stacksTo(1).rarity(Rarity.EPIC).fireResistant()));
+            p -> new SkyPearlItem(p.durability(960).repairable(FROST_SCALE).enchantable(14).rarity(Rarity.EPIC).fireResistant()));
     public static final Item MIRROR_AEGIS = register("mirror_aegis",
-            p -> new MirrorAegisItem(p.stacksTo(1).durability(1200).rarity(Rarity.EPIC).fireResistant()));
+            p -> new MirrorAegisItem(p.stacksTo(1).durability(1200).repairable(FROST_SCALE).enchantable(14).rarity(Rarity.EPIC).fireResistant()));
 
     public static final ResourceKey<CreativeModeTab> TAB_KEY = ResourceKey.create(Registries.CREATIVE_MODE_TAB,
             Jixue.id("jixue"));
@@ -71,6 +81,11 @@ public final class ModItems {
             output.accept(ModBlocks.STORM_PYLON);
             output.accept(ModBlocks.DRAGON_TROPHY);
             output.accept(FROST_SCALE);
+            output.accept(FROST_TEMPLATE);
+            output.accept(PARRY_JADE);
+            output.accept(GALE_PLUME);
+            output.accept(THUNDER_SEAL);
+            output.accept(DISC);
             output.accept(THUNDER_HORN);
             output.accept(DRAGON_SINEW);
             output.accept(HEART);

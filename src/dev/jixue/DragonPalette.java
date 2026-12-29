@@ -12,7 +12,7 @@ import static java.nio.file.StandardCopyOption.REPLACE_EXISTING;
 
 /** Physical-client preference. Never stored on an entity or sent to the server. */
 enum DragonPalette {
-    AUTO("跟随资源包"), JADE("碧霄 · 金角碧瞳"), VIOLET("月白 · 银角紫瞳");
+    AUTO("palette.jixue.auto"), JADE("palette.jixue.jade"), VIOLET("palette.jixue.violet");
 
     final String title;
 

@@ -32,6 +32,17 @@ final class StrikeEffects {
         int age = zone.age();
         Vec3 start = zone.origin();
         switch (zone.move()) {
+        case SKYFALL -> {
+            if (age == Battle.SKY_IMPACT) {
+                dragon.emitCue(Presentation.SLAM_ECLIPSE, start);
+                dragon.soundAt(s, start, DragonVoice.SLAM, 1.65F, .74F);
+                stormBolt(s, start);
+                s.sendParticles(BLUE_ICE_SHARD, start.x, start.y, start.z, 90, 2, 1, 2, .55);
+                chargeNearbyPylons(s, start, 14);
+            }
+            if (age % 2 == 0)
+                FrostPattern.emit(s, Shape.SLAM, start, Battle.wave(age - Battle.SKY_IMPACT));
+        }
         case DASH -> dash(s, zone);
         case LANCE -> lance(s, zone);
         case HAIL -> hail(s, zone.marks());
@@ -77,7 +88,8 @@ final class StrikeEffects {
         if (age % 3 == 0)
             s.sendParticles(ParticleTypes.SMALL_GUST, head.x, head.y + 0.8, head.z, 1, .3, .2, .3, .02);
         if (age == 10) {
-            exchanges.spawnUpdraft(start.x + axis.x * 5.0, start.y, start.z + axis.z * 5.0);
+            if (!dragon.lastStand())
+                exchanges.spawnUpdraft(start.x + axis.x * 5.0, start.y, start.z + axis.z * 5.0);
             double size = zone.rush().length();
             for (double u = 1; u <= size; u += 3.0) {
                 Vec3 mid = start.add(axis.scale(u));
@@ -138,7 +150,7 @@ final class StrikeEffects {
     private void tail(ServerLevel s, StrikeZone zone, int phase) {
         Vec3 start = zone.origin(), axis = zone.axis();
         int age = zone.age();
-        if (phase >= 2 && age == 0)
+        if (phase >= 2 && age == 0 && !dragon.lastStand())
             exchanges.spawnUpdraft(start.x + axis.x * 7.0, start.y, start.z + axis.z * 7.0);
         for (int j = -16; j <= 16; j += 4) {
             Vec3 ray = axis.yRot((float) (Battle.SWEEP * j / 16));
@@ -148,7 +160,7 @@ final class StrikeEffects {
     }
 
     private void ring(ServerLevel s, int age, Vec3 start) {
-        if (age == 10)
+        if (age == 10 && !dragon.lastStand())
             exchanges.spawnUpdraft(start.x, start.y, start.z);
         FrostPattern.emit(s, Shape.VORTEX, start, 12);
         s.sendParticles(ParticleTypes.END_ROD, start.x, start.y + 1.2, start.z, 12, 4.0, 0.8, 4.0, .05);
@@ -158,7 +170,7 @@ final class StrikeEffects {
         Vec3 start = zone.origin(), axis = zone.axis();
         int age = zone.age();
         if (Battle.Move.WAVE.pulse(age)) {
-            if (age == Battle.SECOND_CLAW)
+            if (age == Battle.SECOND_CLAW && !dragon.lastStand())
                 exchanges.spawnUpdraft(start.x + axis.x * 4.5, start.y, start.z + axis.z * 4.5);
             s.sendParticles(ICE_PILLAR, start.x, start.y + 0.2, start.z, 14, 1.5, .2, 1.5, .18);
             s.sendParticles(BLUE_ICE_SHARD, start.x, start.y + 0.4, start.z, 18, 1.6, .5, 1.6, .18);
@@ -244,6 +256,67 @@ final class StrikeEffects {
             dragon.soundAt(s, start, SoundEvents.AMETHYST_BLOCK_RESONATE, 1.35F, .66F);
         } else if (wave && zone.cut() == 0 && age % 2 == 0) {
             FrostPattern.emit(s, Shape.SLAM, start, Battle.wave(age - Battle.SLAM));
+        }
+    }
+
+    // One attack accent per pulse. Ground attacks originate at the danger zone, even during ascent.
+    void pulseSound(ServerLevel s, Move cast, int age, Vec3 launch, Vec3 goal, List<Vec3> marks) {
+        switch (cast) {
+        case DASH, LANCE -> {
+            if (age == 0 || age == Battle.RETURN_BITE)
+                dragon.playSound(age == 0 ? DragonVoice.FANG : DragonVoice.RETURN, .94F, 1F);
+            else {
+                Vec3 wake = cast == Move.DASH ? launch.lerp(goal, .65)
+                        : age == 28 ? marks.getLast() : marks.getFirst();
+                dragon.soundAt(s, wake, SoundEvents.LIGHTNING_BOLT_IMPACT, age == 12 ? .48F : .85F, 1.12F);
+            }
+        }
+        case TAIL -> dragon.playSound(SoundEvents.PLAYER_ATTACK_SWEEP, 1.62F, .56F);
+        case FROST -> dragon.playSound(SoundEvents.BREEZE_SHOOT, 1.55F, .55F);
+        case WAVE -> {
+            dragon.soundAt(s, launch, SoundEvents.DRAGON_FIREBALL_EXPLODE, 1.35F, age == 0 ? .88F : .66F);
+            dragon.soundAt(s, launch, SoundEvents.BREEZE_WIND_CHARGE_BURST.value(), .95F, .56F);
+            dragon.emitCue(Presentation.SLAM_WAVE, launch);
+        }
+        case RING -> dragon.playSound(SoundEvents.BREEZE_SLIDE, 1.42F, age == 0 ? .67F : 1.04F);
+        case STAR -> dragon.playSound(SoundEvents.CONDUIT_ATTACK_TARGET, 1.6F, age == 0 ? .76F : 1.11F);
+        case HAIL -> dragon.soundAt(s, marks.getFirst(), WhiteDragon.ICE_CRACK, 1.2F, age == 0 ? .71F : .95F);
+        case THUNDER -> dragon.soundAt(s, marks.getFirst(), age == 30 ? SoundEvents.LIGHTNING_BOLT_THUNDER
+                : SoundEvents.LIGHTNING_BOLT_IMPACT, 1.22F, age == 15 ? 1.14F : .84F);
+        case PETAL, ECLIPSE -> {
+            if (age == Battle.SLAM) {
+                dragon.soundAt(s, launch, DragonVoice.SLAM, 1F, 1F);
+                dragon.soundAt(s, launch, SoundEvents.WARDEN_SONIC_BOOM, .62F, .58F);
+                dragon.emitCue(Presentation.SLAM_ECLIPSE, launch);
+            } else if (age == Battle.AFTERSHOCK) {
+                dragon.soundAt(s, launch, SoundEvents.LIGHTNING_BOLT_THUNDER, 1.46F, .79F);
+                dragon.emitCue(Presentation.AFTERSHOCK, launch);
+            } else
+                dragon.soundAt(s, marks.getFirst(), SoundEvents.LIGHTNING_BOLT_IMPACT, 1.24F, age == 0 ? 1.08F : .72F);
+        }
+        }
+    }
+
+    void warning(ServerLevel s, AttackCycle attack, Vec3 launch, Vec3 axis, Vec3 goal, List<Vec3> marks) {
+        Move cast = attack.move();
+        if (attack.remaining() > Presentation.warningLead(cast))
+            return;
+        Vec3 start = dragon.castOrigin();
+        boolean electric = attack.remaining() < 11;
+        s.sendParticles(ParticleTypes.END_ROD, dragon.getX(), dragon.getEyeY(), dragon.getZ(), 3, .55, .45, .55, .02);
+        s.sendParticles(ParticleTypes.ENCHANT, dragon.getX(), dragon.getEyeY() + 0.4, dragon.getZ(), 5, .8, .5, .8, .15);
+        if (cast == Move.CYCLONE || cast == Move.REBOUND)
+            return;
+        switch (cast.spec.warning) {
+        case LANE -> new FrostPattern(Shape.LANE, start, Battle.rushWidth(cast, dragon.bodyScale()), electric,
+                axis, goal.subtract(launch).horizontalDistance()).send(s);
+        case BREATH -> new FrostPattern(Shape.BREATH, start, Battle.FROST_REACH, electric, axis, 0).send(s);
+        case SWEEP -> new FrostPattern(Shape.SWEEP, start, 15, electric, axis, 0).send(s);
+        case VORTEX -> new FrostPattern(Shape.RING, start, 12, electric, Vec3.ZERO, 0).send(s);
+        case MARKS -> {
+            for (Vec3 v : marks)
+                new FrostPattern(Shape.MARK, v, cast == Move.HAIL ? Battle.HAIL_RADIUS : Battle.THUNDER_RADIUS, electric, Vec3.ZERO, 0).send(s);
+        }
         }
     }
 }

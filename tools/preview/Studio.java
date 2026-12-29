@@ -62,6 +62,17 @@ public final class Studio implements ClientModInitializer {
         for (String line : Files.readAllLines(Path.of("plan.txt"))) {
             if (line.startsWith("WAIT ")) {
                 Thread.sleep(Integer.parseInt(line.substring(5)));
+            } else if (line.startsWith("STAGE ")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalArgumentException("STAGE requires --fresh");
+                server.submit(() -> dev.jixue.StormTrial.stage(server.overworld(), Duel.ALTAR, line.substring(6))).get();
+            } else if (line.startsWith("MIX ")) {
+                mc.submit(() -> dev.jixue.StormTrial.mix(mc, line.substring(4))).get();
+            } else if (line.equals("EQUIPMENT_TRIAL")) {
+                server.submit(RelicTrial::equipment).get();
+            } else if (line.startsWith("HUD_MODE ")) {
+                var mode = dev.jixue.BossConfig.HudHintLevel.valueOf(line.substring(9));
+                mc.submit(() -> { dev.jixue.BossConfig.get().hudHintLevel = mode; }).get();
             } else if (line.equals("TOGGLE_HUD")) {
                 mc.submit(() -> mc.gui.hud.toggle()).get();
             } else if (line.startsWith("RUINS ")) {
@@ -75,7 +86,7 @@ public final class Studio implements ClientModInitializer {
                 var player = server.getPlayerList().getPlayers().getFirst();
                 server.submit(() -> dev.jixue.DuelTrace.breakStance(player, Duel.ALTAR)).get();
                 Thread.sleep(1800);
-                firstEye = server.submit(() -> dev.jixue.DuelTrace.strikeEye(player, Duel.ALTAR)).get();
+                firstEye = server.submit(() -> dev.jixue.DuelTrace.strikeEye(player, Duel.ALTAR, true)).get();
             } else if (line.equals("HORN_TRIAL")) {
                 if (!Boolean.getBoolean("jixue.preview.fresh"))
                     throw new IllegalArgumentException("HORN_TRIAL requires --fresh");
@@ -93,7 +104,8 @@ public final class Studio implements ClientModInitializer {
                     } else {
                         Thread.sleep(600);
                     }
-                    int side = server.submit(() -> dev.jixue.DuelTrace.strikeEye(player, Duel.ALTAR)).get();
+                    boolean first = hit == 4;
+                    int side = server.submit(() -> dev.jixue.DuelTrace.strikeEye(player, Duel.ALTAR, first)).get();
                     if (right == 3 || side > 0 && left < 3)
                         left++;
                     else

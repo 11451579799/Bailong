@@ -71,7 +71,8 @@ final class FrostFloor {
             return false;
         return switch (m) {
             case HAIL -> FrostArt.hailPulse(t) < 0;
-            case FROST, PETAL, WAVE -> true;
+            case FROST, PETAL, WAVE, SKYFALL -> true;
+            case ECLIPSE -> true;
             case RING -> t < 14;
             case THUNDER -> Presentation.thunderBeat(t) < 1;
             case TAIL -> t < 4;
@@ -84,70 +85,89 @@ final class FrostFloor {
 
     // Use tinted snow under the luminous edge so white terrain still has contrast.
     static void frostMarks(FrostArt.Cue q, PoseStack.Pose pose, VertexConsumer out) {
-        boolean coarse = q.shaderMode() || q.camDistSq() > 24 * 24;
-        double t = q.time();
-        double alpha = FrostArt.smooth((t + Presentation.warningLead(q.move()) + 1) / 3);
-        int dark = q.ascended() ? 0x391e62 : 0x15365c;
-        int ice = q.ascended() ? 0xd2b3ff : 0x89ecff;
-        if (q.move() != Battle.Move.HAIL && q.move() != Battle.Move.FROST) {
-            var floor = new FrostFloor(pose, out, q.anchor(), alpha, coarse, true);
-            floor.stroke(q, dark, ice);
-        } else if (q.move() == Battle.Move.HAIL) {
-            double lock = FrostArt.smooth(1 + FrostArt.hailPulse(t) / 9);
-            for (Vec3 mark : q.marks()) {
-                var floor = new FrostFloor(pose, out, q.anchor().add(mark), alpha, coarse, true);
-                double r = Battle.HAIL_RADIUS;
-                double border = coarse ? .50 : .31;
-                floor.band(0, r - 2 * border, dark, .34 + .15 * lock);
-                floor.band(r - 2 * border, r - border, dark, .94);
-                floor.band(r - border, r, ice, .91);
-            }
+        boolean coarse = q.frame().shaderMode() || q.frame().camDistSq() > 24 * 24;
+        double t = q.cast().time();
+        double alpha = FrostArt.smooth((t + Presentation.warningLead(q.cast().move()) + 1) / 3);
+        var palette = q.palette();
+        double progress = Telegraph.progress(q.cast().move(), t);
+        if (q.cast().move() != Battle.Move.HAIL && q.cast().move() != Battle.Move.FROST) {
+            var floor = new FrostFloor(pose, out, q.cast().anchor(), alpha, coarse, true);
+            floor.stroke(q, palette, progress);
+        } else if (q.cast().move() == Battle.Move.HAIL) {
+            for (Vec3 mark : q.cast().marks())
+                new FrostFloor(pose, out, q.cast().anchor().add(mark), alpha, coarse, true)
+                        .annulus(0, Battle.HAIL_RADIUS, palette, progress, 1);
         } else {
-            var floor = new FrostFloor(pose, out, q.anchor(), alpha, coarse, true);
+            var floor = new FrostFloor(pose, out, q.cast().anchor(), alpha, coarse, true);
             double h = toRadians(Battle.FROST_EDGE);
-            floor.sector(Battle.FROST_INNER, Battle.FROST_REACH, h, dark, t < 0 ? .41 : .24, false);
-            floor.sector(Battle.FROST_INNER, Battle.FROST_REACH, h, dark, .88, true);
+            floor.fan(Battle.FROST_INNER, Battle.FROST_REACH, h, palette, progress, t < 0 ? 1 : .55);
             if (t >= 0)
-                floor.sweepingFrost(Battle.breathAngle(t), q.ascended() ? 0x7044b4 : 0x167999, 0xf4fdff);
+                floor.sweepingFrost(Battle.breathAngle(t), palette.fill, 0xf4fdff);
         }
     }
 
-    private void stroke(FrostArt.Cue q, int dark, int ice) {
-        double t = q.time();
-        Vec3 mark = q.marks().getFirst();
-        switch (q.move()) {
+    private void stroke(FrostArt.Cue q, Telegraph palette, double progress) {
+        double t = q.cast().time();
+        Vec3 mark = q.cast().marks().getFirst();
+        switch (q.cast().move()) {
+        case SKYFALL -> {
+            if (t < Battle.SKY_IMPACT)
+                annulus(0, 4, palette, progress, 1);
+            else {
+                double radius = Battle.wave(t - Battle.SKY_IMPACT);
+                annulus(max(0, radius - 1.15), radius + 1.15, palette, 1, .8);
+            }
+        }
         case STAR -> {
-            boolean second = Presentation.nextBloom(q.move(), t);
+            boolean second = Presentation.nextBloom(q.cast().move(), t);
             double beat = second ? t - Battle.SECOND_BLOOM : t;
-            double power = FrostArt.smooth((4 - beat) / 4) * FrostArt.smooth((beat + Presentation.warningLead(q.move()) + 1) / 3);
-            for (Run r : Star.runs(coarse, second))
-                span(r.left, r.right, r.row, dark, (r.channel == 1 ? .90 : .51) * power);
+            double power = FrostArt.smooth((4 - beat) / 4) * FrostArt.smooth((beat + Presentation.warningLead(q.cast().move()) + 1) / 3);
+            for (Run r : Star.runs(coarse, second)) {
+                boolean rim = r.channel == 1;
+                if (rim) {
+                    span(r.left, r.right, r.row, palette.edge, power);
+                    continue;
+                }
+                double radius = progress * Battle.STAR_REACH * invCell;
+                int front = (int) round(sqrt(max(0, radius * radius - (r.row + .5) * (r.row + .5))));
+                span(r.left, min(r.right, -front), r.row, palette.ink, .55 * power);
+                span(max(r.left, -front), min(r.right, front), r.row, palette.fill, .61 * power);
+                span(max(r.left, front), r.right, r.row, palette.ink, .55 * power);
+            }
         }
-        case RING -> annulus(Battle.RING_INNER, Battle.RING_OUTER, dark, ice, FrostArt.smooth((14 - t) / 4));
-        case PETAL -> {
-            boolean outer = Presentation.nextBloom(q.move(), t);
+        case RING -> annulus(Battle.RING_INNER, Battle.RING_OUTER, palette, progress, FrostArt.smooth((14 - t) / 4));
+        case ECLIPSE, PETAL -> {
+            if (t >= 29) {
+                shelter(q.storm().cut());
+                double fade = FrostArt.smooth((Battle.AFTERSHOCK + 5 - t) / 5);
+                if (cutChannels != 0)
+                    safeLanes(FrostArt.smooth((t - 29) / 4) * fade);
+                if (t >= Battle.FAULT_WARNING)
+                    faults(palette.fill, .66 * fade);
+                if (Battle.columnOpen(t))
+                    annulus(0, CombatMechanics.UPDRAFT_RADIUS, Telegraph.JADE, 1, fade);
+                return;
+            }
+            boolean outer = Presentation.nextBloom(q.cast().move(), t);
             double beat = outer ? t - Battle.SECOND_BLOOM : t;
-            at(mark).annulus(outer ? Battle.INNER : 0, outer ? Battle.OUTER : Battle.INNER,
-                    dark, ice, FrostArt.smooth((4 - beat) / 4));
+            at(q.cast().move() == Battle.Move.ECLIPSE ? mark.horizontal() : mark)
+                    .annulus(outer ? Battle.INNER : 0, outer ? Battle.OUTER : Battle.INNER,
+                            palette, progress, FrostArt.smooth((4 - beat) / 4));
         }
-        case THUNDER -> at(mark).annulus(0, Battle.THUNDER_RADIUS, dark, 0xffdb72, 1);
-        case TAIL -> {
-            double power = FrostArt.smooth((4 - t) / 4);
-            sector(3, 15, Battle.SWEEP, dark, .38 * power, false);
-            sector(3, 15, Battle.SWEEP, dark, .96 * power, true);
-        }
+        case THUNDER -> at(mark).annulus(0, Battle.THUNDER_RADIUS, palette, progress, 1);
+        case TAIL -> fan(3, 15, Battle.SWEEP, palette, progress, FrostArt.smooth((4 - t) / 4));
         case WAVE -> {
             double r = Battle.wave(Battle.waveTick(max(0, t)));
-            band(max(0, r - Battle.WAVE_HALF), r + Battle.WAVE_HALF, dark, .78);
+            annulus(max(0, r - Battle.WAVE_HALF), r + Battle.WAVE_HALF, palette, progress, 1);
         }
         case DASH, LANCE -> {
-            boolean back = q.move() == Battle.Move.LANCE && t >= 0;
-            if (back && q.marks().size() != 4)
+            boolean back = q.cast().move() == Battle.Move.LANCE && t >= 0;
+            if (back && q.cast().marks().size() != 4)
                 return;
-            Vec3 a = back ? q.marks().get(2).horizontal() : Vec3.ZERO;
-            Vec3 b = back ? q.marks().get(3).horizontal() : mark.horizontal();
-            double width = q.move() == Battle.Move.DASH && t >= 10 ? 2.2 : Battle.rushWidth(q.move(), q.bodyScale());
-            at(a).corridor(b.subtract(a), width, dark);
+            Vec3 a = back ? q.cast().marks().get(2).horizontal() : Vec3.ZERO;
+            Vec3 b = back ? q.cast().marks().get(3).horizontal() : mark.horizontal();
+            double width = q.cast().move() == Battle.Move.DASH && t >= 10 ? 2.2 : Battle.rushWidth(q.cast().move(), q.bodyScale());
+            at(a).corridor(b.subtract(a), width, palette, progress);
         }
         default -> {}
         }
@@ -157,31 +177,53 @@ final class FrostFloor {
         return new FrostFloor(pose, out, new Vec3(x + d.x, y + d.y, z + d.z), alpha, coarse, true);
     }
 
-    private void annulus(double inner, double outer, int dark, int ice, double power) {
-        if (power <= .002)
-            return;
-        double w = max(.35, cell);
-        if (inner > 0) {
-            band(inner, inner + w, ice, .93 * power);
-            band(inner + w, inner + 2 * w, dark, .96 * power);
-        }
-        band(inner > 0 ? inner + 2 * w : 0, outer - 2 * w, dark, .45 * power);
-        band(outer - 2 * w, outer - w, dark, .96 * power);
-        band(outer - w, outer, ice, .93 * power);
+    private void fan(double inner, double outer, double angle, Telegraph p, double charge, double power) {
+        double front = inner + (outer - inner) * charge;
+        sector(inner, front, angle, p.fill, .61 * power, false);
+        sector(front, outer, angle, p.ink, .52 * power, false);
+        sector(inner, outer, angle, p.edge, power, true);
     }
 
-    private void corridor(Vec3 path, double width, int ink) {
+    // Disjoint intervals keep alpha and brightness stable under translucent sorting.
+    private void annulus(double inner, double outer, Telegraph p, double charge, double power) {
+        if (power <= .002)
+            return;
+        double w = min(max(.33, cell), (outer - inner) * .24);
+        double start = inner == 0 ? 0 : inner + w;
+        double end = outer - w;
+        double front = end - (end - start) * charge;
+        if (inner > 0)
+            band(inner, start, p.edge, power);
+        band(start, front, p.ink, .55 * power);
+        band(front, min(end, front + w), p.edge, power);
+        band(min(end, front + w), end, p.fill, .62 * power);
+        band(end, outer, p.edge, power);
+    }
+
+    private void corridor(Vec3 path, double width, Telegraph p, double progress) {
         double len = path.horizontalDistance();
         if (len < .5)
             return;
         double dx = path.z / len, dz = -path.x / len;
-        for (int i = -1; i <= 1; i++) {
-            double a = i == 0 ? cell - width : i < 0 ? -width : width - cell;
-            double b = i == 0 ? width - cell : i < 0 ? cell - width : width;
+        for (int i = -1; i <= 2; i++) {
+            double a = i % 2 == 0 ? cell - width : i < 0 ? -width : width - cell;
+            double b = i % 2 == 0 ? width - cell : i < 0 ? cell - width : width;
             float ax = (float) (x + a * dx), az = (float) (z + a * dz);
             float bx = (float) (x + b * dx), bz = (float) (z + b * dz);
             float h = (float) y, u = (float) path.x, v = (float) path.z;
-            int color = ink | (int) ((i == 0 ? 105 : 237) * alpha) << 24;
+            if (i == 0) {
+                u *= progress;
+                v *= progress;
+            } else if (i == 2) {
+                ax += u * progress;
+                bx += u * progress;
+                az += v * progress;
+                bz += v * progress;
+                u *= 1 - progress;
+                v *= 1 - progress;
+            }
+            int color = (i == 0 ? p.fill : i == 2 ? p.ink : p.edge)
+                    | (int) ((i == 0 ? 156 : i == 2 ? 130 : 255) * alpha) << 24;
             VoxelDraw.texFace(pose, out, LightCoordsUtil.FULL_BRIGHT, ax,h,az, ax+u,h,az+v,
                     bx+u,h,bz+v, bx,h,bz, color, color, 0,1,0);
         }
@@ -367,6 +409,40 @@ final class FrostFloor {
 
     // Rasterize the actual hit test once. Store horizontal runs instead of emitting one quad per pixel.
     private record Run(int left, int right, int row, int channel) {}
+    // Cache the exact pairs of safe wedges, including the unsafe hub around the impact.
+    private static final Run[] SHELTERS = shelters();
+
+    private static Run[] shelters() {
+        var spans = new java.util.ArrayList<Run>();
+        int bound = (int) ceil(Battle.SLAM_EDGE * 4);
+        for (int row = -bound; row < bound; row++) {
+            int start = -bound, channel = 0;
+            for (int col = -bound; col <= bound; col++) {
+                double x = (col + .5) * .25, z = (row + .5) * .25;
+                int bit = Battle.cutChannel(0, x, z);
+                int next = x * x + z * z < Battle.SLAM_EDGE * Battle.SLAM_EDGE && Battle.shelter(bit, x, z) ? bit : 0;
+                if (next != channel) {
+                    if (channel != 0)
+                        spans.add(new Run(start, col, row, channel));
+                    channel = next;
+                    start = col;
+                }
+            }
+        }
+        return spans.toArray(Run[]::new);
+    }
+
+    private void safeLanes(double fade) {
+        for (Run run : SHELTERS) {
+            if ((run.channel & cutChannels) == 0)
+                continue;
+            int left = run.left, right = run.right;
+            fill(left + 1, right - 1, run.row, run.row + 1, .25, Telegraph.JADE.fill, .55 * fade);
+            fill(left, left + 1, run.row, run.row + 1, .25, Telegraph.JADE.edge, fade);
+            fill(right - 1, right, run.row, run.row + 1, .25, Telegraph.JADE.edge, fade);
+        }
+    }
+
     private static final Run[] FAULTS = faultRuns();
 
     private static Run[] faultRuns() {

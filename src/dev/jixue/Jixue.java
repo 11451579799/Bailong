@@ -4,7 +4,6 @@ import net.fabricmc.api.ModInitializer;
 import net.fabricmc.fabric.api.command.v2.CommandRegistrationCallback;
 import net.fabricmc.fabric.api.entity.event.v1.ServerLivingEntityEvents;
 
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerLifecycleEvents;
 import net.fabricmc.fabric.api.event.player.UseEntityCallback;
 import net.fabricmc.fabric.api.networking.v1.PayloadTypeRegistry;
 import net.fabricmc.loader.api.FabricLoader;
@@ -45,12 +44,12 @@ public final class Jixue implements ModInitializer {
     static boolean summonDragon(ServerPlayer player, boolean ascended) {
         ServerLevel level = player.level();
         if (level.getDifficulty() == Difficulty.PEACEFUL)
-            return fail(player, "和平难度下白龙不会应战。");
+            return fail(player, "command.jixue.peaceful");
         if (find(level, player.position()) != null)
-            return fail(player, "附近已有一条白龙。");
+            return fail(player, "command.jixue.nearby");
         WhiteDragon dragon = ModEntities.DRAGON.create(level, EntitySpawnReason.TRIGGERED);
         if (dragon == null)
-            return fail(player, "白龙暂时无法应战。");
+            return fail(player, "command.jixue.failed");
         Vec3 pos = player.position().add(Vec3.directionFromRotation(0, player.getYRot()).scale(15)).add(0, 4, 0);
         dragon.snapTo(pos, player.getYRot() + 180, 0);
         dragon.face(player.getYRot() + 180);
@@ -66,20 +65,20 @@ public final class Jixue implements ModInitializer {
         level.sendParticles(ParticleTypes.SNOWFLAKE, pos.x, pos.y + 2.5, pos.z, 84, 3.4, 2.2, 3.4, .16);
         level.sendParticles(ParticleTypes.END_ROD, pos.x, pos.y + 2.8, pos.z, 44, 2.8, 1.8, 2.8, .14);
         level.sendParticles(ParticleTypes.ELECTRIC_SPARK, pos.x, pos.y + 2.2, pos.z, 36, 2.4, 1.6, 2.4, .18);
-        player.sendSystemMessage(Component.literal("§b霁雪 §8· §f击中龙首。留意地面的霜纹，避开蓄势区。"));
+        player.sendSystemMessage(Component.translatable("command.jixue.summon"));
         return true;
     }
 
     static boolean summonMaiden(ServerPlayer player) {
         Mob maiden = Setsu.createMaiden(player.level());
         if (maiden == null)
-            return fail(player, "召唤龙娘需要安装独立模组霁雪（setsu），龙珠不会消耗。");
+            return fail(player, "command.jixue.setsu");
         Vec3 pos = player.position().add(Vec3.directionFromRotation(0, player.getYRot()).scale(3));
         maiden.snapTo(pos, player.getYRot() + 180, 0);
         if (!place(player, maiden))
             return false;
         maiden.playSound(SoundEvents.AMETHYST_BLOCK_CHIME, 1.6F, 1.16F);
-        player.sendSystemMessage(Component.literal("§b霁雪 §8· §f龙娘已应召。"));
+        player.sendSystemMessage(Component.translatable("command.jixue.maiden"));
         return true;
     }
 
@@ -87,12 +86,12 @@ public final class Jixue implements ModInitializer {
         ServerLevel level = player.level();
         if (!level.getWorldBorder().isWithinBounds(mob.blockPosition()) || !level.isInWorldBounds(mob.blockPosition())
                 || !level.noCollision(mob))
-            return fail(player, "前方空间不足，换一处开阔地。");
+            return fail(player, "command.jixue.space");
         return level.addFreshEntity(mob);
     }
 
     private static boolean fail(Player p, String reason) {
-        p.sendSystemMessage(Component.literal("§7" + reason));
+        p.sendSystemMessage(Component.translatable(reason).withStyle(net.minecraft.ChatFormatting.GRAY));
         return false;
     }
 
@@ -102,14 +101,18 @@ public final class Jixue implements ModInitializer {
         ModEffects.bootstrap();
         ModBlocks.bootstrap();
         DragonVoice.bootstrap();
+        BossSounds.bootstrap();
         ModEntities.registerAttributes();
         ModItems.registerCreativeTab();
+        PayloadTypeRegistry.clientboundPlay().register(StormSignal.TYPE, StormSignal.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(RideSignal.TYPE, RideSignal.CODEC);
+        PayloadTypeRegistry.clientboundPlay().register(CombatFrame.TYPE, CombatFrame.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(LightningBeam.TYPE, LightningBeam.CODEC);
         PayloadTypeRegistry.clientboundPlay().register(FrostPattern.TYPE, FrostPattern.CODEC);
-        ServerLifecycleEvents.SERVER_STOPPED.register(s -> Tactics.stop(s));
         SanctumStructure.bootstrap();
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_LEVEL_TICK.register(AstrolabeItem::tick);
         net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_LEVEL_TICK.register(RuinCourt::tick);
+        net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_LEVEL_TICK.register(Charms::tick);
         ServerLivingEntityEvents.ALLOW_DAMAGE.register((entity, source, amount) ->
                 !(entity instanceof ServerPlayer sp && MirrorAegisItem.tryPerfectGuard(sp.level(), sp, source, amount)));
         UseEntityCallback.EVENT.register((player, world, hand, entity, hitResult) -> {
@@ -138,29 +141,29 @@ public final class Jixue implements ModInitializer {
         Vec3 look = Vec3.directionFromRotation(0, p.getYRot());
         BlockPos center = BlockPos.containing(p.position().add(look.scale(22)));
         CloudseaSanctum.build((ServerLevel) p.level(), center);
-        src.sendSuccess(() -> Component.literal("§b云海霜天台 §8· §f已于 (" + center.getX() + ", " + center.getY()
-                + ", " + center.getZ() + ") 凝筑完成。"), false);
+        src.sendSuccess(() -> Component.translatable("command.jixue.sanctum",
+                center.getX(), center.getY(), center.getZ()), false);
         return 1;
     }
 
     private static int reloadConfig(CommandSourceStack src) {
         boolean ok = BossConfig.reload();
         if (ok)
-            src.sendSuccess(() -> Component.literal("§b霁雪配置 §8· §f已热重载 jixue-boss.properties。"), false);
+            src.sendSuccess(() -> Component.translatable("command.jixue.reload"), false);
         else
-            src.sendFailure(Component.literal("无法重载 jixue-boss.properties。"));
+            src.sendFailure(Component.translatable("command.jixue.reload_failed"));
         return ok ? 1 : 0;
     }
 
     private static int manage(CommandSourceStack src, boolean remove) {
         WhiteDragon d = find(src.getLevel(), src.getPosition());
         if (d == null) {
-            src.sendFailure(Component.literal("96 格内没有白龙。"));
+            src.sendFailure(Component.translatable("command.jixue.absent"));
             return 0;
         }
         if (remove)
             d.discard();
-        src.sendSuccess(() -> Component.literal(remove ? "白龙已归云，无掉落。" : d.description()), false);
+        src.sendSuccess(() -> remove ? Component.translatable("command.jixue.dismissed") : d.description(), false);
         return 1;
     }
 }

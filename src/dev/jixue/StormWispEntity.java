@@ -17,7 +17,6 @@ import net.minecraft.world.entity.ai.attributes.Attributes;
 import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
-import net.minecraft.world.item.Items;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
@@ -104,7 +103,7 @@ public final class StormWispEntity extends Monster {
             return;
         // The player must be able to aim at the eye, dodge the rings and use
         // the opening. Resume with a fresh warning, staggered across wisps.
-        if (Battle.Move.fromCast(owner.casting()) == Battle.Move.ECLIPSE || owner.staggerTicks() > 0) {
+        if (owner.underDome() || Battle.Move.fromCast(owner.casting()) == Battle.Move.ECLIPSE || owner.staggerTicks() > 0) {
             attackCooldown = Math.max(attackCooldown, 24 + Math.floorMod(getId() * 11, 23));
             return;
         }
@@ -118,14 +117,11 @@ public final class StormWispEntity extends Monster {
             Vec3 from = position().add(0, 0.5, 0);
             Vec3 to = target.getEyePosition();
             LightningBeam.send(level, from, to);
-            if (target instanceof ServerPlayer sp && sp.isUsingItem()
-                    && (sp.getUseItem().is(Items.SHIELD) || sp.getUseItem().is(ModItems.MIRROR_AEGIS))
-                    && sp.getTicksUsingItem() <= 10) {
+            if (target instanceof ServerPlayer sp && Charms.parry(sp, this, 10)) {
                 // Deflecting the wisp's beam instantly shatters the wisp into dragon backlash!
                 level.playSound(null, sp.getX(), sp.getY(), sp.getZ(), SoundEvents.ANVIL_LAND,
                         SoundSource.PLAYERS, 0.85F, 1.52F);
-                triggerBacklash(level, sp);
-                discard();
+                dispel(level, sp);
             } else {
                 target.hurtServer(level, level.damageSources().mobAttack(this), 6.0F);
                 ModEffects.applyFrostMark(target, 100, 1);
@@ -155,6 +151,11 @@ public final class StormWispEntity extends Monster {
             triggerBacklash(sl, attacker instanceof ServerPlayer sp ? sp : null);
         }
         super.die(source);
+    }
+
+    void dispel(ServerLevel level, ServerPlayer player) {
+        triggerBacklash(level, player);
+        discard();
     }
 
     private void triggerBacklash(ServerLevel level, ServerPlayer player) {

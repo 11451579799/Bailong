@@ -54,7 +54,7 @@ public final class CloudCleaverItem extends Item {
 
     @Override
     public Component getName(ItemStack stack) {
-        return Component.literal(isWhipForm(stack) ? "§d霜霄断云 §7〔龙脊雷鞭〕" : "§b霜霄断云 §7〔霜刃太刀〕");
+        return Component.translatable(isWhipForm(stack) ? "relic.jixue.whip" : "relic.jixue.blade");
     }
 
     @Override
@@ -62,6 +62,7 @@ public final class CloudCleaverItem extends Item {
         super.hurtEnemy(stack, target, attacker);
         if (!(attacker.level() instanceof ServerLevel sl))
             return;
+        stack.hurtAndBreak(1, attacker, net.minecraft.world.entity.EquipmentSlot.MAINHAND);
         if (!isWhipForm(stack)) {
             // Blade Form: rapidly build Frost Mark stacks
             ModEffects.applyFrostMark(target, 140, 2);
@@ -86,9 +87,9 @@ public final class CloudCleaverItem extends Item {
             boolean nextWhip = !isWhipForm(stack);
             setWhipForm(stack, nextWhip);
             sp.getCooldowns().addCooldown(stack, 18);
-            sp.sendOverlayMessage(Component.literal(nextWhip
-                    ? "§d霜霄断云  §7·  §f化形为 §d龙脊雷鞭 §7（七格弧扫 · 连锁霜雷引爆）"
-                    : "§b霜霄断云  §7·  §f化形为 §b霜刃太刀 §7（叠霜印 · 缩地斩）"));
+            sp.sendOverlayMessage(Component.translatable(nextWhip
+                    ? "relic.jixue.to_whip"
+                    : "relic.jixue.to_blade"));
             sl.playSound(null, sp.getX(), sp.getY(), sp.getZ(), SoundEvents.AMETHYST_BLOCK_CHIME, SoundSource.PLAYERS,
                     1.15F, nextWhip ? 0.82F : 1.42F);
             sl.playSound(null, sp.getX(), sp.getY(), sp.getZ(), SoundEvents.PLAYER_ATTACK_SWEEP, SoundSource.PLAYERS,
@@ -155,17 +156,13 @@ public final class CloudCleaverItem extends Item {
     private void whipSweep(ServerLevel level, LivingEntity user, double reach, float damage, boolean detonateFrost) {
         Vec3 origin = user.getEyePosition();
         Vec3 fwd = user.getLookAngle().normalize();
-        // Luminous 7-block sweeping whip arc particles
-        for (int i = -6; i <= 6; i++) {
-            Vec3 ray = fwd.yRot((float) Math.toRadians(i * 9.0));
-            Vec3 pt = origin.add(ray.scale(reach * 0.85)).subtract(0, 0.35, 0);
-            level.sendParticles(ParticleTypes.ELECTRIC_SPARK, pt.x, pt.y, pt.z, 3, 0.18, 0.14, 0.18, 0.06);
-            if (i % 2 == 0)
-                level.sendParticles(ParticleTypes.SWEEP_ATTACK, pt.x, pt.y, pt.z, 1, 0, 0, 0, 0);
-        }
+        if (detonateFrost)
+            new FrostPattern(FrostPattern.Shape.WHIP, origin, reach, true, fwd, 0).send(level);
+        else
+            level.sendParticles(ParticleTypes.SWEEP_ATTACK, origin.x, origin.y, origin.z, 1, 0, 0, 0, 0);
         level.playSound(null, origin.x, origin.y, origin.z, SoundEvents.LIGHTNING_BOLT_IMPACT, SoundSource.PLAYERS,
                 0.75F, 1.32F);
-        AABB area = user.getBoundingBox().inflate(reach, 2.5, reach);
+        AABB area = user.getBoundingBox().inflate(reach);
         boolean boosted = user.hasEffect(ModEffects.STORM_RESONANCE);
         float finalDmg = boosted ? damage * 1.25F : damage;
         for (LivingEntity e : level.getEntitiesOfClass(LivingEntity.class, area,
@@ -178,6 +175,10 @@ public final class CloudCleaverItem extends Item {
                 continue;
             var src = user instanceof ServerPlayer sp ? level.damageSources().playerAttack(sp)
                     : level.damageSources().mobAttack(user);
+            if (detonateFrost && e instanceof StormWispEntity wisp && user instanceof ServerPlayer player) {
+                wisp.dispel(level, player);
+                continue;
+            }
             e.hurtServer(level, src, finalDmg);
             // Whip gently pulls regular foes inward toward optimal combo distance
             if (!(e instanceof WhiteDragon)) {

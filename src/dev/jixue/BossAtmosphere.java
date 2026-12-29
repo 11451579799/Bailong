@@ -11,6 +11,33 @@ import java.util.List;
 /** Local storm geometry, particles and sound. Leave world fog to the active renderer. */
 final class BossAtmosphere {
     private static double intensity;
+    private static Vec3 distant;
+    private static int lifetime, call;
+
+    static void locate(net.minecraft.core.BlockPos pos, net.minecraft.world.entity.player.Player player) {
+        Vec3 at = Vec3.atCenterOf(pos);
+        if (lifetime > 30 && distant != null && player.distanceToSqr(at) > player.distanceToSqr(distant))
+            return;
+        distant = at;
+        lifetime = 70;
+    }
+
+    static Vec3 distant() { return distant; }
+
+    private static void horizon(Minecraft mc) {
+        if (lifetime <= 0 || --lifetime == 0) {
+            distant = null;
+            return;
+        }
+        Vec3 delta = distant.subtract(mc.player.position());
+        double gain = Presentation.horizon(delta.length());
+        if (gain > .1 && --call <= 0) {
+            call = 230 + mc.level.getRandom().nextInt(170);
+            Vec3 at = mc.player.position().add(delta.normalize().scale(14));
+            mc.level.playLocalSound(at.x, at.y + 5, at.z, DragonVoice.FAR, SoundSource.AMBIENT,
+                    (float) (.48 * gain), .83f, false);
+        }
+    }
     private static int windCooldown = 40, thunderCooldown = 140;
     private static double windAngle;
     private static Vec3 stormCenter;
@@ -42,6 +69,8 @@ final class BossAtmosphere {
     }
 
     public static void reset() {
+        distant = null;
+        lifetime = call = 0;
         intensity = stormCover = 0.;
         stormCenter = null;
         strokes = List.of();
@@ -53,6 +82,7 @@ final class BossAtmosphere {
     static void tick(Minecraft mc, WhiteDragon boss, int phase, double distance) {
         if (mc.level == null || mc.player == null || mc.isPaused())
             return;
+        horizon(mc);
         if (!strokes.isEmpty() && mc.level.getGameTime() - strokes.getLast().time >= STROKE_TICKS)
             strokes = List.of();
         if (boss == null && intensity < 0.001) {
@@ -61,11 +91,11 @@ final class BossAtmosphere {
             stormCover = 0.;
             return;
         }
-        boolean active = boss != null && boss.isAlive() && !boss.lastStand() && distance < 58.0;
+        boolean active = boss != null && boss.isAlive() && !boss.lastStand() && distance < 84.0;
         boolean engaged = active && boss.isEngaged();
         boolean ascended = active && boss.isAscended();
         double targetIntensity = active
-                ? Presentation.distanceFalloff(distance, 58.0) * (engaged ? (ascended ? 1.15 : 1.0) : 0.35)
+                ? Presentation.distanceFalloff(distance, 84.0) * (engaged ? (ascended ? 1.15 : 1.0) : 0.35)
                 : 0.;
         intensity += (targetIntensity - intensity) * 0.10;
         if (engaged && (stormCenter == null || !boss.stormCenter().closerToCenterThan(stormCenter, .1)))
@@ -75,15 +105,15 @@ final class BossAtmosphere {
         Battle.Move move = engaged ? Battle.Move.fromCast(boss.casting()) : null;
         boolean thunder = move == Battle.Move.THUNDER;
         boolean eclipse = move == Battle.Move.ECLIPSE;
-        double cover = !engaged ? 0 : eclipse || thunder ? 1 : phase == 3 ? .94 : phase == 2 ? .68 : .32;
-        stormCover += (cover - stormCover) * .065;
+        double cover = !engaged ? 0 : eclipse || thunder || boss.underDome() ? 1 : phase == 3 ? .94 : phase == 2 ? .68 : .32;
+        stormCover += (cover - stormCover) * (boss != null && boss.lastStand() ? .5 : .065);
         if (!active || intensity < 0.04 || eclipse && boss.clock() >= 27 && boss.clock() <= 36)
             return;
 
         // Client-only wind-driven snow flurries & engaged storm motes (zero server tick cost)
         windAngle += engaged ? 0.024 : 0.014;
         double wx = Math.cos(windAngle), wz = Math.sin(windAngle);
-        int flakes = !engaged ? 1 : (phase == 3 || ascended) ? 8 : phase == 2 ? 5 : 3;
+        int flakes = !engaged ? 1 : (phase == 3 || ascended) ? 6 : phase == 2 ? 5 : 3;
         Vec3 center = mc.player.position();
         double gale = 0;
         if (eclipse && boss.clock() < -10 && !boss.sigils(0).isEmpty()) {
@@ -103,6 +133,8 @@ final class BossAtmosphere {
             double rx = center.x + (rng.nextDouble() - 0.5) * 26.0;
             double ry = center.y + 1.5 + rng.nextDouble() * 11.0;
             double rz = center.z + (rng.nextDouble() - 0.5) * 26.0;
+            if (mc.gameRenderer.mainCamera().position().distanceToSqr(rx, ry, rz) < 19)
+                continue;
             mc.level.addParticle(ParticleTypes.SNOWFLAKE, rx, ry, rz, wx * spd, -.04 - .02 * phase + gale, wz * spd);
         }
         if (engaged && (phase == 3 || ascended || (phase == 2 && rng.nextInt(4) == 0)) && rng.nextInt(2) == 0) {

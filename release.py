@@ -83,17 +83,17 @@ with ZipFile(jar) as z:
             else:assert mesh['elements']
 files = [jar, Path("README.md"), Path("build.py"), Path("BossEnv.py"), Path("release.py"),
          Path("art/src/content_pack.py"), Path("art/src/dragon_colors.py"), Path("art/src/form.py"),
-         Path("art/src/flight_storage.py"), Path("art/src/dragon_voice.py")]
+         Path("art/src/flight_storage.py"), Path("art/src/dragon_voice.py"), Path("art/src/sentinel.py")]
 for pattern in ("src/**/*.java", "resources/**/*", "test/**/*.java", "art/src/materials/*.py",
                 "tools/*.py", "tools/preview/*.java", "tools/preview/*.txt", "PROJECT_MAP.md", "AGENTS.md"):
     files.extend(f for f in sorted(Path(".").glob(pattern)) if f.is_file())
-for name in ("dragon.json", "uv.json", "flight.bin"):
+for name in ("dragon.json", "uv.json", "flight.bin", "frost_sentinel.bbmodel"):
     files.append(Path("art/work") / name)
 for style in ("Jade", "Violet"):
     files.extend([Path(f"art/variants/{style.lower()}.png"), Path(f"resourcepacks/Jixue-{style}-26.4.zip")])
 
 if not args.compact:
-    for name in ("Bailong", "Flight", "Pursuit", "variants/Jade", "variants/Violet"):
+    for name in ("Bailong", "Sentinel", "Flight", "Pursuit", "variants/Jade", "variants/Violet"):
         blend = Path("art") / (name + ".blend")
         if blend.is_file():
             files.append(blend)

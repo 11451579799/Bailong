@@ -17,11 +17,17 @@ public final class BossConfig {
     public double damageScale = 1.0;
     public double multiplayerHealthBonus = 0.35;
     public double multiplayerStanceBonus = 0.25;
-    public double ascendedHealthScale = 1.45;
+    static final int BASE_HEALTH = 820;
+    private static final double ASCENDED_SCALE = 1250. / BASE_HEALTH;
+    public double ascendedHealthScale = ASCENDED_SCALE;
     public double ascendedDamageScale = 1.20;
     public double shakeIntensity = 1.0;
-    public boolean terrainDestruction = true;
-    public boolean customHud = true;
+    public enum HudHintLevel { FULL, MINIMAL, IMMERSIVE }
+
+    public boolean worldTerrainDestruction = true;
+    public boolean ruinDestruction = true;
+    public boolean perPlayerLoot;
+    public HudHintLevel hudHintLevel = HudHintLevel.FULL;
     public boolean sanctumGeneration = true;
 
     private static volatile BossConfig active = new BossConfig();
@@ -66,11 +72,18 @@ public final class BossConfig {
         cfg.damageScale = clampDouble(p, "damageScale", 1.0, 0.3, 4.0);
         cfg.multiplayerHealthBonus = clampDouble(p, "multiplayerHealthBonus", 0.35, 0.0, 1.5);
         cfg.multiplayerStanceBonus = clampDouble(p, "multiplayerStanceBonus", 0.25, 0.0, 1.0);
-        cfg.ascendedHealthScale = clampDouble(p, "ascendedHealthScale", 1.45, 1.0, 4.0);
+        cfg.ascendedHealthScale = clampDouble(p, "ascendedHealthScale", ASCENDED_SCALE, 1.0, 4.0);
         cfg.ascendedDamageScale = clampDouble(p, "ascendedDamageScale", 1.20, 1.0, 3.0);
         cfg.shakeIntensity = clampDouble(p, "shakeIntensity", 1.0, 0.0, 2.0);
-        cfg.terrainDestruction = parseBool(p, "terrainDestruction", true);
-        cfg.customHud = parseBool(p, "customHud", true);
+        cfg.worldTerrainDestruction = parseBool(p, "worldTerrainDestruction", parseBool(p, "terrainDestruction", true));
+        cfg.ruinDestruction = parseBool(p, "ruinDestruction", true);
+        cfg.perPlayerLoot = parseBool(p, "perPlayerLoot", false);
+        String legacy = parseBool(p, "customHud", true) ? "FULL" : "IMMERSIVE";
+        try {
+            cfg.hudHintLevel = HudHintLevel.valueOf(p.getProperty("hudHintLevel", legacy).strip().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException ignored) {
+            cfg.hudHintLevel = HudHintLevel.FULL;
+        }
         cfg.sanctumGeneration = parseBool(p, "sanctumGeneration", true);
         return cfg;
     }
@@ -82,15 +95,21 @@ public final class BossConfig {
                 damageScale=%.2f
                 multiplayerHealthBonus=%.2f
                 multiplayerStanceBonus=%.2f
-                ascendedHealthScale=%.2f
+                ascendedHealthScale=%s
                 ascendedDamageScale=%.2f
                 shakeIntensity=%.2f
-                terrainDestruction=%s
-                customHud=%s
+                worldTerrainDestruction=%s
+                ruinDestruction=%s
+                perPlayerLoot=%s
+                hudHintLevel=%s
                 sanctumGeneration=%s
                 """, healthScale, damageScale, multiplayerHealthBonus, multiplayerStanceBonus,
                 ascendedHealthScale, ascendedDamageScale, shakeIntensity,
-                terrainDestruction, customHud, sanctumGeneration);
+                worldTerrainDestruction, ruinDestruction, perPlayerLoot, hudHintLevel, sanctumGeneration);
+    }
+
+    boolean allowWorld(boolean mobGriefing) {
+        return worldTerrainDestruction && mobGriefing;
     }
 
     /** Computes scaled boss HP for multiplayer party size & ascended eclipse mode. */

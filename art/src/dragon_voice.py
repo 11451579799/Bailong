@@ -250,7 +250,11 @@ def export(ending_only=False):
             'subtitle':'subtitles.jixue.dragon.'+event,
             'sounds':[{'name':'jixue:dragon/'+key,'attenuation_distance':48 if event in ('aloft','challenge','death','tempest') else 16 if event == 'strain' else 32}
                       for key in variants]} for event,variants in EVENTS.items()}
-    (ASSETS/'sounds.json').write_text(json.dumps(bank,indent=2)+'\n', encoding='utf8')
+    # Only refresh the legacy voice entries. Music, combat effects and distant calls are independent.
+    manifest = ASSETS/'sounds.json'
+    events = json.loads(manifest.read_text(encoding='utf8')) if manifest.exists() else {}
+    events.update(bank)
+    manifest.write_text(json.dumps(events,indent=2)+'\n', encoding='utf8')
 
 
 if __name__ == '__main__':

@@ -59,10 +59,10 @@ public final class AstrolabeItem extends Item {
         if (target != null)
             active.put(player, target);
         else
-            player.sendOverlayMessage(Component.literal(level.dimension() != Level.OVERWORLD
-                    ? "§b寻龙星盘 §7· 请回主世界寻龙"
-                    : !BossConfig.get().sanctumGeneration ? "§7霜天台自然生成已关闭，未发现已知祭坛"
-                    : "§7附近未发现霜天台，向雪原或山地前进后重试"));
+            player.sendOverlayMessage(Component.translatable(level.dimension() != Level.OVERWORLD
+                    ? "nav.jixue.overworld"
+                    : !BossConfig.get().sanctumGeneration ? "nav.jixue.disabled"
+                    : "nav.jixue.missing"));
         return target;
     }
 
@@ -92,13 +92,14 @@ public final class AstrolabeItem extends Item {
         double dx = p.getX() + 0.5 - player.getX(), dz = p.getZ() + 0.5 - player.getZ();
         double distance = Math.hypot(dx, dz);
         int dy = p.getY() - player.getBlockY();
-        String turn = CloudseaSanctum.turn(dx, dz, player.getYRot());
+        var bearing = CloudseaSanctum.turn(dx, dz, player.getYRot());
+        Component turn = Component.translatable(bearing.key(), bearing.degrees());
         if (distance < 4)
-            turn = !target.confirmed() ? "等待确认" : Math.abs(dy) <= 3 ? "已抵达" : "水平已到达";
-        String height = target.confirmed() && distance < 80 && Math.abs(dy) > 3
-                ? (dy > 0 ? " ↑" : " ↓") + Math.abs(dy) + "格" : "";
-        player.sendOverlayMessage(Component.literal((target.confirmed() ? "§b霜天祭坛" : "§7霜天台·推测")
-                + "  §f" + turn + "  §e" + Math.round(distance) + "格" + height
-                + "  §7X " + p.getX() + "  Z " + p.getZ()));
+            turn = Component.translatable(!target.confirmed() ? "nav.jixue.pending" : Math.abs(dy) <= 3 ? "nav.jixue.arrived" : "nav.jixue.level");
+        Component height = target.confirmed() && distance < 80 && Math.abs(dy) > 3
+                ? Component.translatable(dy > 0 ? "nav.jixue.higher" : "nav.jixue.lower", Math.abs(dy)) : Component.empty();
+        player.sendOverlayMessage(Component.translatable("nav.jixue.guide",
+                Component.translatable(target.confirmed() ? "nav.jixue.altar" : "nav.jixue.predicted"),
+                turn, Math.round(distance), height, p.getX(), p.getZ()));
     }
 }

@@ -30,7 +30,7 @@ final class DragonSinewItem extends Item {
         Vec3 start = player.getEyePosition(), path = hit.getLocation().subtract(start);
         if (hit.getType() != HitResult.Type.BLOCK || path.y <= 0 || path.lengthSqr() < 4) {
             if (player instanceof ServerPlayer sp)
-                sp.sendOverlayMessage(Component.literal("§b霁雪龙筋  §f·  瞄准 24 格内高于视线的方块"));
+                sp.sendOverlayMessage(Component.translatable("relic.jixue.aim"));
             return InteractionResult.FAIL;
         }
         if (player instanceof ServerPlayer sp) {

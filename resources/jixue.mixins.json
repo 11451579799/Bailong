@@ -2,9 +2,11 @@
   "required": true,
   "package": "dev.jixue.mixin",
   "compatibilityLevel": "JAVA_25",
+  "mixins": ["GalePlumeMixin"],
   "client": [
     "CameraMixin",
-    "BossHealthOverlayMixin"
+    "BossHealthOverlayMixin",
+    "CombatOverlayMixin"
   ],
   "injectors": {
     "defaultRequire": 1

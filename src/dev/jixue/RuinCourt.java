@@ -67,7 +67,7 @@ final class RuinCourt extends SavedData {
     }
 
     private static void collapse(ServerLevel level, BlockPos altar, UUID guardian, boolean wheel) {
-        if (!DragonTerrain.allowed(level))
+        if (!BossConfig.get().ruinDestruction)
             return;
         RuinCourt data = get(level);
         for (Site site : data.sites) {
@@ -92,6 +92,9 @@ final class RuinCourt extends SavedData {
         while (it.hasNext()) {
             Site s = it.next();
             if (s.sink < 0) {
+                // Consult the saved court even outside simulation distance. Never load its chunks.
+                if (level.getGameTime() % 30 == 0 && s.missing == 0)
+                    StormSignal.broadcast(level, s.altar);
                 if (s.cursor >= RuinLayout.cells().length && !s.fracturing() && !s.splitting()
                         && level.getGameTime() - s.start > CloudseaSanctum.RISE_END && level.getGameTime() % 10 != 0)
                     continue;
@@ -109,7 +112,7 @@ final class RuinCourt extends SavedData {
                     if (s.build(level))
                         data.setDirty();
                     if (s.cursor >= RuinLayout.cells().length && (s.fracturing() || s.splitting())
-                            && DragonTerrain.allowed(level)) {
+                            && BossConfig.get().ruinDestruction) {
                         s.collapse(level, !s.fracturing());
                         data.setDirty();
                     }
@@ -182,8 +185,7 @@ final class RuinCourt extends SavedData {
                 if (!owns(p) || !level.isLoaded(p))
                     continue;
                 var state = level.getBlockState(p);
-                if (!state.is(ModBlocks.SEAL_MASONRY) || state.getValue(ModBlocks.CARVING) != cell.carving()
-                        || !level.removeBlock(p, false))
+                if (!state.is(ModBlocks.ruinBlock(cell.carving())) || !level.removeBlock(p, false))
                     continue;
                 if (debris++ % 18 != 0)
                     continue;
@@ -220,7 +222,7 @@ final class RuinCourt extends SavedData {
                     continue;
                 if (intersects(occupied, pos))
                     continue;
-                var state = ModBlocks.SEAL_MASONRY.defaultBlockState().setValue(ModBlocks.CARVING, c.carving());
+                var state = ModBlocks.ruinState(c.carving());
                 if (level.setBlock(pos, state, Block.UPDATE_CLIENTS | Block.UPDATE_KNOWN_SHAPE)) {
                     placed.add(pos.asLong());
                     if (owned != null)
@@ -250,7 +252,7 @@ final class RuinCourt extends SavedData {
                     continue;
                 BlockPos foot = player.blockPosition().below();
                 if (Math.abs(foot.getX() - altar.getX()) <= 54 && Math.abs(foot.getZ() - altar.getZ()) <= 54
-                        && level.getBlockState(foot).is(ModBlocks.SEAL_MASONRY))
+                        && ModBlocks.isRuinBlock(level.getBlockState(foot)))
                     player.addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING,
                             200 + Math.max(0, foot.getY() - altar.getY()) * 10, 0, false, false, true));
             }
@@ -262,7 +264,7 @@ final class RuinCourt extends SavedData {
                     skipped++;
                     continue;
                 }
-                if (level.getBlockState(p).is(ModBlocks.SEAL_MASONRY))
+                if (ModBlocks.isRuinBlock(level.getBlockState(p)))
                     level.setBlock(p, Blocks.AIR.defaultBlockState(), Block.UPDATE_CLIENTS);
                 long last = placed.removeLong(placed.size() - 1);
                 if (skipped > 0)

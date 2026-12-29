@@ -1,0 +1,73 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing true
+gamerule minecraft:advance_time false
+time set 1000
+gamemode creative @a
+fill -22 101 0 22 104 44 minecraft:stone
+fill -19 105 3 19 106 41 minecraft:snow_block
+fill -14 107 8 14 108 36 minecraft:stone
+setblock 0 109 0 minecraft:stone
+tp @a 0.5 110 0.5 0 0
+WAIT 800
+execute as @p at @s run jixue sanctum
+WAIT 800
+tp @a 0.5 111 17.5 0 -16
+STAGE ARRIVAL
+WAIT 2200
+MIX APPROACH
+STAGE BATTLE
+WAIT 1800
+MIX BATTLE
+STAGE DISC
+WAIT 800
+MIX DISC
+STAGE EJECT
+WAIT 1500
+MIX BATTLE
+gamemode spectator @a
+tp @a 11 126 1 28 29
+STAGE HAIL -4
+WAIT 1600
+PIC frost
+STAGE LANCE 16
+WAIT 1000
+PIC lance
+STAGE ECLIPSE 16
+WAIT 1400
+MIX ECLIPSE_HUSH
+PIC solar
+tp @a 0.5 112 6.5 0 -46
+STAGE ECLIPSE -25
+WAIT 1300
+PIC vortex
+tp @a -6 114 10 -32 -17
+WAIT 1200
+PIC sky
+tp @a 0.5 114 15 -90 -15
+WAIT 700
+PIC daylight
+tp @a -6 114 10 -32 -17
+WAIT 500
+STAGE ECLIPSE 48 EYE
+WAIT 200
+MIX BATTLE
+WAIT 70
+PIC impact
+STAGE ECLIPSE 68
+tp @a 11 126 1 28 29
+WAIT 1200
+PIC shelter
+tp @a 0.5 116 -163 0 -23
+WAIT 3600
+PIC distant
+tp @a 0.5 120 -226 0 -20
+WAIT 2300
+PIC horizon
+tp @a 0.5 113 10.5 0 -18
+WAIT 2400
+STAGE FAREWELL
+WAIT 1800
+MIX LAST_STAND
+tp @a 0.5 116 -160 0 -20
+WAIT 3000
+MIX SILENCE

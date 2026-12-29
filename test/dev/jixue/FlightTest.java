@@ -168,7 +168,7 @@ final class FlightTest {
 
     private static void testRites() {
         for (int phase = 2; phase <= 3; phase++) {
-            int length = phase == 2 ? PursuitPath.BREAK_FREE_TICKS : PursuitPath.ASCENT_TICKS;
+            int length = Battle.DOME_TICKS;
             Flight rig = new Flight(Flight.STANDARD);
             rig.expression(phase, false, true, false);
             Vec3 last = null;
@@ -188,7 +188,7 @@ final class FlightTest {
                     if (clock >= 24 && clock <= 36)
                         maxDrop = Math.max(maxDrop, neck.y - v.y);
                 }
-                if (clock == 30 && (phase == 2 ? p.y > 96 : p.y < 118))
+                if (clock == 30 && (phase == 2 ? p.y != 131 : p.y != 136))
                     throw new AssertionError("Missing change of altitude");
             }
             if (phase == 3 && maxDrop < 7)
@@ -2085,6 +2085,11 @@ final class FlightTest {
         for (var move : Battle.Move.values()) {
             if (move == Battle.Move.ECLIPSE)
                 continue;
+            if (move == Battle.Move.CYCLONE || move == Battle.Move.REBOUND) {
+                if (FrostFloor.visible(move, -1))
+                    throw new AssertionError("Air-only threat on ground");
+                continue;
+            }
             int lead = Presentation.warningLead(move);
             if (FrostFloor.visible(move, -lead - .1) || !FrostFloor.visible(move, -lead)
                     || FrostFloor.visible(move, move.duration()))

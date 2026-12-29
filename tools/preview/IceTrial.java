@@ -4,8 +4,8 @@ import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.phys.Vec3;
 
-/** Offline advice only. The dragon still chooses, aims and executes each move. */
-public final class IceTrial implements Tactics.Advisor {
+/** Stage the next legal opener. The dragon still chooses, aims and executes each move. */
+public final class IceTrial {
     private final boolean bloom;
     private volatile boolean star;
     private boolean petal;
@@ -20,22 +20,14 @@ public final class IceTrial implements Tactics.Advisor {
     }
 
     public int start(ServerPlayer p) {
-        Tactics.start(p.level().getServer(), this);
         if (!Jixue.summonDragon(p, true))
             throw new IllegalStateException("Cannot start ice trial");
         dragon = Jixue.find(p.level(), p.position());
         if (bloom)
             dragon.setHealth(.29f * dragon.getMaxHealth());
+        dragon.chain.script(bloom ? Battle.Move.STAR : Battle.Move.FROST);
         return dragon.getId();
     }
-
-    public Battle.Move infer(Battle.State state) {
-        if (bloom)
-            return star ? Battle.Move.PETAL : Battle.Move.STAR;
-        return breath ? Battle.Move.HAIL : Battle.Move.FROST;
-    }
-
-    public void report(String state) {}
 
     public boolean inspect(ServerPlayer p, long elapsed) {
         if (!p.isAlive() || !dragon.isAlive() || elapsed > 85_000_000_000L)
@@ -43,6 +35,8 @@ public final class IceTrial implements Tactics.Advisor {
         if (tick == dragon.tickCount)
             return false;
         tick = dragon.tickCount;
+        dragon.chain.script(bloom ? (star ? Battle.Move.PETAL : Battle.Move.STAR)
+                : (breath ? Battle.Move.HAIL : Battle.Move.FROST));
         var move = Battle.Move.fromCast(dragon.casting());
         if (bloom) {
             if (move == null)
@@ -105,6 +99,6 @@ public final class IceTrial implements Tactics.Advisor {
     }
 
     public void stop(MinecraftServer server) {
-        Tactics.stop(server);
+        dragon.chain.script(null);
     }
 }

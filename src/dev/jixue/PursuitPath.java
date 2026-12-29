@@ -13,18 +13,21 @@ final class PursuitPath {
     static final double ENTRY_ANGLE = Math.atan2(WIDTH, 2 * DEPTH);
 
     static final int ENTRY_TICKS = 220;
-    static final int BREAK_FREE_TICKS = 60, ASCENT_TICKS = 72;
 
-    // Relative to the altar (or the quarry's position at the start of a field encounter).
-    // Both paths hold a readable silhouette before the roar at 24 ticks remaining.
     static Vec3 riteOffset(int phase, int remaining, double bearing, int hand) {
-        boolean ascent = phase == 3;
-        double gather = ease(((ascent ? ASCENT_TICKS : BREAK_FREE_TICKS) - remaining) / (ascent ? 38. : 27.));
-        double release = ease((26 - remaining) / 24.);
-        double angle = bearing + hand * ((ascent ? 1.65 : .92) * gather + .92 * release);
-        double radius = 16 - (ascent ? 7 : 5) * gather + 5 * release;
-        double height = ascent ? 16 + 13 * gather - 11 * release : 16 - 11 * gather + 14 * release;
+        double age = Battle.DOME_TICKS - remaining;
+        double rise = ease(age / 85);
+        double crown = Math.sin(Math.PI * ease((age - 65) / 85));
+        double angle = bearing + hand * (.057 * Math.min(age, 130) + .012 * Math.max(0, age - 130));
+        double radius = 18 - 9 * rise + 5 * crown;
+        double height = 10 + (phase == 2 ? 31 : 36) * rise + 9 * crown;
         return new Vec3(radius * Math.cos(angle), height, radius * Math.sin(angle));
+    }
+
+    static Vec3 skyfallOffset(double progress, double bearing, int hand) {
+        double angle = bearing + hand * (4.6 * progress);
+        double radius = 14 - 12 * ease(progress);
+        return new Vec3(radius * Math.cos(angle), 16 + 32 * ease(progress * 1.15), radius * Math.sin(angle));
     }
 
     private static double ease(double u) {
@@ -195,7 +198,9 @@ final class PursuitPath {
 
     // Move between the eaves and the top of the cloud deck. The low pass still crosses tether height.
     static double orbitHeight(int phase, boolean ascended, double wave) {
-        return 26 + 2 * (phase - 1) + (ascended ? 2 : 0) + 4 * wave;
+        if (phase == 1)
+            return 10 + 6 * wave;
+        return (phase == 2 ? 25 : 32) + (ascended ? 2 : 0) + (phase == 2 ? 12 : 16) * wave;
     }
 
     // Fix the footprint once, independently of the arcing path overhead.
@@ -206,7 +211,7 @@ final class PursuitPath {
         double distance = out.length();
         out = distance < .01 ? Vec3.directionFromRotation(0, heading).scale(-1) : out.scale(1 / distance);
         double radius = breath ? Math.clamp(distance, 12.5, 15) : Math.clamp(distance, 6.5, 9);
-        double height = orbitHeight(phase, ascended, 0) - (breath ? 8 : 5);
+        double height = phase == 1 ? 9 : orbitHeight(phase, ascended, 0) - (breath ? 8 : 5);
         return new Vec3(target.x + radius * out.x, ground + height, target.z + radius * out.z);
     }
 
