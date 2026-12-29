@@ -1,0 +1,18 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "ASA",
+    "GEG",
+    "ASA"
+  ],
+  "key": {
+    "A": "minecraft:amethyst_shard",
+    "S": "minecraft:snow_block",
+    "G": "minecraft:gold_ingot",
+    "E": "minecraft:ender_eye"
+  },
+  "result": {
+    "id": "jixue:seal"
+  }
+}

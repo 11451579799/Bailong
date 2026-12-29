@@ -1,0 +1,230 @@
+package dev.jixue.combat;
+
+import dev.jixue.combat.AttackCycle.Stage;
+import dev.jixue.combat.Battle.Move;
+import dev.jixue.combat.StrikeZone.Contact;
+import java.util.List;
+import java.util.UUID;
+import net.minecraft.world.phys.Vec3;
+import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+final class AttackTest {
+    @Test
+    void timingForEveryMove() {
+        for (Move move : Move.values())
+            timing(move);
+    }
+
+    @Test
+    void lureRestAndFollowUp() {
+        var call = new Battle.Chain();
+        assertTrue(call.lure(1) == Move.DASH && call.windup(true) == 38);
+        call.finish(false, false, false, false, true);
+        assertTrue(!call.pending() && call.rest(true) == 48);
+        call.lure(2);
+        call.finish(true, false, false, false, true);
+        assertTrue(call.pending() && call.rest(false) == 0);
+        call.lure(3);
+        call.finish(true, true, false, false, false);
+        assertTrue(!call.pending() && call.rest(false) == 48);
+    }
+
+    @Test
+    void stormClouds() {
+        var banks = new StormBanks();
+        for (double time : new double[]{100, 1046.5, 123456789.}) {
+            for (int clock : new int[]{-75, -54, -20, 22, 54}) {
+                var sky = StormBanks.Sky.at(time, true, clock);
+                assertTrue(sky.hitTile(Vec3.ZERO, new Vec3(0, 65, 0), 0, 0) == -1);
+                for (int arm = 0; arm < 6; arm++) {
+                    for (int j = 0; j < StormBanks.STEPS; j++) {
+                        Vec3 at = sky.block(arm, j).base();
+                        Vec3 below = at.add(0, -3, 0), above = at.add(0, 3, 0);
+                        int tile = sky.hitTile(below, above, 0, 0);
+                        assertTrue(tile >= 0 && tile / StormBanks.STEPS == arm);
+                        assertTrue(sky.hitTile(below, above, 1 << arm, 0) == -1);
+                        if (sky.storm() > 0)
+                            assertTrue(sky.hitTile(below, above, 0, 1 << sky.spoke(arm) % 3) == -1);
+                    }
+                }
+            }
+        }
+        assertTrue(banks.breakArm(3, 10, 32766, false) && !banks.breakArm(0, 11, 32767, false));
+        assertTrue(StormBanks.burstAge(banks.state(), 32769.5) == 3.5 && StormBanks.tile(banks.state()) == 3);
+        assertTrue(banks.breakArm(9, 20, 32776, true) && StormBanks.stored(banks.state()) == 1);
+        assertTrue(banks.suppress(-10, 0) && StormBanks.quiet(banks.state(), -5));
+        banks.begin();
+        assertTrue(banks.suppress(-8, 0) && banks.suppress(0, 0) && !banks.suppress(1, 0));
+        assertTrue(banks.breakArm(18, 25, 32781, false) && !banks.suppress(15, CombatMechanics.TEMPEST));
+        assertTrue(banks.suppress(16, CombatMechanics.TEMPEST) && banks.suppress(30, CombatMechanics.TEMPEST));
+        assertTrue(StormBanks.stored(banks.state()) == 0 && !banks.suppress(31, 0));
+        banks.begin();
+        assertTrue(!banks.suppress(-2, 0) && !StormBanks.quiet(banks.state(), 30));
+        banks.tick(10 + StormBanks.REGROW);
+        assertTrue(!StormBanks.missing(banks.state(), 0) && StormBanks.missing(banks.state(), 1));
+        banks.tick(25 + StormBanks.REGROW);
+        assertTrue(banks.state() == 0);
+        for (int arm = 0; arm < 3; arm++)
+            banks.breakArm(arm * StormBanks.STEPS, 420, 33176, false);
+        assertTrue(StormBanks.stored(banks.state()) == 2);
+    }
+
+    @Test
+    void eclipseChannels() {
+        assertTrue(!Battle.eyeOpen(-67) && Battle.eyeOpen(-66) && Battle.eyeOpen(33) && !Battle.eyeOpen(34));
+        assertTrue(Battle.CLOSE_EYE - Battle.OPEN_EYE >= 10 + 3 * 20 + 2 * 3 + 15);
+        assertTrue(Battle.channelPower(0) == 1 && Battle.channelPower(1) == 2. / 3
+                && Battle.channelPower(5) == 1. / 3 && Battle.channelPower(Battle.ALL_CHANNELS) == 0);
+        Vec3 axis = new Vec3(0, 0, 1);
+        for (int i = 0; i < 6; i++) {
+            double a = Battle.ray(i, false);
+            Vec3 along = new Vec3(Math.sin(a), 0, Math.cos(a));
+            int cut = Battle.cutChannel(0, along.x, along.z);
+            assertTrue(cut == 1 << i % 3 && Battle.cutRay(cut, (i + 3) % 6));
+            int two = Battle.cutChannel(cut, along.x, along.z);
+            assertTrue(Integer.bitCount(two) == 2 && Battle.cutChannel(two, along.x, along.z) == Battle.ALL_CHANNELS);
+            assertTrue(!Battle.shelter(cut, along.x, along.z));
+            for (int tick : new int[]{Battle.SLAM + 9, Battle.AFTERSHOCK}) {
+                var open = new StrikeZone(Move.ECLIPSE, tick, Vec3.ZERO, axis, Vec3.ZERO, List.of(Vec3.ZERO), null, cut);
+                var full = new StrikeZone(Move.ECLIPSE, tick, Vec3.ZERO, axis, Vec3.ZERO, List.of(Vec3.ZERO), null, 0);
+                for (int j = 0; j < 6; j++) {
+                    Vec3 position = new Vec3(Math.sin(Battle.ray(j, false)), 0, Math.cos(Battle.ray(j, false)))
+                            .scale(Battle.wave(9));
+                    assertTrue(full.contact(position) == Contact.HIT);
+                    assertTrue(open.contact(position) == (i % 3 == j % 3 ? Contact.MISS : Contact.HIT));
+                }
+            }
+            var outer = new StrikeZone(Move.ECLIPSE, 24, Vec3.ZERO, axis, Vec3.ZERO, List.of(Vec3.ZERO), null, cut);
+            assertTrue(outer.contact(along.scale(7)) == Contact.HIT);
+        }
+    }
+
+    private static void timing(Move move) {
+        AttackCycle attack = new AttackCycle();
+        UUID one = new UUID(1, 1), two = new UUID(2, 2);
+        attack.cancel();
+        int wind = Battle.windupTicks(move, 3, true);
+        attack.start(move, wind);
+        for (int i = -wind; i < 0; i++) {
+            assertTrue(attack.stage() == Stage.WINDUP && attack.clock() == i);
+            assertTrue(!attack.canChangePhase());
+            assertTrue(attack.windupProgress() == 1. + (double) i / wind);
+            attack.advanceWindup();
+        }
+        for (int i = 0; i < move.duration(); i++) {
+            assertTrue(attack.stage() == Stage.ACTIVE && attack.clock() == i);
+            assertTrue(!attack.canChangePhase());
+            assertTrue(attack.beginPulse() == move.pulse(i));
+            if (move == Move.ECLIPSE) {
+                assertTrue(attack.borrowLightning(one) == (i == Battle.SLAM));
+                if (i == Battle.AFTERSHOCK - 1)
+                    assertTrue(attack.borrowLightning(two) && !attack.borrowLightning(two));
+            }
+            assertTrue(attack.touched(one) != move.pulse(i) && !attack.touched(two));
+            attack.touch(one);
+            assertTrue(attack.advanceActive() == (i == move.duration() - 1));
+        }
+        attack.cancel();
+        assertTrue(attack.stage() == Stage.READY && attack.move() == null && !attack.touched(one));
+    }
+
+    @Test
+    void transitions() {
+        AttackCycle attack = new AttackCycle();
+        assertTrue(attack.stage() == Stage.GAP && attack.remaining() == 16 && attack.canChangePhase());
+        for (int i = 0; i < 16; i++)
+            attack.advanceCooldown();
+        Battle.Chain chain = new Battle.Chain();
+        var state = new Battle.State(2, 60, 100, 9, 1, false, 0, 0, null, false);
+        Move tail = chain.next(state, 1, Move.TAIL, false, false, false, false, false, false);
+        attack.start(tail, 1);
+        attack.advanceWindup();
+        attack.land();
+        for (int i = 0; i < 8; i++)
+            assertTrue(!attack.advanceActive());
+        assertTrue(attack.advanceActive());
+        attack.finish(chain, false, false, false, false);
+        assertTrue(attack.lastHit() && attack.last() == Move.TAIL && attack.move() == null);
+        assertTrue(attack.stage() == Stage.GAP && attack.remaining() == 2 && attack.echo() == 14);
+        for (int i = 0; i < 2; i++) {
+            attack.advanceEcho();
+            attack.advanceCooldown();
+        }
+        assertTrue(attack.stage() == Stage.READY && attack.echo() == 12 && attack.canChangePhase());
+        Move next = chain.next(state, 2, null, false, false, false, false, false, false);
+        attack.start(next, chain.windup(false));
+        assertTrue(attack.echo() == 0 && next == Move.WAVE);
+        attack.retarget();
+        assertTrue(attack.countered() && !attack.lastHit());
+        attack.cancel();
+        attack.start(Move.ECLIPSE, 1);
+        assertTrue(attack.tryDisrupt(true, 9) && !attack.tryDisrupt(true, 9));
+        attack.advanceWindup();
+        assertTrue(!attack.tryDisrupt(true, 9));
+        attack.cancel();
+        assertTrue(!attack.disrupted() && !attack.countered() && attack.echo() == 0);
+        assertTrue(CombatMechanics.isPearlChanneling(Move.ECLIPSE, 30)
+                && !CombatMechanics.isPearlChanneling(Move.ECLIPSE, 31));
+        attack.recover(3);
+        attack.delay(14);
+        assertTrue(attack.resting() && attack.remaining() == 3 && !attack.canChangePhase());
+        for (int i = 0; i < 3; i++)
+            attack.advanceCooldown();
+        assertTrue(attack.stage() == Stage.GAP && attack.remaining() == 14);
+        attack.cancel();
+        chain.reset();
+        Move ring = chain.next(state, 3, Move.RING, false, false, false, false, false, false);
+        attack.start(ring, 1);
+        attack.advanceWindup();
+        attack.counter();
+        while (!attack.advanceActive()) {
+            // Let the countered attack complete its remaining frames.
+        }
+        attack.finish(chain, false, false, true, true);
+        assertTrue(attack.resting() && attack.remaining() == 35 && !chain.pending());
+        for (int i = 0; i < 14; i++) {
+            attack.advanceCooldown();
+            attack.advanceEcho();
+        }
+        assertTrue(attack.echo() == 0 && attack.remaining() == 21);
+        attack.cancel();
+        assertTrue(attack.stage() == Stage.READY && !attack.resting() && attack.remaining() == 0);
+    }
+
+    private static Contact contact(Move move, int age, double x, double y, double z) {
+        Vec3 head = new Vec3(0, 1, 6);
+        var rush = new StrikeZone.Rush(head, head, Battle.rushWidth(move, 1), 10, Vec3.ZERO, new Vec3(0, 0, 6));
+        var marks = List.of(new Vec3(0, 0, 12), new Vec3(6, 0, 12), new Vec3(-6, 0, 12));
+        var zone = new StrikeZone(move, age, Vec3.ZERO, new Vec3(0, 0, 1), head, marks, rush, 0);
+        return StrikeZone.resolves(move, age) ? zone.contact(new Vec3(x, y, z)) : Contact.MISS;
+    }
+
+    @Test
+    void contacts() {
+        assertTrue(contact(Move.TAIL, 0, 0, .64, 7) == Contact.HIT);
+        assertTrue(contact(Move.TAIL, 0, 0, .65, 7) == Contact.JUMP_WINDOW);
+        assertTrue(contact(Move.TAIL, 1, 0, 0, 7) == Contact.MISS);
+        assertTrue(contact(Move.WAVE, 22, 0, 0, .8) == Contact.HIT);
+        assertTrue(contact(Move.WAVE, 22, 0, 1, 1.8) == Contact.JUMP_WINDOW);
+        assertTrue(contact(Move.FROST, 8, 0, 0, Battle.FROST_REACH) == Contact.HIT);
+        assertTrue(contact(Move.FROST, 0, 0, 0, 8) == Contact.MISS);
+        assertTrue(contact(Move.DASH, 9, 0, 0, 10) == Contact.MISS);
+        assertTrue(contact(Move.DASH, 10, 0, 0, 10) == Contact.HIT);
+        assertTrue(contact(Move.LANCE, 12, 0, 0, 6) == Contact.FIRST_BITE);
+        assertTrue(contact(Move.LANCE, 12, 0, 0, 12) == Contact.HIT);
+        assertTrue(contact(Move.LANCE, 14, 0, 0, 6) == Contact.MISS);
+        assertTrue(contact(Move.LANCE, Battle.RETURN_BITE, 0, 0, 6.01) == Contact.MISS);
+        assertTrue(contact(Move.LANCE, 28, -6, 0, 12) == Contact.HIT);
+        assertTrue(contact(Move.LANCE, 28, 0, 0, 12) == Contact.MISS);
+        assertTrue(contact(Move.RING, 10, 0, 0, 3.25) == Contact.HIT);
+        assertTrue(contact(Move.HAIL, 12, 6, 0, 12) == Contact.HIT);
+        assertTrue(contact(Move.THUNDER, 15, 6, 0, 12) == Contact.MISS);
+        assertTrue(contact(Move.STAR, 0, 0, 0, 9) == Contact.HIT);
+        assertTrue(contact(Move.STAR, 24, 0, 0, 9) == Contact.MISS);
+        assertTrue(contact(Move.PETAL, 0, 3.95, 0, 12) == Contact.HIT);
+        assertTrue(contact(Move.PETAL, 24, 3.95, 0, 12) == Contact.MISS);
+        assertTrue(contact(Move.ECLIPSE, Battle.SLAM, 0, 0, .8) == Contact.HIT);
+        assertTrue(contact(Move.ECLIPSE, Battle.AFTERSHOCK, 0, 1, 10) == Contact.JUMP_WINDOW);
+    }
+}

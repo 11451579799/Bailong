@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "misc",
+  "pattern": [
+    "FGF",
+    "AHT",
+    "FGF"
+  ],
+  "key": {
+    "F": "jixue:frost_scale",
+    "G": "minecraft:gold_ingot",
+    "A": "minecraft:amethyst_shard",
+    "H": "jixue:thunder_horn",
+    "T": "minecraft:blue_ice"
+  },
+  "result": {
+    "id": "jixue:eclipse_edict"
+  }
+}

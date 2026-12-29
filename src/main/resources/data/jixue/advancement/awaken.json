@@ -1,0 +1,28 @@
+{
+  "display": {
+    "icon": {
+      "id": "jixue:frost_altar"
+    },
+    "title": {
+      "translate": "advancements.jixue.awaken.title"
+    },
+    "description": {
+      "translate": "advancements.jixue.awaken.description"
+    },
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ],
+  "parent": "jixue:root"
+}

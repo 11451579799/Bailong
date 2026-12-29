@@ -1,0 +1,20 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "pattern": [
+    "AFA",
+    "HEH",
+    "BGB"
+  ],
+  "key": {
+    "A": "minecraft:amethyst_shard",
+    "F": "jixue:frost_scale",
+    "H": "jixue:thunder_horn",
+    "E": "minecraft:ender_pearl",
+    "B": "minecraft:blue_ice",
+    "G": "minecraft:gold_ingot"
+  },
+  "result": {
+    "id": "jixue:sky_pearl"
+  }
+}

@@ -7,7 +7,7 @@ import json
 import subprocess
 
 ROOT = Path(__file__).resolve().parents[2]
-ASSETS = ROOT / 'resources/assets/jixue'
+ASSETS = ROOT / 'src/main/resources/assets/jixue'
 DEST = ASSETS / 'sounds/dragon'
 RATE = 32000
 

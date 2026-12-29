@@ -1,0 +1,9 @@
+{
+  "type": "minecraft:smithing_transform",
+  "template": "jixue:frost_smithing_template",
+  "base": "minecraft:diamond_helmet",
+  "addition": "jixue:frost_scale",
+  "result": {
+    "id": "minecraft:netherite_helmet"
+  }
+}

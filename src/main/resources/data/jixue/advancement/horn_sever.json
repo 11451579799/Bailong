@@ -1,0 +1,28 @@
+{
+  "display": {
+    "icon": {
+      "id": "jixue:thunder_horn"
+    },
+    "title": {
+      "translate": "advancements.jixue.horn_sever.title"
+    },
+    "description": {
+      "translate": "advancements.jixue.horn_sever.description"
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": false,
+    "hidden": false
+  },
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ],
+  "parent": "jixue:awaken"
+}

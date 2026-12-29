@@ -1,0 +1,26 @@
+# One frozen encounter for all four screenshots, including a full client resource reload.
+gamemode creative @a
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing false
+gamerule minecraft:advance_time false
+time set 1000
+weather clear
+setblock 0 109 0 minecraft:stone
+tp @a 0.5 110 0.5 0 -12
+WAIT 800
+execute as @p at @s run jixue dismiss
+execute as @p at @s run jixue boss
+WAIT 1050
+tick freeze
+TOGGLE_HUD
+PALETTE jade
+PIC palette-jade
+PALETTE violet
+PIC palette-violet
+PALETTE reload
+PIC palette-reloaded-violet
+PALETTE auto
+PIC palette-auto
+TOGGLE_HUD
+tick unfreeze
+execute as @p at @s run jixue dismiss

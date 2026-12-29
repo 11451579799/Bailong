@@ -1,0 +1,154 @@
+import groovy.json.JsonSlurper
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
+
+plugins {
+    id 'net.fabricmc.fabric-loom' version '1.20.2'
+}
+
+group = 'dev.jixue'
+version = new JsonSlurper().parse(file('src/main/resources/fabric.mod.json')).version
+java.toolchain.languageVersion = JavaLanguageVersion.of(25)
+
+loom {
+    splitEnvironmentSourceSets()
+    mods {
+        jixue {
+            sourceSet sourceSets.main
+            sourceSet sourceSets.client
+        }
+    }
+}
+
+sourceSets {
+    preview {
+        compileClasspath += sourceSets.client.compileClasspath + sourceSets.client.output + sourceSets.main.output
+    }
+    test {
+        compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
+        runtimeClasspath += sourceSets.client.output + sourceSets.client.runtimeClasspath
+    }
+}
+
+dependencies {
+    minecraft 'com.mojang:minecraft:26.4'
+    implementation 'net.fabricmc:fabric-loader:0.20.1'
+    implementation 'net.fabricmc.fabric-api:fabric-api:0.170.1+26.4.1'
+    testImplementation platform('org.junit:junit-bom:5.13.4')
+    testImplementation 'org.junit.jupiter:junit-jupiter'
+    testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
+}
+
+tasks.withType(JavaCompile).configureEach {
+    options.release = 25
+    options.encoding = 'UTF-8'
+    options.compilerArgs.addAll(['-Xlint:deprecation', '-Xmaxerrs', '3000'])
+}
+
+// Retain source locations in crash reports. Ship neither local-variable
+// tables nor test fixtures in the mod.
+[compileJava, compileClientJava].each {
+    it.options.debugOptions.debugLevel = 'source,lines'
+}
+
+def python = providers.gradleProperty('python').getOrElse('python')
+def art = fileTree('art/src') { include '*.py', 'materials/*.py' }
+def artRuntime = providers.exec {
+    commandLine python, '-B', '-c', 'import PIL, sys; print(sys.version, PIL.__version__)'
+}.standardOutput.asText
+
+// Only the artists' inputs and the part count affect the expensive palette bake.
+def bake = { String variant, inputsList ->
+    tasks.register("bake${variant.capitalize()}", Exec) {
+        inputs.files(inputsList)
+        inputs.file('art/src/bake.py')
+        inputs.property('runtime', artRuntime)
+        outputs.file("build/baked/${variant}.zip")
+        commandLine python, '-B', '-m', 'art.src.bake', variant
+    }
+}
+def dragon = bake('dragon', [fileTree('art/src/materials') { include '*.py' },
+        'art/src/dragon_colors.py', 'art/src/form.py', 'art/work/dragon.json', 'art/work/uv.json'])
+dragon.configure {
+    inputs.property('parts', providers.provider {
+        file('art/work/flight.bin').withDataInputStream { it.readInt() }
+    })
+    for (def style : ['jade', 'violet']) {
+        for (def suffix : ['', '_n', '_s']) outputs.file("art/variants/${style}${suffix}.png")
+        outputs.file("resourcepacks/Jixue-${style.capitalize()}-26.4.zip")
+    }
+}
+def motion = bake('motion', ['art/src/flight_storage.py', 'art/work/flight.bin',
+        'art/src/sentinel.py', 'art/work/frost_sentinel.bbmodel',
+        'src/main/resources/assets/jixue/textures/entity/frost_sentinel.png'])
+def sprites = bake('sprites', ['art/src/sprites.py', 'art/src/ruins.py', 'art/src/storm.py',
+        'src/main/resources/data/jixue/tags/block/ruin_blocks.json',
+        fileTree('src/main/resources/assets/jixue/textures/block') { include 'ruin_*.png' }])
+
+processResources {
+    duplicatesStrategy = DuplicatesStrategy.FAIL
+    for (def bakeTask : [dragon, motion, sprites]) {
+        dependsOn bakeTask
+        from(zipTree(bakeTask.map { it.outputs.files.files.find { f -> f.parentFile.name == 'baked' } }))
+    }
+}
+
+tasks.register('previewJar', Jar) {
+    archiveFileName = 'studio.jar'
+    destinationDirectory = layout.buildDirectory.dir('studio')
+    from sourceSets.preview.output
+}
+
+test {
+    useJUnitPlatform()
+    maxHeapSize = '2g'
+    inputs.file('art/work/flight.bin')
+    testLogging {
+        events 'failed'
+        exceptionFormat = 'full'
+        showStandardStreams = true
+    }
+}
+
+tasks.register('artTest', Exec) {
+    inputs.files(art, 'art/work/dragon.json', 'art/work/uv.json', fileTree('test') { include 'test_*.py' })
+    inputs.property('runtime', artRuntime)
+    commandLine python, '-B', '-m', 'unittest', 'discover', '-s', 'test', '-p', 'test_*.py'
+}
+
+// Source archives must be verifiable without a Git checkout.
+tasks.register('checkDocs') {
+    def docs = files('README.md', 'PROJECT_MAP.md', 'AGENTS.md')
+    inputs.files(docs)
+    doLast {
+        docs.each { doc ->
+            def lines = doc.readLines('UTF-8')
+            if (!lines || !lines.first().startsWith('# ') || lines.last().isBlank())
+                throw new GradleException("Invalid document boundaries in $doc")
+            lines.eachWithIndex { line, i ->
+                if (line != line.stripTrailing() || line ==~ /^(<<<<<<<|=======|>>>>>>>).*/)
+                    throw new GradleException("Check whitespace or merge conflict in $doc at line ${i + 1}")
+            }
+        }
+    }
+}
+
+tasks.register('checkJar', Exec) {
+    dependsOn jar
+    commandLine python, '-B', '-m', 'tools.check_jar', jar.archiveFile.get().asFile
+}
+
+check.dependsOn 'artTest', 'checkDocs', 'checkJar', 'previewJar'
+
+// A failed compile or test must leave the last verified local JAR intact.
+tasks.register('verifyMod') {
+    dependsOn check
+    def output = layout.projectDirectory.file(jar.archiveFileName.get())
+    inputs.file(jar.archiveFile)
+    outputs.file(output)
+    doLast {
+        def staging = file("build/${output.asFile.name}.tmp").toPath()
+        Files.copy(jar.archiveFile.get().asFile.toPath(), staging, StandardCopyOption.REPLACE_EXISTING)
+        Files.move(staging, output.asFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
+    }
+}

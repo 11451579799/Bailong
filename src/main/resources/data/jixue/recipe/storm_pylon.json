@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "pattern": [
+    " L ",
+    "AQA",
+    "BQP"
+  ],
+  "key": {
+    "L": "minecraft:lightning_rod",
+    "A": "minecraft:amethyst_shard",
+    "Q": "minecraft:quartz_pillar",
+    "B": "minecraft:blue_ice",
+    "P": "minecraft:polished_deepslate"
+  },
+  "result": {
+    "id": "jixue:storm_pylon"
+  }
+}

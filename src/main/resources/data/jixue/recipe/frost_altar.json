@@ -1,0 +1,19 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "building",
+  "pattern": [
+    "AGA",
+    "PIP",
+    "DDD"
+  ],
+  "key": {
+    "A": "minecraft:amethyst_shard",
+    "G": "minecraft:gold_block",
+    "P": "minecraft:packed_ice",
+    "I": "minecraft:blue_ice",
+    "D": "minecraft:polished_deepslate"
+  },
+  "result": {
+    "id": "jixue:frost_altar"
+  }
+}

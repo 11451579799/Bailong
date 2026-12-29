@@ -1,0 +1,28 @@
+{
+  "display": {
+    "icon": {
+      "id": "jixue:sky_pearl"
+    },
+    "title": {
+      "translate": "advancements.jixue.lightning_reversal.title"
+    },
+    "description": {
+      "translate": "advancements.jixue.lightning_reversal.description"
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ],
+  "parent": "jixue:awaken"
+}

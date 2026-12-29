@@ -7,7 +7,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
 MODEL = ROOT / "art/work/frost_sentinel.bbmodel"
-TEXTURE = ROOT / "resources/assets/jixue/textures/entity/frost_sentinel.png"
+TEXTURE = ROOT / "src/main/resources/assets/jixue/textures/entity/frost_sentinel.png"
 CLIPS = ("idle", "walk", "sweep", "slam", "stun")
 GLOW = {"head": {"eye_-1", "eye_1"}, "core": {"heart"}, "weapon": {"prism"}}
 

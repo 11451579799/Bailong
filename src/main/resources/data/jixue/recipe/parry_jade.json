@@ -1,0 +1,17 @@
+{
+  "type": "minecraft:crafting_shaped",
+  "category": "equipment",
+  "pattern": [
+    " G ",
+    "SCS",
+    " G "
+  ],
+  "key": {
+    "C": "minecraft:emerald",
+    "G": "minecraft:gold_ingot",
+    "S": "jixue:frost_scale"
+  },
+  "result": {
+    "id": "jixue:parry_jade"
+  }
+}

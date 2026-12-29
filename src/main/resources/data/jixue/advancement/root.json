@@ -1,0 +1,45 @@
+{
+  "display": {
+    "icon": {
+      "id": "jixue:seal"
+    },
+    "title": {
+      "translate": "advancements.jixue.root.title"
+    },
+    "description": {
+      "translate": "advancements.jixue.root.description"
+    },
+    "background": "minecraft:gui/advancements/backgrounds/stone",
+    "frame": "task",
+    "show_toast": true,
+    "announce_to_chat": false
+  },
+  "criteria": {
+    "has_seal": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": "jixue:seal"
+          }
+        ]
+      }
+    },
+    "has_astrolabe": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": "jixue:astrolabe"
+          }
+        ]
+      }
+    }
+  },
+  "requirements": [
+    [
+      "has_seal",
+      "has_astrolabe"
+    ]
+  ]
+}

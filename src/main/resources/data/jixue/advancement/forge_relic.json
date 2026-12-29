@@ -1,0 +1,56 @@
+{
+  "parent": "jixue:slay_dragon",
+  "display": {
+    "icon": {
+      "id": "jixue:cloud_cleaver"
+    },
+    "title": {
+      "translate": "advancements.jixue.forge_relic.title"
+    },
+    "description": {
+      "translate": "advancements.jixue.forge_relic.description"
+    },
+    "frame": "goal",
+    "show_toast": true,
+    "announce_to_chat": true
+  },
+  "criteria": {
+    "cleaver": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": "jixue:cloud_cleaver"
+          }
+        ]
+      }
+    },
+    "pearl": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": "jixue:sky_pearl"
+          }
+        ]
+      }
+    },
+    "mirror": {
+      "trigger": "minecraft:inventory_changed",
+      "conditions": {
+        "items": [
+          {
+            "items": "jixue:mirror_aegis"
+          }
+        ]
+      }
+    }
+  },
+  "requirements": [
+    [
+      "cleaver",
+      "pearl",
+      "mirror"
+    ]
+  ]
+}

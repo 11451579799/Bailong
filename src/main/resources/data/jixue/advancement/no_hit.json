@@ -1,0 +1,28 @@
+{
+  "display": {
+    "icon": {
+      "id": "jixue:eclipse_edict"
+    },
+    "title": {
+      "translate": "advancements.jixue.no_hit.title"
+    },
+    "description": {
+      "translate": "advancements.jixue.no_hit.description"
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": true
+  },
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ],
+  "parent": "jixue:slay_dragon"
+}

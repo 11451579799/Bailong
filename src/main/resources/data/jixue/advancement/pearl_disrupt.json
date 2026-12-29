@@ -1,0 +1,28 @@
+{
+  "display": {
+    "icon": {
+      "id": "jixue:heart"
+    },
+    "title": {
+      "translate": "advancements.jixue.pearl_disrupt.title"
+    },
+    "description": {
+      "translate": "advancements.jixue.pearl_disrupt.description"
+    },
+    "frame": "goal",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ],
+  "parent": "jixue:awaken"
+}

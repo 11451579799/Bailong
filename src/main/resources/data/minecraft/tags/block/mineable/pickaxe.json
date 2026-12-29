@@ -1,0 +1,21 @@
+{
+  "replace": false,
+  "values": [
+    "jixue:frost_altar",
+    "jixue:storm_pylon",
+    "jixue:dragon_trophy",
+    "jixue:ruin_stone",
+    "jixue:ruin_ashlar",
+    "jixue:ruin_tile",
+    "jixue:ruin_copper",
+    "jixue:ruin_gold",
+    "jixue:ruin_ivory",
+    "jixue:ruin_key_fret",
+    "jixue:ruin_seal",
+    "jixue:ruin_lantern",
+    "jixue:ruin_mask",
+    "jixue:ruin_slate",
+    "jixue:ruin_iron",
+    "jixue:ruin_stud"
+  ]
+}

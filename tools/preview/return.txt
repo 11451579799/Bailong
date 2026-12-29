@@ -23,3 +23,7 @@ tp @a -1.89 111 21.27 137 0
 WAIT 850
 CHIN_TRIAL
 PIC chin-rest
+gamemode spectator @a
+tp @a 17 137 -3 33 40
+WAIT 950
+PIC chin-overview

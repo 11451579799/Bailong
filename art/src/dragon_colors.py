@@ -19,14 +19,14 @@ ROOT = SRC.parents[1]
 ART = ROOT / 'art'
 OUTPUT = ART / 'variants'
 PACKS = ROOT / 'resourcepacks'
+BOXES = json.loads((ART / 'work/dragon.json').read_text('utf8'))
 TITLES = {'jade': '碧霄 · 金角碧瞳', 'violet': '月白 · 银角紫瞳'}
 
 
 def validate_atlas_layout():
     """Verify every box/face in dragon.json maps cleanly to non-overlapping 24x24+4px slots."""
-    raw = json.loads((ART / 'work/dragon.json').read_text('utf8'))
     used = set()
-    for box in raw:
+    for box in BOXES:
         for side in ('up', 'south', 'north', 'east', 'west', 'down'):
             original = box.get('detail', {}).get(side, box['mat'])
             tile = surface(box['g'], original, side, box.get('n'))
@@ -58,8 +58,7 @@ def _pearl_key(box, side):
 
 
 def _pearl_layout():
-    boxes = json.loads((ART / 'work/dragon.json').read_text('utf8'))
-    bars = [b for b in boxes if _pearl_key(b, 'up')]
+    bars = [b for b in BOXES if _pearl_key(b, 'up')]
     if len(bars) != 36:
         raise ValueError('Unexpected pearl shell')
     cy = (min(b['c'][1] for b in bars) + max(b['c'][1] for b in bars)) / 2
@@ -187,9 +186,6 @@ def export():
             z.writestr('pack.mcmeta', json.dumps(meta, ensure_ascii=False))
             z.writestr('pack.png', encode(icon(style)))
             z.writestr('assets/jixue/dragon_palette.txt', style + '\n')
-            item = 'dragon_jade' if style == 'jade' else 'dragon'
-            z.writestr('assets/jixue/items/dragon.json', json.dumps(
-                {'model': {'type': 'minecraft:model', 'model': 'jixue:item/' + item}}))
             for suffix, data in maps.items():
                 z.writestr(f'assets/jixue/textures/item/dragon_{style}{suffix}.png', data)
         print('Dragon palette', style, sum(map(len, maps.values())), 'bytes', f'({used_count} active tiles)')
@@ -224,18 +220,6 @@ def _dragon_element(box):
     return el
 
 
-def _display():
-    def view(scale, rotation=(0, 0, 0), y=0):
-        return {'rotation': rotation, 'translation': [0, y, 0], 'scale': [scale] * 3}
-
-    views = {'gui': view(.343, (8, -7, 0)), 'ground': view(.177, y=2.2),
-             'fixed': view(.361, (0, 180, 0)), 'head': view(.34, (0, 180, 0), 14)}
-    for hand in ('left', 'right'):
-        views[f'firstperson_{hand}hand'] = view(.228, (0, 154, 0), 2)
-        views[f'thirdperson_{hand}hand'] = view(.21, (0, 180, 0), 3)
-    return views
-
-
 def _eyelids(sockets):
     """Two non-emissive porcelain lids, fitted to the left and right eye sockets."""
     result = []
@@ -264,21 +248,20 @@ def write_models(archive, part_count):
         texture = 'jixue:item/dragon_' + style
         return {'atlas': texture, 'particle': texture}
 
-    def mesh(key, elements, **options):
+    def mesh(key, elements):
         elements = [e for e in elements if e['faces']]
         path = 'models/item/' + key
-        write(path, {'textures': textures('violet'), **options, 'elements': elements})
+        write(path, {'textures': textures('violet'), 'elements': elements})
         write(path.replace('/dragon', '/dragon_jade'), {
             'parent': 'jixue:item/' + key, 'textures': textures('jade')})
 
     groups = defaultdict(list)
     rigid = defaultdict(list)
-    body, sockets = [], []
+    sockets = []
     branches = [[], []]
     antlers = 0
-    for box in json.loads((ART / 'work/dragon.json').read_text('utf8')):
+    for box in BOXES:
         element = _dragon_element(box)
-        body.append(element)
         # Only opaque boxes that always share one transform. Never use
         # deforming strands, detachable horns or adjacent rings as occluders.
         if not box['g'].startswith(('02 Mane/', '01 Head/Golden antlers')):
@@ -304,8 +287,6 @@ def write_models(archive, part_count):
         trim_interior(*zip(*part))
     lids = _eyelids(sockets)
 
-    mesh('dragon', body, display=_display())
-    write('items/dragon', {'model': {'type': 'minecraft:model', 'model': 'jixue:item/dragon_jade'}})
     for i, key in enumerate(sorted(groups)):
         mesh(f'motion/dragon/p{i}', groups[key])
     for style, suffix in [('violet', ''), ('jade', '_jade')]:

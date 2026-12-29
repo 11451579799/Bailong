@@ -1,0 +1,28 @@
+{
+  "display": {
+    "icon": {
+      "id": "jixue:frost_scale"
+    },
+    "title": {
+      "translate": "advancements.jixue.slay_dragon.title"
+    },
+    "description": {
+      "translate": "advancements.jixue.slay_dragon.description"
+    },
+    "frame": "goal",
+    "show_toast": false,
+    "announce_to_chat": false,
+    "hidden": false
+  },
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ],
+  "parent": "jixue:awaken"
+}

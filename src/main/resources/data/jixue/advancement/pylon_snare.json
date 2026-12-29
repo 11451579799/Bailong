@@ -1,0 +1,28 @@
+{
+  "display": {
+    "icon": {
+      "id": "jixue:storm_pylon"
+    },
+    "title": {
+      "translate": "advancements.jixue.pylon_snare.title"
+    },
+    "description": {
+      "translate": "advancements.jixue.pylon_snare.description"
+    },
+    "frame": "goal",
+    "show_toast": true,
+    "announce_to_chat": true,
+    "hidden": false
+  },
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ],
+  "parent": "jixue:awaken"
+}

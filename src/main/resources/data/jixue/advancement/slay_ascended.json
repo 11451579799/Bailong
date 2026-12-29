@@ -1,0 +1,28 @@
+{
+  "display": {
+    "icon": {
+      "id": "jixue:dragon_trophy"
+    },
+    "title": {
+      "translate": "advancements.jixue.slay_ascended.title"
+    },
+    "description": {
+      "translate": "advancements.jixue.slay_ascended.description"
+    },
+    "frame": "challenge",
+    "show_toast": true,
+    "announce_to_chat": false,
+    "hidden": false
+  },
+  "criteria": {
+    "done": {
+      "trigger": "minecraft:impossible"
+    }
+  },
+  "requirements": [
+    [
+      "done"
+    ]
+  ],
+  "parent": "jixue:slay_dragon"
+}

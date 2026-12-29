@@ -29,7 +29,9 @@ Thumbs.db
 !/art/src/
 !/art/work/
 /art/src/*
-!/art/src/content_pack.py
+!/art/src/sprites.py
+!/art/src/ruins.py
+!/art/src/storm.py
 !/art/src/dragon_colors.py
 !/art/src/flight_storage.py
 !/art/src/dragon_voice.py
@@ -41,3 +43,6 @@ Thumbs.db
 !/art/src/form.py
 !/art/src/sentinel.py
 !/art/work/frost_sentinel.bbmodel
+
+/.gradle/
+!/art/src/bake.py

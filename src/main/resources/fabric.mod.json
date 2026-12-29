@@ -1,0 +1,30 @@
+{
+  "schemaVersion": 1,
+  "id": "jixue",
+  "version": "3.1.0+26.4",
+  "name": "霁雪 · 白龙降世 | Jixue",
+  "description": "A four-act white dragon battle with breakable terrain, adaptive combat and optional Setsu integration.",
+  "license": "All-Rights-Reserved",
+  "icon": "assets/jixue/crest.png",
+  "environment": "*",
+  "entrypoints": {
+    "main": [
+      "dev.jixue.Jixue"
+    ],
+    "client": [
+      "dev.jixue.client.JixueClient"
+    ]
+  },
+  "mixins": [
+    "jixue.mixins.json"
+  ],
+  "depends": {
+    "fabricloader": ">=0.20.0",
+    "minecraft": "~26.4",
+    "java": ">=25",
+    "fabric-api": "*"
+  },
+  "suggests": {
+    "setsu": "*"
+  }
+}
