@@ -7,6 +7,7 @@ import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.QuadInstance;
 import com.mojang.blaze3d.vertex.VertexConsumer;
 import com.mojang.renderpearl.api.buffers.GpuBuffer;
+import com.mojang.renderpearl.api.buffers.GpuBufferSlice;
 import com.mojang.renderpearl.api.commands.RenderPass;
 import dev.jixue.Jixue;
 import dev.jixue.flight.Flight;
@@ -73,6 +74,7 @@ public final class DragonRig {
         final PoseStack.Pose jointPose = new PoseStack.Pose();
         final Matrix4f inverse = new Matrix4f();
         final RigidBatch batch = new RigidBatch();
+        final DragonVertices stream = new DragonVertices();
         final QuadInstance qi = new QuadInstance();
         final Vector3f[] silk = new Vector3f[6];
 
@@ -85,7 +87,7 @@ public final class DragonRig {
     // Closed voxel solids only. Cache the actual rotated face planes, not the nearest cardinal normal.
     static final boolean CULL_SOLIDS = !Boolean.getBoolean("jixue.disableFaceCulling");
 
-    // CPU submission remains available for unsupported passes, damage overlays and troubleshooting.
+    // CPU submission remains available for cold meshes, unsupported passes and troubleshooting.
     static final class Rig implements SubmitNodeCollector.CustomGeometryRenderer {
         static final boolean ENABLED = !Boolean.getBoolean("jixue.disableGpuRig");
         // A failed upload affects only this resource generation, until reload or disconnect.
@@ -97,25 +99,37 @@ public final class DragonRig {
         }
 
         private static int tick;
+        static boolean canUpload(boolean flash, int variants, int matchingOverlay, int uploads) {
+            // Four hit overlays share the temporary slots. Keep two slots for
+            // ordinary light levels, even when the first frame is a hit.
+            return uploads < 8 && matchingOverlay < 2 && variants < (flash ? 4 : 6);
+        }
+
         private static final Map<PartQuads, List<Mesh>> cache = new IdentityHashMap<>();
         private final RenderType type;
-        // Each spine link contributes at most one resident mesh per layer.
-        private final PreparedRenderType[] states = new PreparedRenderType[Flight.LINKS];
-        private final Mesh[] bones = new Mesh[Flight.LINKS];
-        private int size;
+        // Each layer has one pipeline, texture set and sequential index buffer.
+        // Preserve Iris' wrapper around the first draw (including OIT).
+        private static Rig drawing;
+        private PreparedRenderType state;
+        private final GpuBufferSlice[] transforms = new GpuBufferSlice[Flight.PARTS];
+        private final Mesh[] bones = new Mesh[Flight.PARTS];
+        private int size, uploads;
         SubmitNodeCollector.CustomGeometryRenderer body;
 
         private static final class Mesh {
             final GpuBuffer buffer;
-            final int indices, light;
+            final int indices, light, overlay;
             int used = tick;
 
             Mesh(PartQuads part, RenderType type, QuadInstance qi, int light, RigidBatch scratch) {
                 this.light = light;
+                this.overlay = qi.overlayCoords();
                 // Use the active Iris builder so tangents, entity attributes and UV seams match CPU draws.
                 try (var storage = new ByteBufferBuilder(65536)) {
                     var builder = new BufferBuilder(storage, type.primitiveTopology(), type.format());
-                    part.emit(new PoseStack.Pose(), builder, qi, null, scratch, 0);
+                    scratch.upload.begin(builder, DragonVertices.enabled());
+                    part.emit(new PoseStack.Pose(), scratch.upload, qi, null, scratch, 0);
+                    scratch.upload.end();
                     try (var data = builder.buildOrThrow()) {
                         indices = data.drawState().indexCount();
                         buffer = RenderSystem.getDevice().createBuffer(() -> "Jixue ring",
@@ -153,7 +167,7 @@ public final class DragonRig {
 
         @Override
         public void render(PoseStack.Pose pose, VertexConsumer consumer) {
-            size = 0;
+            size = uploads = 0;
             body.render(pose, consumer);
         }
 
@@ -162,8 +176,13 @@ public final class DragonRig {
                 return false;
             var variants = cache.computeIfAbsent(part, ignored -> new ArrayList<>(2));
             Mesh mesh = null;
+            int overlay = qi.overlayCoords();
+            int sameOverlay = 0;
             for (int index = 0; index < variants.size(); index++) {
                 Mesh candidate = variants.get(index);
+                if (candidate.overlay != overlay)
+                    continue;
+                sameOverlay++;
                 if (candidate.light == light) {
                     mesh = candidate;
                     break;
@@ -171,9 +190,12 @@ public final class DragonRig {
             }
             if (mesh == null) {
                 // Bound memory during rapid lighting changes. Never retire an in-flight draw here.
-                if (variants.size() >= 2)
+                // Retain slots for the normal lighting variants during a hit.
+                // Don't upload an entire set of flash variants in a single frame.
+                if (!canUpload(overlay != OverlayTexture.NO_OVERLAY, variants.size(), sameOverlay, uploads))
                     return false;
                 try {
+                    uploads++;
                     mesh = new Mesh(part, type, qi, light, scratch);
                     variants.add(mesh);
                 } catch (RuntimeException ex) {
@@ -188,7 +210,11 @@ public final class DragonRig {
             stack.pushMatrix();
             try {
                 stack.mul(pose.pose());
-                states[size] = type.prepare();
+                if (size == 0)
+                    state = type.prepare();
+                else
+                    transforms[size] = ((dev.jixue.mixin.RigTransformAccessor) (Object) type)
+                            .jixue$writeTransform(RenderSystem.getModelViewMatrixCopy());
                 bones[size++] = mesh;
             } finally {
                 stack.popMatrix();
@@ -197,17 +223,35 @@ public final class DragonRig {
         }
 
         void draw(OitStage stage, RenderPass pass) {
+            if (size == 0)
+                return;
             var topology = type.primitiveTopology();
             var indices = RenderSystem.getSequentialBuffer(topology);
-            for (int i = 0; i < size; i++) {
-                Mesh mesh = bones[i];
-                var info = new StagedVertexBuffer.ExecuteInfo(mesh.buffer, null, indices.type(),
-                        0, 0, mesh.indices, topology);
+            var info = new StagedVertexBuffer.ExecuteInfo(bones[0].buffer, null, indices.type(),
+                    0, 0, bones[0].indices, topology);
+            drawing = this;
+            try {
                 if (stage == null)
-                    states[i].drawFromBuffer(info, pass);
+                    state.drawFromBuffer(info, pass);
                 else
-                    states[i].drawFromBufferOit(info, stage, pass);
+                    state.drawFromBufferOit(info, stage, pass);
+            } finally {
+                drawing = null;
             }
+        }
+    }
+
+    // Still inside the active Iris draw scope. Only the local transform and
+    // vertex stream vary between bones of this layer.
+    public static void finishLayer(PreparedRenderType state, RenderPass pass) {
+        Rig rig = Rig.drawing;
+        if (rig == null || state != rig.state)
+            return;
+        for (int i = 1; i < rig.size; i++) {
+            var mesh = rig.bones[i];
+            pass.setUniform("DynamicTransforms", rig.transforms[i]);
+            pass.setVertexBuffer(0, mesh.buffer.slice());
+            pass.drawIndexed(mesh.indices, 1, 0, 0, 0);
         }
     }
 
@@ -274,7 +318,7 @@ public final class DragonRig {
 
         // Bend in the same batch. Recompute the normal and culling plane
         // from the actual corners so the silhouette also works under Iris.
-        void emitSilk(int part, RenderPose shape, PoseStack.Pose pose, VertexConsumer out,
+        void emitSilk(int part, RenderPose shape, PoseStack.Pose pose, DragonVertices out,
                 QuadInstance instance, Matrix4f inverse, org.joml.Vector3f[] scratch) {
             var normal = scratch[4];
             var edge = scratch[5];
@@ -299,14 +343,14 @@ public final class DragonRig {
                 for (int j = 0; j < 4; j++) {
                     var point = pose.pose().transformPosition(scratch[j]);
                     long uv = quad.packedUV(j);
-                    out.addVertex(point.x, point.y, point.z, instance.getColor(), UVPair.unpackU(uv), UVPair.unpackV(uv),
-                            instance.overlayCoords(), light, normal.x, normal.y, normal.z);
+                    out.vertex(point, instance.getColor(), UVPair.unpackU(uv), UVPair.unpackV(uv),
+                            instance.overlayCoords(), light, normal);
                 }
             }
         }
 
         // Cull in local space before either the vanilla or Iris vertex consumer expands the quad.
-        void emit(PoseStack.Pose pose, VertexConsumer out, QuadInstance instance, Matrix4f inverse,
+        void emit(PoseStack.Pose pose, DragonVertices out, QuadInstance instance, Matrix4f inverse,
                 RigidBatch batch, float focalPixels) {
             var matrix = pose.pose();
             float x = 0, y = 0, z = 0, cutoff = 0;
@@ -337,7 +381,11 @@ public final class DragonRig {
                 BakedQuad q = quads[i];
                 int dir = q.direction().ordinal();
                 var normal = batch.normals[dir];
-                if ((ready & (1 << dir)) == 0) {
+                if (out.batching()) {
+                    // Iris' bulk serializer trusts the supplied face normal, including rotated voxel faces.
+                    normal.set(planes[k], planes[k + 1], planes[k + 2]);
+                    pose.transformNormal(normal, normal);
+                } else if ((ready & (1 << dir)) == 0) {
                     pose.transformNormal(q.direction().getUnitVec3f(), normal);
                     ready |= 1 << dir;
                 }
@@ -345,8 +393,7 @@ public final class DragonRig {
                 int light = emission == 0 ? baseLight : instance.getLightCoordsWithEmission(0, emission);
                 for (int j = i * 20, end = j + 20; j < end; j += 5) {
                     matrix.transformPosition(vertices[j], vertices[j+1], vertices[j+2], point);
-                    out.addVertex(point.x, point.y, point.z, color, vertices[j+3], vertices[j+4],
-                            overlay, light, normal.x, normal.y, normal.z);
+                    out.vertex(point, color, vertices[j+3], vertices[j+4], overlay, light, normal);
                 }
             }
         }
@@ -354,6 +401,7 @@ public final class DragonRig {
 
     // Scratch belongs to one deferred draw. Each rigid pose resets the direction mask.
     static final class RigidBatch {
+        final DragonVertices upload = new DragonVertices();
         final Vector3f point = new Vector3f();
         final Vector3f[] normals = new Vector3f[6];
 
@@ -386,7 +434,7 @@ public final class DragonRig {
                     .add(pose.x(part), pose.y(part), pose.z(part));
         }
 
-        void emit(DragonFrame frame, PoseStack.Pose base, VertexConsumer out, BakedQuad material) {
+        void emit(DragonFrame frame, PoseStack.Pose base, DragonVertices out, BakedQuad material) {
             var pose = frame.spine;
             radial.set(1, 0, 0);
             joint(pose, 0, next);
@@ -436,9 +484,8 @@ public final class DragonRig {
             }
         }
 
-        private void vertex(VertexConsumer out, Vector3f v, long uv, DragonFrame f) {
-            out.addVertex(v.x, v.y, v.z, -1, UVPair.unpackU(uv), UVPair.unpackV(uv),
-                    f.overlay, f.bodyLight, normal.x, normal.y, normal.z);
+        private void vertex(DragonVertices out, Vector3f v, long uv, DragonFrame f) {
+            out.vertex(v, -1, UVPair.unpackU(uv), UVPair.unpackV(uv), f.overlay, f.bodyLight, normal);
         }
     }
 

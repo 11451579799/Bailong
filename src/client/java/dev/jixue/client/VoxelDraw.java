@@ -16,6 +16,14 @@ final class VoxelDraw {
     private VoxelDraw() {
     }
 
+    /** Scaled perpendicular to a unit direction, using Z as reference near vertical. */
+    static void perpendicular(float vx, float vy, float vz, float scale, Vector3f out) {
+        boolean vertical = Math.abs(vy) > 0.91f;
+        float x = vertical ? vy : -vz, y = vertical ? -vx : 0f, z = vertical ? 0f : vx;
+        float factor = scale / (float) Math.sqrt(x * x + y * y + z * z);
+        out.set(x * factor, y * factor, z * factor);
+    }
+
     static int shadeRgb(int rgb, float factor) {
         int r = Math.clamp(Math.round(((rgb >>> 16) & 0xFF) * factor), 0, 255);
         int g = Math.clamp(Math.round(((rgb >>> 8) & 0xFF) * factor), 0, 255);
@@ -34,7 +42,12 @@ final class VoxelDraw {
             int startArgb, int endArgb) {
         if (((startArgb | endArgb) >>> 24) == 0)
             return;
-        var point = POINT.get();
+        emitQuad(pose, out, POINT.get(), ax, ay, az, bx, by, bz, cx, cy, cz, dx, dy, dz, startArgb, endArgb);
+    }
+
+    private static void emitQuad(PoseStack.Pose pose, VertexConsumer out, Vector3f point,
+            float ax, float ay, float az, float bx, float by, float bz,
+            float cx, float cy, float cz, float dx, float dy, float dz, int startArgb, int endArgb) {
         vertex(pose, out, point, ax, ay, az).setColor(startArgb);
         vertex(pose, out, point, bx, by, bz).setColor(startArgb);
         vertex(pose, out, point, cx, cy, cz).setColor(endArgb);
@@ -137,21 +150,9 @@ final class VoxelDraw {
             return;
         float invLen = 1f / (float) Math.sqrt(lenSq);
         float vx = dx * invLen, vy = dy * invLen, vz = dz * invLen;
-        // u = normalize(v x ref) where ref = Z if |vy| > 0.91 else Y
-        float ux, uy, uz;
-        if (Math.abs(vy) > 0.91f) {
-            ux = vy;
-            uy = -vx;
-            uz = 0f;
-        } else {
-            ux = -vz;
-            uy = 0f;
-            uz = vx;
-        }
-        float uInv = halfThick / (float) Math.sqrt(ux * ux + uy * uy + uz * uz);
-        ux *= uInv;
-        uy *= uInv;
-        uz *= uInv;
+        var point = POINT.get();
+        perpendicular(vx, vy, vz, halfThick, point);
+        float ux = point.x, uy = point.y, uz = point.z;
         // w = v x u (already length halfThick since v is unit and orthogonal to u)
         float wx = vy * uz - vz * uy;
         float wy = vz * ux - vx * uz;
@@ -166,10 +167,10 @@ final class VoxelDraw {
         float b1x = bx - ux + wx, b1y = by - uy + wy, b1z = bz - uz + wz;
         float b2x = bx - ux - wx, b2y = by - uy - wy, b2z = bz - uz - wz;
         float b3x = bx + ux - wx, b3y = by + uy - wy, b3z = bz + uz - wz;
-        quad(pose, out, a0x, a0y, a0z, a1x, a1y, a1z, b1x, b1y, b1z, b0x, b0y, b0z, s1, e1);
-        quad(pose, out, a1x, a1y, a1z, a2x, a2y, a2z, b2x, b2y, b2z, b1x, b1y, b1z, s2, e2);
-        quad(pose, out, a2x, a2y, a2z, a3x, a3y, a3z, b3x, b3y, b3z, b2x, b2y, b2z, s1, e1);
-        quad(pose, out, a3x, a3y, a3z, a0x, a0y, a0z, b0x, b0y, b0z, b3x, b3y, b3z, s2, e2);
+        emitQuad(pose, out, point, a0x, a0y, a0z, a1x, a1y, a1z, b1x, b1y, b1z, b0x, b0y, b0z, s1, e1);
+        emitQuad(pose, out, point, a1x, a1y, a1z, a2x, a2y, a2z, b2x, b2y, b2z, b1x, b1y, b1z, s2, e2);
+        emitQuad(pose, out, point, a2x, a2y, a2z, a3x, a3y, a3z, b3x, b3y, b3z, b2x, b2y, b2z, s1, e1);
+        emitQuad(pose, out, point, a3x, a3y, a3z, a0x, a0y, a0z, b0x, b0y, b0z, b3x, b3y, b3z, s2, e2);
     }
 
     /** Zero-allocation textured packed_ice voxel slab/cube for EclipseIce (cutout-culled, outward normals). */

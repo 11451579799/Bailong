@@ -119,7 +119,7 @@ public final class RainCourt {
         collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(MIST),
                 (m,out) -> banks(m,out,t));
         if (t < 197)
-            collector.submitCustomGeometry(poses, RenderTypes.lightning(), (m,out) -> rain(m,out,t,d));
+            EffectBatch.GLOW.submit(collector, poses, (m,out) -> rain(m,out,t,d));
         poses.popPose();
     }
 
@@ -211,7 +211,7 @@ public final class RainCourt {
         if(t<238 || t>263) return;
         double gain=ramp(t,238,245)*(1-ramp(t,248,263));
         var head=q.headPose();
-        collector.submitCustomGeometry(pose,RenderTypes.lightning(),(m,out)->{
+        EffectBatch.GLOW.submit(collector, pose,(m,out)->{
             for (int side=-1;side<=1;side+=2) {
                 Vec3 p=Flight.pupil(head.headOrigin(),head.headFwd(),head.headUp(),q.bodyScale(),side);
                 VoxelDraw.box(m,out,(float)p.x,(float)p.y,(float)p.z,.115f,.083f,.105f,0x79ffed,gain*.86);

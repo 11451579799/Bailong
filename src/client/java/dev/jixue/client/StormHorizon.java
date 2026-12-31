@@ -80,7 +80,7 @@ final class StormHorizon {
                 if (!lashes.isEmpty()) {
                     var arcs = lashes.toArray(Lash[]::new);
                     double time = now + mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
-                    ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), RenderTypes.lightning(), (m, out) -> {
+                    EffectBatch.GLOW.submit(ctx.submitNodeCollector(), ctx.poseStack(), (m, out) -> {
                         for (Lash lash : arcs)
                             arc(m, out, lash.swing, camera, time - lash.tick);
                     });

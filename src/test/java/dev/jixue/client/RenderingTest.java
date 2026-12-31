@@ -7,6 +7,24 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class RenderingTest {
     @Test
+    void hitMeshesCannotEvictNormalLightingOrBurstUpload() {
+        assertTrue(DragonRig.Rig.canUpload(true, 3, 0, 7));
+        assertTrue(!DragonRig.Rig.canUpload(true, 4, 0, 0));
+        assertTrue(DragonRig.Rig.canUpload(false, 5, 1, 0));
+        assertTrue(!DragonRig.Rig.canUpload(false, 2, 2, 0));
+        assertTrue(!DragonRig.Rig.canUpload(false, 0, 0, 8));
+    }
+
+    @Test
+    void beamAxesPreserveOrientationAndThickness() {
+        var axis = new org.joml.Vector3f();
+        VoxelDraw.perpendicular(0, 1, 0, .25f, axis);
+        assertTrue(axis.x == .25f && axis.y == 0 && axis.z == 0);
+        VoxelDraw.perpendicular(.6f, 0, .8f, 1, axis);
+        assertTrue(axis.x == -.8f && axis.y == 0 && axis.z == .6f);
+    }
+
+    @Test
     void voxelColorPacking() {
         // VoxelDraw color shading and packing
         assertTrue(VoxelDraw.shadeRgb(0xFFFFFF, 0.5f) == 0x808080);

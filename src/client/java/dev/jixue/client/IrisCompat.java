@@ -10,55 +10,37 @@ import java.lang.invoke.MethodType;
  * Safely degrades to {@code false} when Iris is not installed or its API signature differs.
  */
 final class IrisCompat {
-    private static final Object API;
-    private static final MethodHandle IS_SHADER_IN_USE;
-    private static final MethodHandle IS_SHADOW_PASS;
+    private static final MethodHandle SHADERS, SHADOW;
 
     static {
-        Object api = null;
-        MethodHandle shaderInUse = null;
-        MethodHandle shadowPass = null;
+        MethodHandle shaders = null, shadow = null;
         try {
-            Class<?> apiClass = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
-            MethodHandles.Lookup lookup = MethodHandles.publicLookup();
-            MethodHandle getInstance = lookup.findStatic(apiClass, "getInstance", MethodType.methodType(apiClass));
-            api = getInstance.invoke();
-            if (api != null) {
-                MethodHandle rawInUse = lookup.findVirtual(apiClass, "isShaderPackInUse",
-                        MethodType.methodType(boolean.class));
-                MethodHandle rawShadow = lookup.findVirtual(apiClass, "isRenderingShadowPass",
-                        MethodType.methodType(boolean.class));
-                shaderInUse = rawInUse.bindTo(api);
-                shadowPass = rawShadow.bindTo(api);
-            }
+            var api = Class.forName("net.irisshaders.iris.api.v0.IrisApi");
+            var lookup = MethodHandles.publicLookup();
+            var instance = lookup.findStatic(api, "getInstance", MethodType.methodType(api)).invoke();
+            var flag = MethodType.methodType(boolean.class);
+            shaders = lookup.findVirtual(api, "isShaderPackInUse", flag).bindTo(instance);
+            shadow = lookup.findVirtual(api, "isRenderingShadowPass", flag).bindTo(instance);
         } catch (Throwable ignored) {
-            api = null;
-            shaderInUse = null;
-            shadowPass = null;
+            shaders = shadow = null;
         }
-        API = api;
-        IS_SHADER_IN_USE = shaderInUse;
-        IS_SHADOW_PASS = shadowPass;
+        SHADERS = shaders;
+        SHADOW = shadow;
     }
 
-    private IrisCompat() {
-    }
+    private IrisCompat() {}
 
     static boolean isShaderPackInUse() {
-        if (API == null || IS_SHADER_IN_USE == null)
-            return false;
-        try {
-            return (boolean) IS_SHADER_IN_USE.invokeExact();
-        } catch (Throwable ignored) {
-            return false;
-        }
+        return query(SHADERS);
     }
 
     static boolean isRenderingShadowPass() {
-        if (API == null || IS_SHADOW_PASS == null)
-            return false;
+        return query(SHADOW);
+    }
+
+    private static boolean query(MethodHandle flag) {
         try {
-            return (boolean) IS_SHADOW_PASS.invokeExact();
+            return flag != null && (boolean) flag.invokeExact();
         } catch (Throwable ignored) {
             return false;
         }

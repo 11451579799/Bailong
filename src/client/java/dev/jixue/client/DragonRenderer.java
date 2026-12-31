@@ -251,8 +251,9 @@ final class DragonRenderer<T extends Entity> extends EntityRenderer<T, DragonFra
             boolean farOrnaments = !shadowPass && f.distanceToCameraSq > detailRange * detailRange;
             boolean drawLids = !shadowPass && f.lid > .015f && f.distanceToCameraSq < detailRange * detailRange;
             if (f.outlineColor == 0 && f.batch != null) {
+                boolean bulk = DragonVertices.enabled();
                 boolean resident = DragonRig.Rig.available(meshes.generation) && !shadowPass && DragonRig.CULL_SOLIDS
-                        && overlay == OverlayTexture.NO_OVERLAY && f.arrival <= 0
+                        && f.arrival <= 0
                         && IrisCompat.isShaderPackInUse();
                 for (DragonRig.BakedLayer layer : f.batch) {
                     int[] indices = shadowPass ? layer.shadow() : layer.main();
@@ -269,6 +270,8 @@ final class DragonRenderer<T extends Entity> extends EntityRenderer<T, DragonFra
                         QuadInstance qi = scratch.qi;
                         qi.setOverlayCoords(overlay);
                         org.joml.Vector3f[] silkScratch = scratch.silk;
+                        DragonVertices stream = scratch.stream;
+                        stream.begin(out, bulk);
                         for (int i : indices) {
                             if (!shadowPass && !drawPart(i, visible, false, farOrnaments))
                                 continue;
@@ -276,7 +279,7 @@ final class DragonRenderer<T extends Entity> extends EntityRenderer<T, DragonFra
                             if (pq == null && i != Flight.HEAD)
                                 continue;
                             if (shadowPass && i == Flight.segment[0]) {
-                                DragonRig.BodyShadow.LOCAL.get().emit(f, basePose, out, pq.quads()[0]);
+                                DragonRig.BodyShadow.LOCAL.get().emit(f, basePose, stream, pq.quads()[0]);
                                 continue;
                             }
                             float remnant = f.remaining(i, shadowPass);
@@ -303,6 +306,7 @@ final class DragonRenderer<T extends Entity> extends EntityRenderer<T, DragonFra
                                 partPose.translate(-pivot.x, -pivot.y, -pivot.z);
                             }
                             if (i == Flight.HEAD && drawLids && lidPq != null) {
+                                stream.flush();
                                 PoseStack.Pose lidPose = scratch.lidPose;
                                 lidPose.set(partPose);
                                 lidPose.mulPose(f.lidTransform);
@@ -313,7 +317,7 @@ final class DragonRenderer<T extends Entity> extends EntityRenderer<T, DragonFra
                                     out.putBakedQuad(lidPose, q, qi);
                             }
                             if (pq != null && pq.silk() != null && f.spine.hasSilk()) {
-                                pq.emitSilk(i, f.spine, partPose, out, qi, inverse, silkScratch);
+                                pq.emitSilk(i, f.spine, partPose, stream, qi, inverse, silkScratch);
                                 continue;
                             }
                             partPose.scale(Flight.ITEM_SCALE, Flight.ITEM_SCALE, Flight.ITEM_SCALE);
@@ -328,16 +332,19 @@ final class DragonRenderer<T extends Entity> extends EntityRenderer<T, DragonFra
                                         joint.set(partPose);
                                         joint.mulPose(branch.localTransform());
                                     }
-                                    branch.emit(joint, out, qi, inverse, batch, 0);
+                                    branch.emit(joint, stream, qi, inverse, batch, 0);
                                 }
                             }
                             if (pq != null) {
                                 if (pq.localTransform() != null)
                                     partPose.mulPose(pq.localTransform());
-                                if (rig == null || pq.areas() == null || !rig.add(pq, partPose, qi, f.bodyLight, batch))
-                                    pq.emit(partPose, out, qi, inverse, batch, (float)pixelsPerBlock);
+                                // Small limbs share one upload and descriptor binding on Vulkan.
+                                if (rig == null || stream.batching() && pq.quads().length <= 96
+                                        || !rig.add(pq, partPose, qi, f.lightFor(i), batch))
+                                    pq.emit(partPose, stream, qi, inverse, batch, (float)pixelsPerBlock);
                             }
                         }
+                        stream.end();
                     };
                     if (rig != null)
                         rig.body = body;

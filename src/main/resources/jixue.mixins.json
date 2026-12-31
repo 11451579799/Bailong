@@ -6,6 +6,9 @@
   "client": [
     "CameraMixin",
     "DragonRigMixin",
+    "RigLayerMixin",
+    "RigTransformAccessor",
+    "EffectBatchMixin",
     "RitualSoundMixin",
     "BossHealthOverlayMixin",
     "CombatOverlayMixin"
