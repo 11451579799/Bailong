@@ -16,6 +16,7 @@ import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.*;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.gamerules.GameRules;
+import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Vector3f;
@@ -36,7 +37,7 @@ public final class DragonTerrain {
     static final long MAX_NANOS = 1_000_000;
 
     static final class Budget {
-        int tick = -1, probes, edits;
+        int tick = -1, probes, edits, breaks;
         long spent;
         private LevelChunk lastChunk;
 
@@ -54,7 +55,7 @@ public final class DragonTerrain {
                 return;
             tick = now;
             lastChunk = null;
-            probes = edits = 0;
+            probes = edits = breaks = 0;
             spent = 0;
         }
 
@@ -153,9 +154,14 @@ public final class DragonTerrain {
             return;
         if (!impact && dragon.combatAltar() == null && terrace(level, x, y, z))
             return;
-        // Vanilla destruction already emits the matching break particles and updates neighbors.
-        if (!level.destroyBlock(cursor.immutable(), false, dragon))
+        // Sample the expensive break burst and vibration once per sweep batch.
+        // All writes still restore fluids and notify clients and neighbours immediately.
+        BlockPos pos = cursor.immutable();
+        boolean removed = (budget.breaks & 7) == 0 ? level.destroyBlock(pos, false, dragon)
+                : level.setBlock(pos, state.getFluidState().createLegacyBlock(), Block.UPDATE_ALL);
+        if (!removed)
             return;
+        budget.breaks++;
         budget.edits++;
         if (impact && budget.edits <= 3)
             level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, state), x + .5, y + 1, z + .5, 12, .45,
@@ -272,15 +278,39 @@ public final class DragonTerrain {
         active();
     }
 
+    // WORLD_SURFACE includes thin obstacles and foliage. Read the live height
+    // after earlier links have cleared a column, even in the same tick.
+    private boolean sweepColumn(ServerLevel level, WhiteDragon dragon, LevelChunk chunk, int x, int z,
+            int y0, int y1, double y, double verticalSq, boolean hard) {
+        int top = Math.min(y1, chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z));
+        for (int by = y0; by <= top; by++) {
+            double dy = y - Math.clamp(y, by, by + 1);
+            if (dy * dy >= verticalSq)
+                continue;
+            int edits = budget.edits;
+            strike(level, dragon, x, by, z, hard, false);
+            // Check the clock on every write and once per link for cheap reads.
+            if (edits != budget.edits || !budget.available(.80f)) {
+                if (!active(.80f))
+                    return false;
+            }
+        }
+        return true;
+    }
+
     // Test the moving spine before terrain constraints push its links away.
     // Rotate the starting link so a wall touching the head cannot starve the tail.
     boolean clearSpine(ServerLevel level, WhiteDragon dragon, Vec3 origin, Vector3f[] next, Vector3f[] previous,
             Vector3f travel) {
         if (!canBreach(level, dragon))
             return false;
+        float support = dragon.support();
+        if (!Float.isFinite(support))
+            return false;
         budget.begin(dragon.tickCount);
         start = System.nanoTime();
         float scale = dragon.bodyScale();
+        int floor = Math.max(level.getMinY(), Mth.floor(support));
         int before = budget.edits;
         for (int n = 0; n < Flight.LINKS && active(.80f); n++) {
             int i = firstLink;
@@ -293,16 +323,27 @@ public final class DragonTerrain {
             double x = origin.x + p.x * scale, y = origin.y + (Flight.RENDER_Y_OFFSET + p.y) * scale,
                     z = origin.z + p.z * scale;
             double r = Flight.WORLD_RAD[i] * scale, rr = r * r;
-            for (int bx = Mth.floor(x - r); bx <= Mth.floor(x + r) && budget.available(.80f); bx++) {
-                for (int by = Mth.floor(y - r); by <= Mth.floor(y + r) && budget.available(.80f); by++) {
-                    for (int bz = Mth.floor(z - r); bz <= Mth.floor(z + r) && budget.available(.80f); bz++) {
-                        double sx = x - Math.clamp(x, bx, bx + 1), sy = y - Math.clamp(y, by, by + 1),
-                                sz = z - Math.clamp(z, bz, bz + 1);
-                        if (sx * sx + sy * sy + sz * sz >= rr)
-                            continue;
-                        strike(level, dragon, bx, by, bz, strong(false, speed), false);
-                        if (!active(.80f))
-                            break;
+            int y0 = Math.max(floor, Mth.floor(y - r)), y1 = Math.min(level.getMaxY(), Mth.floor(y + r));
+            if (y0 > y1)
+                continue;
+            int x0 = Mth.floor(x - r), x1 = Mth.floor(x + r);
+            int z0 = Mth.floor(z - r), z1 = Mth.floor(z + r);
+            boolean hard = strong(false, speed);
+            // Start on a section boundary: isYSpaceEmpty advances in 16-block strides.
+            for (int ax = x0; ax <= x1; ax = (ax | 15) + 1) {
+                for (int az = z0; az <= z1; az = (az | 15) + 1) {
+                    var chunk = budget.chunkAt(level, ax, az);
+                    if (chunk == null || chunk.isYSpaceEmpty(y0 & ~15, y1))
+                        continue;
+                    int endX = Math.min(x1, ax | 15), endZ = Math.min(z1, az | 15);
+                    for (int bx = ax; bx <= endX; bx++) {
+                        double sx = x - Math.clamp(x, bx, bx + 1);
+                        for (int bz = az; bz <= endZ; bz++) {
+                            double sz = z - Math.clamp(z, bz, bz + 1);
+                            double verticalSq = rr - sx * sx - sz * sz;
+                            if (verticalSq > 0 && !sweepColumn(level, dragon, chunk, bx, bz, y0, y1, y, verticalSq, hard))
+                                return budget.edits > before;
+                        }
                     }
                 }
             }

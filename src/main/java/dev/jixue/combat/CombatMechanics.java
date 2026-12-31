@@ -2,6 +2,7 @@ package dev.jixue.combat;
 
 import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import dev.jixue.combat.Battle.Move;
+import dev.jixue.combat.Battle.Opening;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.Iterator;
@@ -21,6 +22,8 @@ public final class CombatMechanics {
 
     public static double sentinelEdge(boolean slam) { return slam ? .5 : -.12; }
     public static float sentinelReach(boolean slam) { return slam ? 5 : 5.75F; }
+    public static int sentinelAimLock(boolean slam) { return slam ? 12 : 9; }
+    public static int sentinelRecovery(boolean slam) { return slam ? 28 : 16; }
 
     public static boolean sentinelArc(double distance, double dot, boolean slam) {
         return distance <= sentinelReach(slam) && dot >= sentinelEdge(slam);
@@ -48,13 +51,16 @@ public final class CombatMechanics {
     }
 
     public static float hitMultiplier(boolean head, boolean eye, boolean broken, boolean resting, boolean repeatEye) {
-        if (eye && broken)
-            return repeatEye ? 2.75F : 4.5F;
-        if (eye)
-            return resting ? 2.4F : 1.8F;
-        if (head)
-            return broken ? 1.8F : resting ? 1.35F : 1F;
-        return broken ? 1.35F : resting ? 1.15F : 1F;
+        return hitMultiplier(head, eye, broken ? Opening.BREAK : resting ? Opening.MAJOR : Opening.NONE, repeatEye);
+    }
+
+    public static float hitMultiplier(boolean head, boolean eye, Opening opening, boolean repeatEye) {
+        return switch (opening) {
+        case BREAK -> eye ? (repeatEye ? 2.75F : 4.5F) : head ? 1.8F : 1.35F;
+        case MAJOR -> eye ? 2.4F : head ? 1.35F : 1.15F;
+        case MINOR -> eye ? 2.1F : head ? 1.2F : 1.1F;
+        case NONE -> eye ? 1.8F : 1F;
+        };
     }
 
     // Preserve the projectile's own damage. Scale only the weak-point bonus
@@ -120,7 +126,29 @@ public final class CombatMechanics {
     // 6. Spine Ride & Horn Sever Execution (乘风登龙 · 脊背处决)
     public static final int SPINE_RIDE_MAX_TICKS = 75;
     public static final float EXECUTION_DAMAGE = 28.0F;
-    public static final int EXECUTION_STANCE = 60;
+    public static final int EXECUTION_STANCE = 35;
+    public static final int EXECUTION_STANCE_DEPLETED = 28;
+
+    public static float executionDamage(float maxHealth, int phase, int priorSevered, boolean duel, int duelBeat) {
+        if (duel && duelBeat > 0)
+            return Math.max(EXECUTION_DAMAGE, maxHealth * .16F);
+        if (priorSevered == BOTH_HORNS && !duel)
+            return Math.min(18F, EXECUTION_DAMAGE * armorMultiplier(phase, true, false));
+        return EXECUTION_DAMAGE;
+    }
+
+    public static int executionStance(int priorSevered, boolean duel) {
+        return priorSevered == BOTH_HORNS && !duel ? EXECUTION_STANCE_DEPLETED : EXECUTION_STANCE;
+    }
+
+    public static int afterExecution(int stance, int threshold, int horns, boolean duel, boolean broken) {
+        if (broken)
+            return stance;
+        int total = stance + executionStance(horns, duel);
+        return horns == BOTH_HORNS && !duel ? Math.min(threshold - 1, total) : total;
+    }
+
+    public static boolean rideSlot(int slot) { return slot >= 2 && slot <= 9; }
 
     // 7. Arena Updraft Columns (寒风上升气流柱 - tall enough to challenge the soaring sky dragon)
     static final int UPDRAFT_LIFETIME_TICKS = 165;
@@ -182,21 +210,14 @@ public final class CombatMechanics {
         return Math.min(10.0, base + 1.4 * Math.max(0, phase - 1) + (ascended ? 1.8 : 0.0));
     }
 
-    /**
-     * Lower score = higher priority target when acquiring among all nearby living creatures.
-     * Prioritizes recent attackers, players, and high-threat bosses/mobs over distant passive critters,
-     * with hysteresis stickiness on the current quarry to prevent target thrashing.
-     */
+    /** Lower scores win within the player or non-player group. */
     public static double targetPriorityScore(double distSq, boolean isCurrentQuarry, boolean isRecentAttacker,
-            boolean isPlayer, float maxHealth) {
+            float maxHealth) {
         double score = distSq;
         if (isCurrentQuarry)
             score -= 48.0;
         if (isRecentAttacker)
             score -= 220.0;
-        if (isPlayer)
-            score -= 140.0;
-        // High-HP combatants (Iron Golem, Warden, Wither, modded bosses) outrank fragile passive critters.
         if (maxHealth < 16.0F)
             score += 24.0;
         score -= Math.min(180.0, Math.max(0.0, maxHealth - 20.0) * 1.4);
@@ -239,7 +260,7 @@ public final class CombatMechanics {
         private SwingDescription arrival;
 
         SpineRideState(int partSlot) {
-            this.partSlot = Math.max(1, partSlot);
+            this.partSlot = partSlot;
         }
 
         boolean atSkull() {
@@ -434,7 +455,7 @@ public final class CombatMechanics {
         }
 
         public boolean startReversal(UUID playerId, boolean mirrorBoosted, SwingDescription swing) {
-            if (reversals.containsKey(playerId))
+            if (reversals.containsKey(playerId) || spineRides.containsKey(playerId))
                 return false;
             reversals.put(playerId, new ReversalState(mirrorBoosted, swing));
             return true;
@@ -449,9 +470,8 @@ public final class CombatMechanics {
         }
 
         public boolean startSpineRide(UUID playerId, int slot) {
-            if (spineRides.containsKey(playerId) || slot < 0 || slot > 9)
+            if (!spineRides.isEmpty() || !rideSlot(slot) || reversals.containsKey(playerId))
                 return false;
-            vary(playerId);
             spineRides.put(playerId, new SpineRideState(slot));
             return true;
         }
@@ -517,7 +537,7 @@ public final class CombatMechanics {
         return !onGround && activelyCatching && (move == Move.REBOUND || isStormCast(move));
     }
 
-    static boolean isStormCast(Move move) {
+    public static boolean isStormCast(Move move) {
         return move == Move.THUNDER || move == Move.STAR || move == Move.PETAL || move == Move.ECLIPSE;
     }
 

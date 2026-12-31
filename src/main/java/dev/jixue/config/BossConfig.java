@@ -66,6 +66,7 @@ public record BossConfig(double healthScale, double damageScale, double multipla
     }
 
     public static boolean reload() {
+        if (file == null) return false;
         try {
             if (Files.notExists(file)) {
                 Files.createDirectories(file.getParent());
@@ -90,6 +91,7 @@ public record BossConfig(double healthScale, double damageScale, double multipla
         var merged = DEFAULTS.encode();
         for (var field : input.getAsJsonObject().entrySet()) {
             var key = field.getKey();
+            if (key.equals("_comment")) continue;
             if (!merged.has(key))
                 throw new IllegalArgumentException("Unknown option: " + key);
             var expected = merged.getAsJsonPrimitive(key);

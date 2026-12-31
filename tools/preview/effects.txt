@@ -1,0 +1,62 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:advance_time false
+time set 1000
+gamemode spectator @a
+tp @a 0.5 115 0.5 0 0
+fill -7 109 9 7 121 9 minecraft:gray_concrete
+WAIT 2000
+EFFECTS ON
+WAIT 1500
+PIC opacity
+fill -3 114 4 3 116 4 minecraft:stone
+WAIT 900
+PIC occlusion
+EFFECTS OFF
+fill -3 114 4 3 116 4 minecraft:air
+fill -7 109 9 7 121 9 minecraft:air
+gamerule minecraft:mob_griefing true
+gamemode creative @a
+fill -22 101 0 22 104 44 minecraft:stone
+fill -19 105 3 19 106 41 minecraft:snow_block
+fill -14 107 8 14 108 36 minecraft:stone
+setblock 0 109 0 minecraft:stone
+tp @a 0.5 110 0.5 0 0
+WAIT 800
+execute as @p at @s run jixue sanctum
+WAIT 800
+tp @a 0.5 111 17.5 0 -16
+STAGE ARRIVAL
+WAIT 2200
+STAGE BATTLE
+WAIT 1800
+gamemode spectator @a
+tp @a 11 126 1 28 29
+STAGE HAIL -4
+WAIT 1600
+PIC frost
+STAGE LANCE 16
+WAIT 1700
+PIC lance
+EFFECT_TIMING
+STAGE ECLIPSE 16
+WAIT 1400
+PIC solar
+EFFECT_TIMING
+gamemode creative @a
+CAMERA THIRD_PERSON_BACK
+tp @a 9 119 8 29 20
+STAGE RING 6
+WAIT 1200
+PIC third
+CAMERA FIRST_PERSON
+gamemode spectator @a
+execute as @p at @s run tp @s 3 118 18 facing entity @e[type=jixue:white_dragon,limit=1] eyes
+WAIT 900
+tick freeze
+WAIT 400
+PIC dragon-control
+EFFECTS BACKDROP
+WAIT 650
+PIC dragon-depth
+EFFECTS OFF
+tick unfreeze

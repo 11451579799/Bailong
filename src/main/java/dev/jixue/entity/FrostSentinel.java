@@ -5,22 +5,24 @@ import dev.jixue.content.BossSounds;
 import dev.jixue.content.Charms;
 import dev.jixue.content.ModEffects;
 import dev.jixue.content.ModItems;
-import dev.jixue.network.LightningBeam;
 import dev.jixue.world.ModBlocks;
 import dev.jixue.world.WindEye;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.particles.BlockParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.network.syncher.*;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
 import net.minecraft.sounds.SoundSource;
+import net.minecraft.util.Mth;
 import net.minecraft.world.Difficulty;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.PathfinderMob;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
+import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.level.block.Blocks;
@@ -35,13 +37,15 @@ public final class FrostSentinel extends PathfinderMob {
     private BlockPos gate;
     private int rest;
     private boolean heavy;
+    private Player focus;
     private int lastAttack, poseChanged;
 
     @Override public void onSyncedDataUpdated(EntityDataAccessor<?> key) {
         super.onSyncedDataUpdated(key);
         if (key == POSE) {
             int beat = poseTick();
-            if (beat != 0 && beat != STUN) lastAttack = beat;
+            // A parry cancels the slam. Leaving stun must not replay its impact.
+            if (beat != 0) lastAttack = beat == STUN ? 0 : beat;
             poseChanged = tickCount;
         }
     }
@@ -56,8 +60,8 @@ public final class FrostSentinel extends PathfinderMob {
     }
 
     public static AttributeSupplier.Builder attributes() {
-        return createMobAttributes().add(Attributes.MAX_HEALTH, 68).add(Attributes.ARMOR, 6)
-                .add(Attributes.KNOCKBACK_RESISTANCE, .9).add(Attributes.MOVEMENT_SPEED, .23);
+        return createMobAttributes().add(Attributes.MAX_HEALTH, 96).add(Attributes.ARMOR, 9)
+                .add(Attributes.KNOCKBACK_RESISTANCE, .9).add(Attributes.MOVEMENT_SPEED, .28);
     }
 
     public void guard(BlockPos pos) { gate = pos; }
@@ -86,10 +90,20 @@ public final class FrostSentinel extends PathfinderMob {
                 entityData.set(POSE, 0);
             return;
         }
-        if (level.getDifficulty() == Difficulty.PEACEFUL)
+        if (level.getDifficulty() == Difficulty.PEACEFUL) {
+            focus = null;
+            if (poseTick() != 0) entityData.set(POSE, 0);
             return;
+        }
         int beat = Math.abs(poseTick());
         if (beat > 0) {
+            if (focus != null) {
+                if (beat <= CombatMechanics.sentinelAimLock(heavy) || !focus.isAlive() || focus.level() != level
+                        || focus.isCreative() || focus.isSpectator())
+                    focus = null;
+                else if (hasLineOfSight(focus))
+                    face(focus.position().subtract(position()), 5);
+            }
             if (beat == 1)
                 strike(level);
             else
@@ -103,16 +117,22 @@ public final class FrostSentinel extends PathfinderMob {
             return;
         }
         Vec3 delta = target.position().subtract(position());
-        setYRot((float)Math.toDegrees(Math.atan2(-delta.x, delta.z)));
-        setYBodyRot(getYRot());
-        if (delta.lengthSqr() > 4.6 * 4.6) {
-            if (tickCount % 10 == 0)
+        face(delta, 180);
+        if (delta.lengthSqr() > 4.2 * 4.2) {
+            if (tickCount % 6 == 0)
                 getNavigation().moveTo(target, 1);
             return;
         }
         getNavigation().stop();
+        focus = target;
         entityData.set(POSE, (heavy ? -1 : 1) * windup(heavy));
         playSound(heavy ? SoundEvents.ANVIL_USE : SoundEvents.BREEZE_SLIDE, .9F, heavy ? .68F : 1.2F);
+    }
+
+    private void face(Vec3 delta, float limit) {
+        float yaw = (float)Math.toDegrees(Math.atan2(-delta.x, delta.z));
+        setYRot(getYRot() + Math.clamp(Mth.wrapDegrees(yaw - getYRot()), -limit, limit));
+        setYBodyRot(getYRot());
     }
 
     private void strike(ServerLevel level) {
@@ -129,23 +149,40 @@ public final class FrostSentinel extends PathfinderMob {
                     stopped = true;
                     ModEffects.applyStormResonance(p, STUN, 0);
                     level.playSound(null, p.blockPosition(), BossSounds.PARRY_CLANG, SoundSource.PLAYERS, 1.3F, 1F);
-                    level.sendParticles(ParticleTypes.CRIT, p.getX(), p.getEyeY(), p.getZ(), 32, .35, .4, .35, .25);
+                    level.sendParticles(ParticleTypes.CRIT, p.getX(), p.getY()+1, p.getZ(), 12, .3, .22, .3, .16);
                 }
         if (!stopped) {
+            impactParticles(level, facing);
             playSound(heavy ? SoundEvents.ANVIL_LAND : SoundEvents.PLAYER_ATTACK_SWEEP, 1.2F, .76F);
             for (var p : targets) {
                 if (heavy) {
-                    LightningBeam.send(level, getEyePosition(), p.getEyePosition());
                     if (ModEffects.triggerFrostShatter(level, p, this, 13) == 0)
-                        p.hurtServer(level, damageSources().mobAttack(this), 10);
+                        p.hurtServer(level, damageSources().mobAttack(this), 12);
                 } else if (p.hurtServer(level, damageSources().mobAttack(this),
-                        p.hasEffect(ModEffects.LEGACY) ? 4 : 6))
+                        p.hasEffect(ModEffects.LEGACY) ? 5 : 7))
                     ModEffects.applyFrostMark(p, 180, 2);
             }
         }
-        rest = stopped ? STUN : heavy ? 42 : 24;
+        rest = stopped ? STUN : CombatMechanics.sentinelRecovery(heavy);
         entityData.set(POSE, stopped ? STUN : 0);
         heavy = !heavy;
+    }
+
+    private void impactParticles(ServerLevel level, Vec3 facing) {
+        Vec3 hit = position().add(facing.scale(heavy ? 2.1 : 1.6));
+        if (!heavy) {
+            level.sendParticles(ParticleTypes.SWEEP_ATTACK, hit.x, hit.y + 1, hit.z, 1, 0, 0, 0, 0);
+            return;
+        }
+        level.sendParticles(ParticleTypes.SNOWFLAKE, hit.x, hit.y + .25, hit.z, 10, .65, .14, .65, .06);
+        for (int i = -1; i <= 1; i++) {
+            Vec3 point = hit.add(facing.z * i * .8, 0, -facing.x * i * .8);
+            BlockPos floor = BlockPos.containing(point.add(0, -.1, 0));
+            var state = level.getBlockState(floor);
+            if (state.isAir() || !state.getFluidState().isEmpty()) continue;
+            level.sendParticles(new BlockParticleOption(ParticleTypes.BLOCK, state),
+                    point.x, point.y + .12, point.z, 9, .28, .08, .28, .13);
+        }
     }
 
     @Override public void die(DamageSource source) {

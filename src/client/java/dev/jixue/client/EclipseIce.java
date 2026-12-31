@@ -183,17 +183,19 @@ public final class EclipseIce {
             }
         }
         case TAIL -> {
-            // The whole fan hits at once. The trailing chips fly away from the contact arc.
-            double power = FrostArt.easeOut((clk + 1) / 3) * Easing.smooth((10 - clk) / 6);
+            double since = clk - Battle.TAIL_IMPACT;
+            if (since < 0)
+                return;
+            double power = FrostArt.easeOut((since + 1) / 2) * Easing.smooth((13 - clk) / 4);
             int n = cue.frame().shaderMode() || cue.frame().camDistSq() > 32 * 32 ? 10 : 16;
             for (int k = 0; k < n; k++) {
                 double a = Battle.SWEEP * (2.0 * (k + .5) / n - 1);
-                double r = 9.5 + 2.2 * sin(k * 2.2);
+                double r = Battle.tailFront(clk);
                 if (power > .05)
                     block(sin(a), cos(a), r, -.11, .54, (.9 + .45 * cos(k * 3.7)) * power, .4, base, crest);
-                double y = .18 + (.31 + .11 * sin(k * 3.1)) * clk - .035 * clk * clk;
+                double y = .18 + (.31 + .11 * sin(k * 3.1)) * since - .035 * since * since;
                 if (y > 0)
-                    cube(r + .31 * clk, a - .025 * clk, y, .26 * min(1, y * 2), k + clk * .25);
+                    cube(r - .21 * since, a - .025 * since, y, .26 * min(1, y * 2), k + since * .25);
             }
         }
         case HAIL -> {
@@ -249,7 +251,7 @@ public final class EclipseIce {
             double width = Battle.rushWidth(m, cue.bodyScale()) - .32;
             double fade = Easing.smooth(((m == Move.DASH ? 14 : 5) - age) / 3);
             for (double d = 1.5; d < min(len, 24); d += 2.7) {
-                double lift = Easing.smooth((age * .27 - d / len) * 2) * fade;
+                double lift = Easing.smooth((age * (m == Move.DASH ? .11 : .27) - d / len) * 2) * fade;
                 if (lift <= .02)
                     continue;
                 for (int s = -1; s <= 1; s += 2) {

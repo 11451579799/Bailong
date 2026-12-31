@@ -10,11 +10,15 @@ public final class BossSounds {
     public static final SoundEvent BATTLE = register("music.battle");
     public static final SoundEvent ECLIPSE_HUSH = register("music.eclipse_hush");
     public static final SoundEvent LAST_STAND = register("music.last_stand");
-    static final SoundEvent DISC_FROST_THUNDER = register("music_disc.frost_thunder");
-    static final SoundEvent DISC_FROST_THUNDER_HIFI = register("music_disc.frost_thunder_hifi");
+    static {
+        register("music_disc.frost_thunder");
+        register("music_disc.frost_thunder_hifi");
+    }
     public static final SoundEvent PRESSURE = register("sfx.pressure");
     public static final SoundEvent ARRIVAL_CALL = register("sfx.arrival_call");
     public static final SoundEvent BRONZE = register("sfx.bronze");
+    public static final SoundEvent JADE_CHIME = register("sfx.jade_chime");
+    public static final SoundEvent JADE_CRACK = register("sfx.jade_crack");
     public static final SoundEvent PARRY_CLANG = register("sfx.parry_clang");
     public static final SoundEvent DOUBLE_PARRY = register("sfx.double_parry");
     public static final SoundEvent REVERSAL_CATCH = register("sfx.reversal_catch");

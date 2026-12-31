@@ -187,6 +187,14 @@
     "sounds": [{"name":"jixue:sfx/arrival_call", "attenuation_distance":48}]
   },
   "sfx.bronze": {"sounds": ["jixue:sfx/bronze"]},
+  "sfx.jade_chime": {
+    "subtitle": "subtitles.jixue.jade_chime",
+    "sounds": [{"name": "jixue:sfx/jade_chime", "attenuation_distance": 32}]
+  },
+  "sfx.jade_crack": {
+    "subtitle": "subtitles.jixue.jade_crack",
+    "sounds": [{"name": "jixue:sfx/jade_crack", "attenuation_distance": 32}]
+  },
   "sfx.parry_clang": {
     "subtitle": "subtitles.jixue.parry_clang",
     "sounds": [

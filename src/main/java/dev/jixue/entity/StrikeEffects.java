@@ -45,7 +45,11 @@ public final class StrikeEffects {
                 dragon.emitCue(Presentation.SLAM_ECLIPSE, start);
                 dragon.soundAt(s, start, DragonVoice.SLAM, 1.65F, .74F);
                 stormBolt(s, start);
-                s.sendParticles(BLUE_ICE_SHARD, start.x, start.y, start.z, 90, 2, 1, 2, .55);
+                for (int i = 0; i < 8; i++) {
+                    double a = i * Math.PI / 4;
+                    s.sendParticles(BLUE_ICE_SHARD, start.x + 3.5 * Math.cos(a), start.y + .2,
+                            start.z + 3.5 * Math.sin(a), 5, .35, .25, .35, .23);
+                }
                 chargeNearbyPylons(s, start, 14);
             }
             if (age % 2 == 0)
@@ -96,7 +100,7 @@ public final class StrikeEffects {
         if (age % 3 == 0)
             s.sendParticles(ParticleTypes.SMALL_GUST, head.x, head.y + 0.8, head.z, 1, .3, .2, .3, .02);
         if (age == 10) {
-            if (!dragon.lastStand())
+            if (!dragon.lastStand() && zone.rush().length() >= 5)
                 exchanges.spawnUpdraft(start.x + axis.x * 5.0, start.y, start.z + axis.z * 5.0);
             double size = zone.rush().length();
             for (double u = 1; u <= size; u += 3.0) {
@@ -158,11 +162,11 @@ public final class StrikeEffects {
     private void tail(ServerLevel s, StrikeZone zone, int phase) {
         Vec3 start = zone.origin(), axis = zone.axis();
         int age = zone.age();
-        if (phase >= 2 && age == 0 && !dragon.lastStand())
+        if (phase >= 2 && age == Battle.TAIL_IMPACT + 2 && !dragon.lastStand())
             exchanges.spawnUpdraft(start.x + axis.x * 7.0, start.y, start.z + axis.z * 7.0);
         for (int j = -16; j <= 16; j += 4) {
             Vec3 ray = axis.yRot((float) (Battle.SWEEP * j / 16));
-            Vec3 m = start.add(ray.scale(9.5));
+            Vec3 m = start.add(ray.scale(Battle.tailFront(age)));
             s.sendParticles(BLUE_ICE_SHARD, m.x, m.y + .3, m.z, 3, .5, .25, .5, .12);
         }
     }
@@ -242,7 +246,7 @@ public final class StrikeEffects {
             stormBolt(s, start);
             chargeNearbyPylons(s, start, 12.0);
             // The central column follows the cast itself and vanishes on interruption.
-            s.sendParticles(ParticleTypes.SONIC_BOOM, start.x, start.y + 4.5, start.z, 1, 0, 0, 0, 0);
+            s.sendParticles(ParticleTypes.SONIC_BOOM, start.x, start.y + 9, start.z, 1, 0, 0, 0, 0);
             for (int i = 0; i < 6; i++) {
                 if (Battle.cutRay(zone.cut(), i))
                     continue;
@@ -274,7 +278,7 @@ public final class StrikeEffects {
             if (age == 0 || age == Battle.RETURN_BITE)
                 dragon.playSound(age == 0 ? DragonVoice.FANG : DragonVoice.RETURN, .94F, 1F);
             else {
-                Vec3 wake = cast == Move.DASH ? launch.lerp(goal, .65)
+                Vec3 wake = cast == Move.DASH ? launch.lerp(marks.getFirst(), .65)
                         : age == 28 ? marks.getLast() : marks.getFirst();
                 dragon.soundAt(s, wake, SoundEvents.LIGHTNING_BOLT_IMPACT, age == 12 ? .48F : .85F, 1.12F);
             }

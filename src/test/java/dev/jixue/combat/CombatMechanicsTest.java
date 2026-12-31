@@ -131,7 +131,9 @@ final class CombatMechanicsTest {
         assertTrue(!rider.execute(true, first) && rider.execute(true, second));
         tracker.spineRide(player).partSlot = 1;
         assertTrue(tracker.spineRide(player).atSkull() && tracker.endSpineRide(player) != null);
-        assertTrue(tracker.startSpineRide(player, 9) && tracker.startReversal(player, false, null));
+        assertTrue(tracker.startSpineRide(player, 9) && !tracker.startReversal(player, false, null));
+        tracker.endSpineRide(player);
+        assertTrue(tracker.startReversal(player, false, null) && !tracker.startSpineRide(player, 5));
         assertTrue(tracker.reversal(player).canRelease(false, first));
         tracker.removeAbsentPlayers(player::equals);
         assertTrue(tracker.spineRide(player) == null && tracker.reversal(player) == null);
@@ -246,15 +248,44 @@ final class CombatMechanicsTest {
 
     @Test
     void targetPriority() {
-        // Universal living-entity target priority scoring
-        double sSheep = CombatMechanics.targetPriorityScore(100, false, false, false, 8F);
-        double sZombie = CombatMechanics.targetPriorityScore(100, false, false, false, 20F);
-        double sWarden = CombatMechanics.targetPriorityScore(100, false, false, false, 500F);
-        double sPlayer = CombatMechanics.targetPriorityScore(100, false, false, true, 20F);
-        double sAttacker = CombatMechanics.targetPriorityScore(144, false, true, false, 20F);
-        double sQuarry = CombatMechanics.targetPriorityScore(121, true, false, false, 20F);
-        assertTrue(sWarden < sZombie && sZombie < sSheep);
-        assertTrue(sPlayer < sZombie && sAttacker < sZombie && sQuarry < sZombie);
+        double base = CombatMechanics.targetPriorityScore(100, false, false, 20F);
+        assertTrue(CombatMechanics.targetPriorityScore(100, false, false, 500F) < base);
+        assertTrue(CombatMechanics.targetPriorityScore(100, false, false, 8F) > base);
+        assertTrue(CombatMechanics.targetPriorityScore(144, false, true, 20F) < base);
+        assertTrue(CombatMechanics.targetPriorityScore(121, true, false, 20F) < base);
+    }
+
+    @Test
+    void legalBoardingPositionsAndExecutionBalance() {
+        var tracker = new CombatMechanics.ExchangeTracker();
+        var id = UUID.randomUUID();
+        for (int i = 0; i < 16; i++) {
+            boolean valid = i >= 2 && i <= 9;
+            assertTrue(tracker.startSpineRide(id, i) == valid);
+            if (!valid) continue;
+            assertTrue(!tracker.startSpineRide(UUID.randomUUID(), 3));
+            var ride = tracker.spineRide(id);
+            assertTrue(!ride.ready() && !ride.atSkull());
+            for (ride.ticks = 1; ride.ticks <= CombatMechanics.SPINE_RIDE_MAX_TICKS - 12; ride.ticks++)
+                ride.advance(false, true, false, false);
+            assertTrue(ride.atSkull());
+            tracker.endSpineRide(id);
+        }
+        assertTrue(CombatMechanics.executionDamage(1000F, 2, 3, false, 0) == 18);
+        assertTrue(CombatMechanics.afterExecution(90, 100, 3, false, false) == 99);
+        assertTrue(CombatMechanics.afterExecution(50, 100, 3, false, false) == 78);
+        assertTrue(CombatMechanics.afterExecution(0, 100, 3, false, true) == 0);
+        assertTrue(CombatMechanics.afterExecution(0, 100, 0, false, true) == 0);
+        assertTrue(CombatMechanics.afterExecution(80, 100, 1, false, false) == 115);
+        assertTrue(CombatMechanics.hitMultiplier(true, true, Battle.Opening.MINOR, false) == 2.1F);
+        assertTrue(CombatMechanics.hitMultiplier(true, false, Battle.Opening.MINOR, false) == 1.2F);
+        assertTrue(CombatMechanics.executionDamage(1000F, 3, 0, false, 0) == CombatMechanics.EXECUTION_DAMAGE);
+        assertTrue(Math.abs(CombatMechanics.executionDamage(1000F, 3, CombatMechanics.BOTH_HORNS, false, 0)
+                - CombatMechanics.EXECUTION_DAMAGE * .45F) < 1e-4F);
+        assertTrue(CombatMechanics.executionDamage(1000F, 3, CombatMechanics.BOTH_HORNS, true, 1) == 160F);
+        assertTrue(CombatMechanics.executionStance(0, false) == CombatMechanics.EXECUTION_STANCE
+                && CombatMechanics.executionStance(CombatMechanics.BOTH_HORNS, false) == CombatMechanics.EXECUTION_STANCE_DEPLETED
+                && CombatMechanics.executionStance(CombatMechanics.BOTH_HORNS, true) == CombatMechanics.EXECUTION_STANCE);
     }
 
     @Test

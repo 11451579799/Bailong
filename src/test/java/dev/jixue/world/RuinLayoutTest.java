@@ -1,7 +1,11 @@
 package dev.jixue.world;
 
+import com.google.gson.JsonParser;
 import dev.jixue.combat.Battle.Move;
 import dev.jixue.combat.CombatMechanics;
+import dev.jixue.world.ModBlocks.Ruin;
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.HashSet;
@@ -10,26 +14,43 @@ import java.util.Set;
 import net.minecraft.core.BlockPos;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.fail;
 
 final class RuinLayoutTest {
     @Test
+    void carvingIndicesMatchRegisteredBlocksAndTag() throws IOException {
+        var palette = Ruin.values();
+        assertEquals(16, palette.length);
+        try (var stream = getClass().getResourceAsStream("/data/jixue/tags/block/ruin_blocks.json")) {
+            assertNotNull(stream);
+            var tag = JsonParser.parseString(new String(stream.readAllBytes(), StandardCharsets.UTF_8))
+                    .getAsJsonObject().getAsJsonArray("values");
+            assertEquals(palette.length, tag.size());
+            for (int i = 0; i < palette.length; ++i)
+                assertEquals("jixue:" + palette[i].path, tag.get(i).getAsString(), "carving " + i);
+        }
+    }
+
+    @Test
     void riseFractureAndWalkableLanes() {
         var cells = RuinLayout.cells();
+        var palette = Ruin.values();
         var used = new HashSet<Long>();
         var seals = new HashSet<Integer>();
         int last = -1, cursor = 0;
         for (var c : cells) {
             var p = c.offset();
-            if (c.tick() < last || !used.add(p.asLong()) || c.carving() < 0 || c.carving() > 15
+            if (c.tick() < last || !used.add(p.asLong()) || c.carving() < 0 || c.carving() >= palette.length
                     || p.getX() * p.getX() + p.getZ() * p.getZ() < 16 * 16)
                 fail("invalid ruin block: " + c);
             last = c.tick();
-            if (c.carving() == RuinLayout.SEAL)
+            if (palette[c.carving()] == Ruin.SEAL)
                 seals.add(RuinLayout.sealIndex(p.getX(), p.getY(), p.getZ()));
         }
-        assertTrue(seals.equals(Set.of(0, 1, 2, 3)));
+        assertEquals(Set.of(0, 1, 2, 3), seals);
         assertTrue(last <= CloudseaSanctum.RISE_END);
         checkRiseScheduling(cells);
         assertTrue(RuinLayout.batchSize(320, 20) == 320 && RuinLayout.batchSize(320, 41) == 160

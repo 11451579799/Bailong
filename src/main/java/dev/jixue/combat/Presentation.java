@@ -115,6 +115,19 @@ public final class Presentation {
         return smooth((edge * edge + gap * gap - .25) / (1.9 * 1.9 - .25));
     }
 
+    // Use the impact clock, including the delayed dive and the tail's first contact.
+    public static boolean heavyWarning(Battle.Move move, Battle.Link step, int clock) {
+        int impact = clock + 12;
+        return switch (move) {
+        case WAVE -> impact == 0 || impact == Battle.SECOND_CLAW;
+        case SKYFALL -> impact == Battle.SKY_IMPACT;
+        case ECLIPSE -> impact == Battle.SLAM;
+        case TAIL -> step == Battle.Link.HEAVY && impact == Battle.TAIL_IMPACT;
+        case DASH, THUNDER -> step == Battle.Link.HEAVY && impact == 0;
+        default -> false;
+        };
+    }
+
     // Both crests travel from the same mark. The cue follows the approaching
     // front, including inner lanes where the second jump precedes the second impact.
     public static Response clawResponse(int clock, double radius, double height) {

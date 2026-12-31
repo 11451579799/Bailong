@@ -28,6 +28,8 @@ public record StrikeZone(Move move, int age, Vec3 origin, Vec3 axis, Vec3 head, 
     }
 
     public static boolean resolves(Move move, int age) {
+        if (move == Move.TAIL)
+            return age >= Battle.TAIL_IMPACT && age <= Battle.TAIL_END;
         if (move == Move.SKYFALL)
             return age >= Battle.SKY_IMPACT;
         return move.pulse(age) || wave(move, age) || move == Move.FROST || move == Move.LANCE || move == Move.DASH;
@@ -46,7 +48,8 @@ public record StrikeZone(Move move, int age, Vec3 origin, Vec3 axis, Vec3 head, 
                     || Math.abs(radius - Battle.wave(t)) <= 1.15 && Math.abs(dy) < 2.6));
         }
         case CYCLONE, REBOUND -> hit(pos.distanceToSqr(marks.getFirst()) < 5 * 5);
-        case TAIL -> ground(Battle.tail(radius, along, dy), Battle.tail(radius, along, 0));
+        case TAIL -> Math.abs(radius - Battle.tailFront(age)) <= 1.05
+                ? ground(Battle.tail(radius, along, dy), Battle.tail(radius, along, 0)) : Contact.MISS;
         case WAVE -> shockwave(radius, Battle.waveTick(age), dy, Battle.WAVE_HALF, 1.10);
         case STAR -> hit(Battle.crossing(across, along, age >= Battle.SECOND_BLOOM) && height < 4.2);
         case LANCE -> lance(pos, dy);
@@ -61,14 +64,35 @@ public record StrikeZone(Move move, int age, Vec3 origin, Vec3 axis, Vec3 head, 
             double d2 = horizontalSq(marks.getFirst(), pos);
             yield hit(Battle.petalHit(d2, age != 0) && height < 4.5);
         }
-        case DASH -> hit(along >= 0 && along <= rush.length &&
-                (Math.abs(across) <= rush.width && Math.abs(pos.y - head.y) < 3.6 && nearHead(pos, rush.width + .2)
-                || age == 10 && Math.abs(across) <= 2.2 && height < 3.5));
+        case DASH -> hit(dashWake(pos) || rush.length > 0 && along >= 0 && along <= rush.length && Math.abs(across) <= rush.width
+                && Math.abs(pos.y - head.y) < 3.6 && nearHead(pos, rush.width + .2));
         case RING -> hit(Battle.ring(radius) && height < 3.4);
         case FROST -> hit(radius >= Battle.FROST_INNER && radius <= Battle.FROST_REACH && height < 4.0
                 && axis.dot(new Vec3(dx, 0, dz).normalize()) >= FROST_COS);
         case HAIL -> hit(hail(pos));
         };
+    }
+
+    public boolean dashWake(Vec3 point) {
+        if (move != Move.DASH || age != 10 || rush.length <= 0
+                || Math.min(Math.abs(point.y - origin.y), Math.abs(point.y - head.y)) >= 3.5)
+            return false;
+        double dx = point.x - origin.x, dz = point.z - origin.z;
+        double along = dx * axis.x + dz * axis.z;
+        return along >= 0 && along <= rush.length && Math.abs(dx * axis.z - dz * axis.x) <= 2.2;
+    }
+
+    // The same live muzzle or lane must threaten the locked position, but miss the new one.
+    public boolean slippedPast(Vec3 locked, Vec3 now) {
+        if (rush == null || contact(now) != Contact.MISS || Math.abs(now.y - origin.y) > 3.5)
+            return false;
+        if (move == Move.DASH ? contact(locked) != Contact.HIT
+                : move != Move.LANCE || age < Battle.RETURN_BITE || !rush.inReturnLane(locked)
+                        || !nearHead(locked, rush.width) || Math.abs(locked.y - head.y) >= 3.4)
+            return false;
+        Vec3 dir = move == Move.DASH ? axis : rush.returnEnd.subtract(rush.returnStart).horizontal().normalize();
+        double lateral = Math.abs((now.x - locked.x) * dir.z - (now.z - locked.z) * dir.x);
+        return lateral >= .65 && nearHead(now, rush.width + 2.5);
     }
 
     private Contact lance(Vec3 pos, double dy) {

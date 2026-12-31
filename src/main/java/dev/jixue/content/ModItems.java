@@ -5,6 +5,7 @@ import dev.jixue.world.ModBlocks;
 import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
 import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab;
 import net.minecraft.core.Registry;
+import net.minecraft.core.dispenser.DispenseBehaviorIds;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.core.registries.Registries;
 import net.minecraft.network.chat.Component;
@@ -19,6 +20,7 @@ import net.minecraft.world.item.CreativeModeTab;
 import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Rarity;
+import net.minecraft.world.item.SpawnEggItem;
 import net.minecraft.world.level.Level;
 
 /**
@@ -40,6 +42,8 @@ public final class ModItems {
     public static final Item DISC = disc("frost_thunder");
     // Command-only stereo pressing. Keep out of creative tabs and loot.
     public static final Item DISC_HIFI = disc("frost_thunder_hifi");
+    public static final Item SENTINEL_EGG = register("frost_sentinel_spawn_egg",
+            p -> new SpawnEggItem(p.spawns(ModEntities.SENTINEL).dispensed(DispenseBehaviorIds.SPAWN_EGG)));
     public static final Item FROST_SCALE = register("frost_scale", p -> new Item(p.rarity(Rarity.RARE)));
     public static final Item THUNDER_HORN = register("thunder_horn", p -> new Item(p.rarity(Rarity.EPIC)));
     public static final Item DRAGON_SINEW = register("dragon_sinew",
@@ -81,6 +85,8 @@ public final class ModItems {
                 .icon(() -> new ItemStack(SEAL))
                 .build();
         Registry.register(BuiltInRegistries.CREATIVE_MODE_TAB, TAB_KEY, tab);
+        var eggs = ResourceKey.create(Registries.CREATIVE_MODE_TAB, Identifier.withDefaultNamespace("spawn_eggs"));
+        CreativeModeTabEvents.modifyOutputEvent(eggs).register(output -> output.accept(SENTINEL_EGG));
         CreativeModeTabEvents.modifyOutputEvent(TAB_KEY).register(output -> {
             output.accept(ASTROLABE);
             output.accept(SEAL);
@@ -88,6 +94,7 @@ public final class ModItems {
             output.accept(ModBlocks.FROST_ALTAR);
             output.accept(ModBlocks.STORM_PYLON);
             output.accept(ModBlocks.DRAGON_TROPHY);
+            output.accept(SENTINEL_EGG);
             output.accept(FROST_SCALE);
             output.accept(FROST_TEMPLATE);
             output.accept(PARRY_JADE);

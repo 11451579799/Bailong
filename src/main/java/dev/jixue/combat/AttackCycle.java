@@ -1,6 +1,8 @@
 package dev.jixue.combat;
 
 import dev.jixue.combat.Battle.Move;
+import dev.jixue.combat.Battle.Opening;
+import net.minecraft.world.phys.Vec3;
 import java.util.HashSet;
 import java.util.Objects;
 import java.util.Set;
@@ -12,9 +14,15 @@ public final class AttackCycle {
 
     private Stage stage = Stage.GAP;
     private int remaining = 16;
-    private int windup, echo, gapAfterRecovery;
+    private int windup, echo, gapAfterRecovery, fallLeft;
     private Move move, last;
     private boolean landed, lastHit, countered, disrupted;
+    private Opening opening = Opening.NONE;
+    private boolean boarded, dodged;
+    private int creator = -1, sharedAt;
+    private int waveJumps;
+    private Vec3 lockPosition;
+
     private final Set<UUID> touched = new HashSet<>();
     // A pulse resets "touched", but the column can only be tapped once per cast.
     private final Set<UUID> borrowed = new HashSet<>();
@@ -26,6 +34,41 @@ public final class AttackCycle {
     public boolean countered() { return countered; }
     public boolean disrupted() { return disrupted; }
     public boolean resting() { return stage == Stage.RECOVERY; }
+    public Opening opening() { return resting() ? opening : Opening.NONE; }
+    public boolean canBoard() { return fallLeft == 0 && opening().boarding() && !boarded; }
+    public boolean boarded() { return boarded; }
+    public void board() { boarded = true; }
+
+    // The first player who earned this opening gets the first 12 ticks.
+    // Count down inside the original recovery, without adding stun time.
+    public void credit(int player) {
+        if (creator < 0)
+            creator = player;
+    }
+    public int creator() { return creator; }
+    public int priority() { return canBoard() && remaining > sharedAt ? creator : -1; }
+    public boolean canBoard(int player) { return canBoard() && (priority() < 0 || player == priority()); }
+    public void releasePriority() { creator = -1; }
+
+    public void lock(Vec3 target) { lockPosition = target; }
+    public void checkDodge(StrikeZone zone, Vec3 target) {
+        if (!dodged && lockPosition != null && zone.slippedPast(lockPosition, target))
+            dodged = true;
+    }
+
+    public void jump() {
+        if (move == Move.TAIL)
+            dodged = true;
+        if (move == Move.WAVE)
+            waveJumps |= clock() < 22 ? 1 : 2;
+    }
+
+    public boolean doubleJump() { return waveJumps == 3 && !landed; }
+    private void resetDefense() {
+        lockPosition = null;
+        waveJumps = 0;
+        dodged = false;
+    }
     // An HP threshold must not erase an announced strike or its earned recovery.
     public boolean canChangePhase() { return stage == Stage.READY || stage == Stage.GAP; }
     public int remaining() { return remaining; }
@@ -40,6 +83,11 @@ public final class AttackCycle {
         };
     }
 
+    public void preparePass(int ticks) {
+        assert stage == Stage.WINDUP && windup == remaining;
+        remaining = windup = Math.max(ticks, windup);
+    }
+
     public double windupProgress() {
         assert stage == Stage.WINDUP;
         return 1. - (double) remaining / windup;
@@ -49,6 +97,10 @@ public final class AttackCycle {
         if (stage != Stage.READY || ticks < 1)
             throw new IllegalStateException("Invalid attack start");
         move = Objects.requireNonNull(next);
+        resetDefense();
+        boarded = false;
+        creator = -1;
+        opening = Opening.NONE;
         stage = Stage.WINDUP;
         remaining = windup = ticks;
         echo = 0;
@@ -62,8 +114,11 @@ public final class AttackCycle {
     }
 
     public void retarget() {
+        resetDefense();
         landed = lastHit = false;
         countered = move != null;
+        if (move != null)
+            creator = -1;
     }
 
     public boolean tryDisrupt(boolean weakpoint, float damage) {
@@ -98,7 +153,7 @@ public final class AttackCycle {
     /** Returns true when the caller must finish this cast, including an early landing after a tail hit. */
     public boolean advanceActive() {
         assert stage == Stage.ACTIVE;
-        if (remaining == 1 || move == Move.TAIL && landed && clock() >= 8)
+        if (remaining == 1 || move == Move.TAIL && landed && clock() >= Battle.TAIL_END)
             return true;
         remaining--;
         return false;
@@ -111,7 +166,8 @@ public final class AttackCycle {
     public void finish(Battle.Chain chain, boolean frosted, boolean escaped, boolean ascended, boolean openLane,
             boolean stormReady) {
         assert stage == Stage.ACTIVE;
-        chain.finish(landed, countered || disrupted, frosted, escaped, openLane);
+        chain.finish(landed, countered || disrupted, frosted, escaped, openLane, dodged || doubleJump());
+        opening = chain.opening();
         if (!stormReady)
             chain.holdStorm();
         last = move;
@@ -120,7 +176,7 @@ public final class AttackCycle {
         echo = 14;
         int rest = chain.rest(ascended);
         if (rest > 0)
-            recover(rest);
+            recover(rest, opening);
         else
             delay(chain.gap(ascended));
     }
@@ -132,13 +188,38 @@ public final class AttackCycle {
         touched.clear();
         borrowed.clear();
         stage = Stage.READY;
-        remaining = gapAfterRecovery = 0;
+        opening = Opening.NONE;
+        boarded = false;
+        creator = -1;
+        resetDefense();
+        remaining = gapAfterRecovery = fallLeft = 0;
     }
 
-    public void recover(int ticks) {
+    public void recover(int ticks) { recover(ticks, Opening.BREAK); }
+
+    public void beginFall(int ticks) {
+        recover(ticks);
+        // A blocked descent must still time out. A normal descent keeps the whole grounded window.
+        fallLeft = 26;
+    }
+
+    public boolean falling() { return fallLeft > 0; }
+    public void touchDown() { fallLeft = 0; }
+
+    // Only expose a missed, completed exchange. A queued return bite still gets its own tell.
+    public void offerFlank(boolean nearby, Battle.Chain chain) {
+        if (!nearby || lastHit || chain.pending() || opening != Opening.NONE || chain.step() == Battle.Link.DUEL)
+            return;
+        if (last == Move.TAIL || last == Move.DASH || last == Move.FROST || last == Move.LANCE)
+            recover(Math.max(remaining, 32), Opening.MINOR);
+    }
+
+    private void recover(int ticks, Opening result) {
+        opening = result;
         assert move == null && ticks > 0;
         stage = Stage.RECOVERY;
         remaining = ticks;
+        sharedAt = ticks - 12;
     }
 
     public void delay(int ticks) {
@@ -154,6 +235,10 @@ public final class AttackCycle {
 
     public void advanceCooldown() {
         assert resting() || stage == Stage.GAP;
+        if (fallLeft > 0) {
+            fallLeft--;
+            return;
+        }
         if (--remaining == 0) {
             stage = Stage.READY;
             if (gapAfterRecovery > 0) {

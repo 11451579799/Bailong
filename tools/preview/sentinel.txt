@@ -5,11 +5,14 @@ time set 1000
 gamemode spectator @a
 tp @a 0.5 110 0.5 0 0
 WAIT 1100
+setblock 0 109 0 minecraft:stone
+gamemode survival @a
+STAGE SENTINEL_AIM
+gamemode spectator @a
 fill -55 101 -33 55 102 77 minecraft:snow_block
 fill -22 103 0 22 104 44 minecraft:stone
 fill -19 105 3 19 106 41 minecraft:snow_block
 fill -14 107 8 14 108 36 minecraft:stone
-setblock 0 109 0 minecraft:stone
 gamemode creative @a
 tp @a 0.5 110 0.5 0 0
 WAIT 650

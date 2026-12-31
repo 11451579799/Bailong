@@ -127,20 +127,8 @@ public abstract class FrostGeometry {
             return;
         float invLen = 1f / len;
         float vx = dx * invLen, vy = dy * invLen, vz = dz * invLen;
-        float ux, uy, uz;
-        if (abs(vy) > 0.91f) {
-            ux = vy;
-            uy = -vx;
-            uz = 0f;
-        } else {
-            ux = -vz;
-            uy = 0f;
-            uz = vx;
-        }
-        float uInv = 1f / (float) sqrt(ux * ux + uy * uy + uz * uz);
-        ux *= uInv;
-        uy *= uInv;
-        uz *= uInv;
+        VoxelDraw.perpendicular(vx, vy, vz, 1f, scratchVec);
+        float ux = scratchVec.x, uy = scratchVec.y, uz = scratchVec.z;
         float zx = vy * uz - vz * uy, zy = vz * ux - vx * uz, zz = vx * uy - vy * ux;
         double pulse = 0.92 + 0.08 * sin(age * 0.35);
         boolean single = leanShaders || farLod;

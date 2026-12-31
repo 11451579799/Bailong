@@ -18,6 +18,18 @@ public final class FlightCollider {
     private FlightCollider() {
     }
 
+    /** Limit cliff spikes to 2.5 blocks above the lowest sample before bilinear interpolation. */
+    public static double groundHeight(double h00, double h10, double h01, double h11, double fx, double fz) {
+        double cap = Math.min(Math.min(h00, h10), Math.min(h01, h11)) + 2.5;
+        h00 = Math.min(h00, cap);
+        h10 = Math.min(h10, cap);
+        h01 = Math.min(h01, cap);
+        h11 = Math.min(h11, cap);
+        double hx0 = h00 + (h10 - h00) * fx;
+        double hx1 = h01 + (h11 - h01) * fx;
+        return hx0 + (hx1 - hx0) * fz;
+    }
+
     interface Collider {
         /** Computes minimum push-out vector for a sphere at world (wx, wy, wz) with radius against solid world geometry. */
         boolean resolve(double wx, double wy, double wz, float radius, Vector3f out);
@@ -43,12 +55,18 @@ public final class FlightCollider {
 
         private final LevelChunk[] chunks = new LevelChunk[64];
         private final long[] surfaceKeys = new long[1024];
+        // Many projections of the same ring stay inside the same horizontal
+        // footprint. Bound it once per terrain snapshot, including the four
+        // samples of the smoothed floor for the narrow tip.
+        private final long[] footprintKeys = new long[512];
+        private final int[] footprintTops = new int[footprintKeys.length];
         private final int[] surfaces = new int[surfaceKeys.length];
         private final java.util.IdentityHashMap<VoxelShape, List<AABB>> boxes = new java.util.IdentityHashMap<>();
 
         public void beginTick() {
             java.util.Arrays.fill(chunks, null);
             java.util.Arrays.fill(surfaceKeys, Long.MIN_VALUE);
+            java.util.Arrays.fill(footprintKeys, Long.MIN_VALUE);
             boxes.clear();
             java.util.Arrays.fill(shapes, null);
             java.util.Arrays.fill(columnValid, false);
@@ -73,6 +91,27 @@ public final class FlightCollider {
             surfaceKeys[slot] = key;
             return surfaces[slot] = chunk == null ? level.getMinY() - 1
                     : chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+        }
+
+        private int footprintTop(double x, double z, float radius) {
+            double pad = Math.max(.5, radius + .02);
+            int x0 = Mth.floor(x - pad), x1 = Mth.floor(x + pad);
+            int z0 = Mth.floor(z - pad), z1 = Mth.floor(z + pad);
+            // Width and depth occupy six bits each in the packed Y field.
+            if (x1 - x0 >= 64 || z1 - z0 >= 64)
+                return Integer.MAX_VALUE;
+            int size = ((x1 - x0) << 6) | (z1 - z0);
+            long key = BlockPos.asLong(x0, size, z0);
+            int slot = (x0 * 31 + z0 * 131 + size * 17) & (footprintKeys.length - 1);
+            if (footprintKeys[slot] != key) {
+                int top = level.getMinY() - 1;
+                for (int bx = x0; bx <= x1; bx++)
+                    for (int bz = z0; bz <= z1; bz++)
+                        top = Math.max(top, surface(bx, bz));
+                footprintKeys[slot] = key;
+                footprintTops[slot] = top;
+            }
+            return footprintTops[slot];
         }
 
         private VoxelShape shapeAt(int x, int y, int z) {
@@ -171,15 +210,7 @@ public final class FlightCollider {
                 h01 = avg;
             if (Double.isNaN(h11))
                 h11 = avg;
-            // Clamp extreme single-column cliff spikes (> 2.5 blocks) so walls don't ramp the ground field
-            double base = Math.min(Math.min(h00, h10), Math.min(h01, h11));
-            h00 = Math.min(h00, base + 2.5);
-            h10 = Math.min(h10, base + 2.5);
-            h01 = Math.min(h01, base + 2.5);
-            h11 = Math.min(h11, base + 2.5);
-            double hx0 = h00 + (h10 - h00) * fx;
-            double hx1 = h01 + (h11 - h01) * fx;
-            return hx0 + (hx1 - hx0) * fz;
+            return groundHeight(h00, h10, h01, h11, fx, fz);
         }
 
         private boolean isSolidBlock(int x, int y, int z) {
@@ -245,6 +276,9 @@ public final class FlightCollider {
             wz *= scale;
             radius *= scale;
             if (wy < level.getMinY() - 4 || wy > level.getMaxY() + 4)
+                return false;
+            // Allow tall collision shapes (walls and fences) above the block.
+            if (wy - radius > footprintTop(wx, wz, radius) + 2.0)
                 return false;
             curX = wx;
             curY = wy;

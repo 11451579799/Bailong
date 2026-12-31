@@ -25,10 +25,6 @@ public final class FrostFloor {
         cutChannels = cut;
     }
 
-    FrostFloor(PoseStack.Pose pose, VertexConsumer out, Vec3 center, double alpha) {
-        this(pose, out, center, alpha, false);
-    }
-
     FrostFloor(PoseStack.Pose pose, VertexConsumer out, Vec3 center, double alpha, boolean coarse) {
         this(pose, out, center, alpha, coarse, false);
     }
@@ -79,7 +75,7 @@ public final class FrostFloor {
             case ECLIPSE -> true;
             case RING -> t < 14;
             case THUNDER -> Presentation.thunderBeat(t) < 1;
-            case TAIL -> t < 4;
+            case TAIL -> t < Battle.TAIL_END + 1;
             case STAR -> t < 4 || Presentation.nextBloom(m, t);
             case DASH -> t < 11;
             case LANCE -> t < 0 || t >= Battle.RETURN_LOCK;
@@ -94,19 +90,21 @@ public final class FrostFloor {
         double alpha = Easing.smooth((t + Presentation.warningLead(q.cast().move()) + 1) / 3);
         var palette = q.palette();
         double progress = Telegraph.progress(q.cast().move(), t);
-        if (q.cast().move() != Battle.Move.HAIL && q.cast().move() != Battle.Move.FROST) {
-            var floor = new FrostFloor(pose, out, q.cast().anchor(), alpha, coarse, true);
-            floor.stroke(q, palette, progress);
-        } else if (q.cast().move() == Battle.Move.HAIL) {
+        boolean textured = !q.frame().shaderMode();
+        if (q.cast().move() == Battle.Move.HAIL) {
             for (Vec3 mark : q.cast().marks())
-                new FrostFloor(pose, out, q.cast().anchor().add(mark), alpha, coarse, true)
+                new FrostFloor(pose, out, q.cast().anchor().add(mark), alpha, coarse, textured)
                         .annulus(0, Battle.HAIL_RADIUS, palette, progress, 1);
-        } else {
-            var floor = new FrostFloor(pose, out, q.cast().anchor(), alpha, coarse, true);
+            return;
+        }
+        var floor = new FrostFloor(pose, out, q.cast().anchor(), alpha, coarse, textured);
+        if (q.cast().move() == Battle.Move.FROST) {
             double h = toRadians(Battle.FROST_EDGE);
             floor.fan(Battle.FROST_INNER, Battle.FROST_REACH, h, palette, progress, t < 0 ? 1 : .55);
             if (t >= 0)
                 floor.sweepingFrost(Battle.breathAngle(t), palette.fill, 0xf4fdff);
+        } else {
+            floor.stroke(q, palette, progress);
         }
     }
 
@@ -159,7 +157,8 @@ public final class FrostFloor {
                             palette, progress, Easing.smooth((4 - beat) / 4));
         }
         case THUNDER -> at(mark).annulus(0, Battle.THUNDER_RADIUS, palette, progress, 1);
-        case TAIL -> fan(3, 15, Battle.SWEEP, palette, progress, Easing.smooth((4 - t) / 4));
+        case TAIL -> fan(max(3, Battle.tailFront(t) - 1), 15, Battle.SWEEP, palette, progress,
+                Easing.smooth((Battle.TAIL_END + 1 - t) / 3));
         case WAVE -> {
             double r = Battle.wave(Battle.waveTick(max(0, t)));
             annulus(max(0, r - Battle.WAVE_HALF), r + Battle.WAVE_HALF, palette, progress, 1);
@@ -178,7 +177,7 @@ public final class FrostFloor {
     }
 
     private FrostFloor at(Vec3 d) {
-        return new FrostFloor(pose, out, new Vec3(x + d.x, y + d.y, z + d.z), alpha, coarse, true);
+        return new FrostFloor(pose, out, new Vec3(x + d.x, y + d.y, z + d.z), alpha, coarse, textured);
     }
 
     private void fan(double inner, double outer, double angle, Telegraph p, double charge, double power) {

@@ -187,6 +187,14 @@ public final class CloudseaSanctum {
         if (level.contains(center.above()) && world.getBlockEntity(center.above()) instanceof AltarEntity altar)
             altar.markSanctum(clip != null);
         BlockPos chestPos = center.north(14).above();
+        // Introduce the same translucent ice and cutout as the fracture ridges
+        // while approaching the shrine, before the first combat terrain pass.
+        for (int side = -1; side <= 1; side += 2) {
+            BlockPos plinth = chestPos.offset(side * 2, 0, 0);
+            level.setBlock(plinth, Blocks.PACKED_ICE.defaultBlockState(), 2);
+            level.setBlock(plinth.above(), Blocks.ICE_CRYSTAL.defaultBlockState(), 2);
+            level.setBlock(plinth.offset(side, 0, 0), Blocks.BRITTLE_ICE.defaultBlockState(), 2);
+        }
         level.setBlock(chestPos, Blocks.CHEST.defaultBlockState().setValue(
                 net.minecraft.world.level.block.state.properties.BlockStateProperties.HORIZONTAL_FACING,
                 net.minecraft.core.Direction.SOUTH), 3);

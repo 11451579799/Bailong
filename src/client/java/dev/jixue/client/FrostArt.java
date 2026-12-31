@@ -146,14 +146,14 @@ public final class FrostArt extends FrostGeometry {
                         (matrix, vertices) -> new FrostAftermath(q, matrix, vertices).landing(q.aftermath().fall()));
         }
         if (q.aftermath().fade() > 0 || q.aftermath().offering() != null) {
-            collector.submitCustomGeometry(poses, RenderTypes.lightning(),
+            EffectBatch.GLOW.submit(collector, poses,
                     (matrix, vertices) -> new FrostAftermath(q, matrix, vertices).draw());
             return;
         }
         var strokes = BossAtmosphere.strokes();
         boolean cast = q.cast().move() != null && !q.cast().marks().isEmpty();
         // One lightning submission per dragon. The court is world-aligned, only the attack rotates.
-        collector.submitCustomGeometry(poses, RenderTypes.lightning(), (matrix, vertices) -> {
+        EffectBatch.GLOW.submit(collector, poses, (matrix, vertices) -> {
             new FrostCourt(q, matrix, vertices).court(strokes);
             if (cast) {
                 var aimed = matrix;
@@ -172,7 +172,7 @@ public final class FrostArt extends FrostGeometry {
                 poses.rotate(AIM_SCRATCH.get().rot.rotationY((float) -q.cast().aimYaw()));
             EclipseIce.submit(q, poses, collector);
             if (FrostFloor.visible(q.cast().move(), q.cast().time())) {
-                collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(StormClouds.SNOW),
+                EffectBatch.FROST.submit(collector, poses,
                         (matrix, vertices) -> FrostFloor.frostMarks(q, matrix, vertices));
             }
             poses.popPose();
@@ -324,21 +324,21 @@ public final class FrostArt extends FrostGeometry {
     }
 
     private void sweep(Vec3 c, double progress) {
-        if (clock >= 6)
+        if (clock >= Battle.TAIL_END + 2)
             return;
-        if (clock < 0) {
+        if (clock < Battle.TAIL_IMPACT) {
             double r = 14.6 - 10.9 * progress;
             new FrostFloor(pose, out, c, opacity, coarseFloor).sector(r - .32, r, Battle.SWEEP, light, .56, false);
             return;
         }
-        double fade = Easing.smooth(1 - clock / 6);
+        double fade = Easing.smooth((Battle.TAIL_END + 2 - clock) / 3);
         for (int i = 0; i < 13; i++) {
             double a = Battle.SWEEP * (2 * i / 13. - 1);
             double b = Battle.SWEEP * (2 * (i + 1) / 13. - 1);
-            double r = 11 + clock * .6;
+            double r = Battle.tailFront(clock);
             voxelBar(radial(c, a, r, .27), radial(c, b, r, .27), .14, light, fade, fade);
-            if (!farLod)
-                voxelBar(radial(c, a, r - 4.6, .15), radial(c, b, r - 4.6, .15), .075, WHITE, fade * .63, fade);
+            if (!farLod && r >= 5)
+                voxelBar(radial(c, a, r - 2, .15), radial(c, b, r - 2, .15), .075, WHITE, fade * .63, fade);
         }
     }
 

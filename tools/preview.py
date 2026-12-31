@@ -23,6 +23,43 @@ PIC boss
 execute as @p at @s run jixue dismiss
 """
 
+def check_effects(frames):
+    """Sample the lower (mod) row. The upper vanilla control varies by shader."""
+    from PIL import Image, ImageStat
+
+    def cyan(path):
+        with Image.open(path) as im:
+            values = []
+            for i in range(6):
+                x = round(im.width / 2 + (i - 2.5) * im.height / 8)
+                y = round(im.height * 5 / 8)
+                r, g, b = ImageStat.Stat(im.crop((x-6, y-6, x+6, y+6))).mean[:3]
+                values.append(round((g + b) / 2 - r))
+            return values
+
+    ramp = cyan(frames["opacity"])
+    wall = cyan(frames["occlusion"])
+    if ramp[-1] < 55 or ramp[4] - ramp[1] < 24 or max(wall) > 40:
+        raise SystemExit(f"Effect brightness or depth failed: {ramp=} {wall=}")
+    # The frozen camera centers the dragon's face in the 1280x800 preview.
+    # Require visible background as well, so a missing batch cannot pass.
+    def magenta(im, rect):
+        from PIL import ImageChops
+        r, g, b = im.crop(rect).convert("RGB").split()
+        red = ImageChops.subtract(r, g).point(lambda x: 255 if x > 70 else 0)
+        blue = ImageChops.subtract(b, g).point(lambda x: 255 if x > 40 else 0)
+        return ImageChops.darker(red, blue).histogram()[255]
+
+    with Image.open(frames["depth"]) as image, Image.open(frames["control"]) as control:
+        face = (600, 393, 681, 516)
+        field = (400, 225, 880, 570)
+        leak = magenta(image, face) - magenta(control, face)
+        visible = magenta(image, field) - magenta(control, field)
+        if leak > 200 or visible < 8000:
+            raise SystemExit(f"Dragon occlusion failed: {leak=} {visible=}")
+    print("EFFECT_PASS cyan", ramp, "occluded", wall, "dragon", leak, "background", visible)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("plans", nargs="*", type=Path)
@@ -31,7 +68,8 @@ def main():
                         help="Run DUEL or ASCENT with the same tracking camera but without video readback or encoding")
     parser.add_argument("--body-trace", action="store_true", help="Trace interpolated spine poses during DUEL or ASCENT (exclude from performance runs)")
     parser.add_argument("--profile", action="store_true", help="Record a local Java Flight Recorder profile in the preview directory")
-    parser.add_argument("--shader", help="Local shader ZIP name from the selected instance. Uses isolated Iris settings.")
+    parser.add_argument("--shader", help="Local shader ZIP or folder name from the selected instance. Uses isolated Iris settings.")
+    parser.add_argument("--sr", action="store_true", help="Use the installed Super Resolution mod and settings in a separate Iris preview")
     parser.add_argument("--crop", type=int, nargs=4, metavar=("X", "Y", "WIDTH", "HEIGHT"))
     args = parser.parse_args()
     plans = [p.read_text("utf-8-sig") for p in args.plans] or [DEFAULT]
@@ -40,21 +78,38 @@ def main():
     from PIL import Image
     if status := gradle("verifyMod"):
         sys.exit(status)
-    game = ROOT / "build" / ("preview-iris" if args.shader else "preview")
+    if args.sr and not args.shader:
+        parser.error("--sr requires --shader")
+    game = ROOT / "build" / ("preview-sr" if args.sr else "preview-iris" if args.shader else "preview")
     mods = game / "mods"
     mods.mkdir(parents=True, exist_ok=True)
     if args.shader:
         pack = Path(args.shader)
-        if pack.name != args.shader or pack.suffix.lower() != ".zip" or not (INSTANCE/"shaderpacks"/pack).is_file():
-            parser.error("--shader requires an installed shader ZIP filename")
-        for mod in ("sodium", "iris"):
+        source_pack = INSTANCE/"shaderpacks"/pack
+        if pack.name != args.shader or pack.name == ".." or not (
+                source_pack.is_file() and pack.suffix.lower() == ".zip" or (source_pack/"shaders").is_dir()):
+            parser.error("--shader requires an installed shader ZIP or folder")
+        for mod in (("sodium", "iris", "super_resolution") if args.sr else ("sodium", "iris")):
             jars = list((INSTANCE/"mods").glob(f"*{mod}-fabric-*.jar"))
             if len(jars) != 1:
                 parser.error(f"Expected one installed {mod} JAR")
             shutil.copyfile(jars[0], mods/(mod+".jar"))
         (game/"shaderpacks").mkdir(exist_ok=True)
         (game/"config").mkdir(exist_ok=True)
-        shutil.copyfile(INSTANCE/"shaderpacks"/pack, game/"shaderpacks"/pack)
+        if args.sr:
+            sr = game/"config/super_resolution"
+            sr.mkdir(exist_ok=True)
+            source = INSTANCE/"config/super_resolution"
+            shutil.copyfile(source/"config.toml", sr/"config.toml")
+            if (source/"libraries/nvngx_dlss.dll").is_file():
+                (sr/"libraries").mkdir(exist_ok=True)
+                shutil.copyfile(source/"libraries/nvngx_dlss.dll", sr/"libraries/nvngx_dlss.dll")
+        if source_pack.is_dir():
+            # Snapshot only shader sources. Rebuilding the archive also drops stale files.
+            shutil.make_archive(str(game/"shaderpacks"/pack), "zip", source_pack, "shaders")
+            pack = Path(pack.name + ".zip")
+        else:
+            shutil.copyfile(source_pack, game/"shaderpacks"/pack)
         (game/"config"/"iris.properties").write_text(f"enableShaders=true\nshaderPack={pack.name}\n", encoding="utf8")
     run = str(time.time_ns())
     frames, commands = [], []
@@ -163,9 +218,13 @@ lang:zh_cn
                         "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart", "-n", str(final)], check=True)
         print("With game audio", final)
     for line in output.splitlines():
-        if any(tag in line for tag in ("DUEL_PASS", "RELIC_PASS", "RUINS_PASS", "SCALE_PASS", "SUMMON_PASS", "IMPACT_PASS", "MIX_PASS", "PALETTE_PASS")):
+        if any(tag in line for tag in ("DUEL_PASS", "EFFECT_PASS", "RELIC_PASS", "RUINS_PASS", "SCALE_PASS", "SUMMON_PASS", "IMPACT_PASS", "MIX_PASS", "PALETTE_PASS")):
             print(line.split("]: ")[-1])
     print("World", "reused" if "JIXUE_WORLD_REUSE" in output else "created")
+    if "EFFECTS ON" in commands:
+        if args.shader and f"Using shaderpack: {pack.name}" not in output:
+            sys.exit("Requested shader did not load")
+        check_effects({frame.stem.split("-")[-1]: frame for frame in frames})
     for frame in frames:
         with Image.open(frame) as im:
             im.load()

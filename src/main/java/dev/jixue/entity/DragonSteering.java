@@ -4,6 +4,7 @@ import dev.jixue.math.Easing;
 import dev.jixue.combat.AttackCycle;
 import dev.jixue.combat.Battle.Move;
 import dev.jixue.combat.Battle;
+import dev.jixue.flight.FlightCollider;
 import dev.jixue.flight.PursuitPath;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -25,6 +26,7 @@ final class DragonSteering {
     double groundClearance = 4.0;
     Vec3 velocity = Vec3.ZERO, accel = Vec3.ZERO;
     float yawVel;
+    private int lastPush = -20;
 
     DragonSteering(WhiteDragon dragon, AttackCycle attack) {
         this.dragon = dragon;
@@ -35,9 +37,25 @@ final class DragonSteering {
         integrate(desired, thrust, response, drag, true, 0);
     }
 
+    void pushOff(int remaining) {
+        lastPush = dragon.tickCount;
+        drive(PursuitPath.pushOff(dragon.heading(), remaining), .15, .46, .018);
+        look(velocity, 5F, 1.15F);
+    }
+
+    void followSpiral(Vec3 point, Vec3 tangent) {
+        Vec3 desired = PursuitPath.spiralVelocity(point.subtract(dragon.position()), tangent);
+        integrate(desired, .26, .28, 0, false, 1.62);
+    }
+
     /** Cruise and attack share one momentum update, including drag and lift. */
     private void integrate(Vec3 desired, double thrust, double response, double drag, boolean powered,
             double cruiseSpeed) {
+        int sincePush = dragon.tickCount - lastPush;
+        boolean clear = !dragon.horizontalCollision && !dragon.verticalCollision;
+        boolean gliding = !powered && clear && attack.move() == null && !dragon.staggered();
+        if (!powered && clear && sincePush < 10)
+            desired = PursuitPath.leaveGround(velocity, desired, sincePush);
         Vec3 force = desired.subtract(velocity);
         double mag = force.length();
         if (mag > thrust)
@@ -50,10 +68,9 @@ final class DragonSteering {
             Vec3 forward = Vec3.directionFromRotation(0, dragon.heading()).scale(.55).add(direction.scale(.45)).normalize();
             Vec3 along = forward.scale(velocity.dot(forward));
             Vec3 side = velocity.subtract(along);
-            double dragAlong = drag + (powered ? .032 : .042) * along.length();
+            double dragAlong = drag + (gliding ? .030 : powered ? .032 : .042) * along.length();
             double dragSide = powered ? .07 + .26 * side.length() : .11 + .34 * side.length();
-            double gravity = (powered ? .018 : .022) * (direction.y < 0 ? 1 : .62)
-                    * direction.y * Easing.smooth((speed - .08) / .20);
+            double gravity = PursuitPath.slopeDrag(direction.y, speed, gliding ? .040 : powered ? .018 : .022);
             next = next.subtract(along.scale(dragAlong)).subtract(side.scale(dragSide)).subtract(direction.scale(gravity));
         }
         if (!powered) {
@@ -66,29 +83,49 @@ final class DragonSteering {
         }
         // Keep contact timing on committed attacks, let the heavier body coast in free flight.
         double inertia = 1 + (dragon.bodyScale() - 1) * (powered ? .16 : .80);
-        velocity = PursuitPath.brake(velocity, next, powered || dragon.staggered(), inertia);
+        next = PursuitPath.brake(velocity, next, powered || dragon.staggered(), inertia);
+        velocity = gliding ? PursuitPath.bank(velocity, next, inertia) : next;
     }
 
-    void charge(ServerLevel s, Vec3 end, int step, int duration, float yaw) {
+    void charge(ServerLevel s, Vec3 end, int step, int duration, float yaw, double followThrough) {
         Vec3 to = end.subtract(dragon.position());
-        double left = to.length(), time = Math.max(1, duration - step);
-        // Steep sky-to-earth dive, blast through the bite zone, then pull sharply back up into the clouds.
-        double speed = Math.min(3.15, Math.min(1.05 + step, Math.max(.55, left / time * 1.72)));
-        double lift = Easing.smooth((step - duration + 4) / 4.);
-        Vec3 desired = to.normalize().scale(speed).add(0, .58 * lift - .15 * (1 - lift), 0);
-        if (to.horizontal().dot(Vec3.directionFromRotation(0, yaw)) < 0)
-            desired = Vec3.directionFromRotation(0, yaw).scale(.78).add(0, .46, 0);
-        if (dragon.lastStand())
-            desired = desired.with(Direction.Axis.Y, Math.clamp(dragon.attackFloor() + .9 - dragon.getY(), -.55, .36));
+        Vec3 forward = Vec3.directionFromRotation(0, yaw);
+        double along = to.dot(forward);
+        boolean low = dragon.answeringLowPass();
+        Vec3 desired;
+        if (along < 0) {
+            desired = forward.scale(.78).add(0, low ? 0 : .46, 0);
+        } else {
+            double left = to.length(), time = Math.max(1, duration - step);
+            double speed = Math.min(3.15, Math.min(1.05 + step, Math.max(.55, left / time * 1.72)));
+            double lift = low ? 0 : Easing.smooth((step - duration + 4) / 4.);
+            double rate = left < 1e-4 ? 0 : speed / left;
+            double floor = dragon.attackFloor();
+            double vy = end.y < floor ? to.y * rate - .15 * (1 - lift)
+                    : PursuitPath.biteVelocity(dragon.getY() - floor, along - followThrough, speed,
+                            low ? end.y - floor : PursuitPath.BITE_HEIGHT);
+            desired = new Vec3(to.x * rate, vy + .58 * lift, to.z * rate);
+        }
         if (!DragonTerrain.canBreach(s, dragon)) {
             double floor = bilinearTerrain(s, dragon.getX() + desired.x, dragon.getZ() + desired.z, dragon.getY());
             desired = desired.with(Direction.Axis.Y, Math.max(desired.y, Math.min(.74, floor + .45 - dragon.getY())));
         }
         drive(desired, step < 3 ? 0.68 : 0.48, 0.46, 0.024);
-        if (velocity.horizontalDistanceSqr() > .004)
+        // At the end of the bank the lateral momentum still points across the lane.
+        if (attack.move() == Move.LANCE && attack.clock() >= Battle.RETURN_BITE)
+            lookYaw(yaw, 19F, 2.8F);
+        else if (velocity.horizontalDistanceSqr() > .004)
             look(velocity, 11F, 1.9F);
         else
             lookYaw(yaw, 9F, 1.6F);
+    }
+
+    void vault(Vec3 course, double vy) {
+        double previous = velocity.y;
+        drive(course.add(0, vy, 0), .62, .72, .03);
+        // Support the vertical stroke against drag without snapping to a height.
+        double assisted = velocity.y + .72 * (vy - velocity.y);
+        velocity = velocity.with(Direction.Axis.Y, Math.clamp(assisted, previous - .56, previous + .56));
     }
 
     void plunge(Vec3 center, int remaining) {
@@ -192,14 +229,7 @@ final class DragonSteering {
         double h10 = terrainTop(s, x0 + 1.5, z0 + 0.5, refY);
         double h01 = terrainTop(s, x0 + 0.5, z0 + 1.5, refY);
         double h11 = terrainTop(s, x0 + 1.5, z0 + 1.5, refY);
-        double base = Math.min(Math.min(h00, h10), Math.min(h01, h11));
-        h00 = Math.min(h00, base + 2.5);
-        h10 = Math.min(h10, base + 2.5);
-        h01 = Math.min(h01, base + 2.5);
-        h11 = Math.min(h11, base + 2.5);
-        double hx0 = h00 + (h10 - h00) * fx;
-        double hx1 = h01 + (h11 - h01) * fx;
-        return hx0 + (hx1 - hx0) * fz;
+        return FlightCollider.groundHeight(h00, h10, h01, h11, fx, fz);
     }
 
     /** Keeps flight waypoints safely above bilinear terrain with forward lookahead so climbs/dives are silky smooth. */
@@ -268,7 +298,7 @@ final class DragonSteering {
         boolean slam = move == Move.WAVE || move == Move.ECLIPSE && dragon.clock() <= Battle.SLAM + 1;
         boolean contact = dragon.staggered() || slam || heavyFrame;
         double minimum = dragon.staggered() ? .48 : slam ? (move == Move.ECLIPSE ? 1.1 : .38) : heavyFrame ? .64
-                : dragon.lastStand() ? .58
+                : dragon.lastStand() || dragon.answeringLowPass() && attack.resting() && !attack.lastHit() ? .58
                 : attack.resting() || move == Move.TAIL ? 1.65 : 3.35;
         double vy = PursuitPath.vertical(velocity.y, dragon.getY() - support, minimum, contact);
         if (vy > velocity.y) {

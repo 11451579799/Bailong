@@ -52,6 +52,8 @@ public enum MoveSpec {
     }
 
     public boolean pulse(int age) {
+        if (this == TAIL)
+            return age == Battle.TAIL_IMPACT;
         if (age == 0)
             return true;
         for (int tick : pulses)

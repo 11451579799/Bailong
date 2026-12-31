@@ -230,6 +230,10 @@ final class BodyFlow {
         dir.x -= z * sideways;
         dir.z += x * sideways;
         float breath = (float) Math.sin(.52f * phase - 3.2f * u + .20f * lift);
+        // A quiet second beat expands the ribcage in hover. Keep the hips
+        // and fan on the delayed propulsion wave instead of a second oscillator.
+        if (chest + waist > 0)
+            breath += .32f * hoverScale * (1f - .5f * combat) * (float) Math.sin(.83f * phase - 2f * u);
         float rear = envelope(u, .84f, .14f);
         float arc = arch * hoverScale
                 * (.24f * envelope(u, .081f, .08f) - .34f * chest - .09f * waist + .32f * rear - .10f * tip);

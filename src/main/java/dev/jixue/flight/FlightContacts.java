@@ -44,6 +44,7 @@ final class FlightContacts {
         }
     }
 
+    private final Vector3f rawBase = new Vector3f();
     private final Vector3f sDir = new Vector3f(), sCand = new Vector3f(),
             sVPerp = new Vector3f(), sDelta = new Vector3f();
     private final float[] cMinX = new float[CHUNKS], cMaxX = new float[CHUNKS], cMinY = new float[CHUNKS],
@@ -85,13 +86,22 @@ final class FlightContacts {
         return true;
     }
 
+    private float settled;
+
+    // Shed the flight clearance beside broken pillars, never the body itself.
+    // The vertical support constraint still uses the full resting height.
+    private float contactRadius(int i) {
+        return WORLD_RAD[i] - settled * Math.min(.15f * SIZE, WORLD_RAD[i] - BODY_RAD[i]);
+    }
+
     void solve(Vector3f[] next, Vector3f[] rest, double wx, double wy, double wz, FlightCollider.Collider collider,
             Vector3f neckExit, Vector3f headFwd, Vector3f headUp, Vector3f headRight,
             float action, float floorBound, float dt, boolean renderParts,
             Vector3f[] now, Vector3f travel, float reach, float[] tailFlex, float floor, float flightPlane,
-            float[] restingDrop) {
+            float[] restingDrop, float groundedWeight, float[] landingTurns, boolean duel, boolean diveWindup) {
         // --- Iterative Bilateral PBD Constraint Solver ---
         Vector3f tmpPush = scTmpPush;
+        settled = restingDrop == null ? 0 : groundedWeight;
         boolean useFloorFallback = collider == null && floor > -1000f;
         float bed = (float) (flightPlane - wy);
         if (Float.isFinite(bed)) {
@@ -188,13 +198,26 @@ final class FlightContacts {
                 }
             }
 
+            if (restingDrop == null) {
+                openBends(next, 1, 8, duel ? .91f : .87f, duel ? .36f : .26f, duel);
+                // A loop in the fan can satisfy every short chord. Share
+                // compression over longer spans without pulling on the skull
+                // or flattening an authored sweep or an aerial spiral.
+                if ((duel || diveWindup) && action < .05f && (it & 1) == 0) {
+                    openBends(next, 12, 16, .72f, .10f, true);
+                    openBends(next, 12, 28, .46f, .065f, true);
+                }
+            } else if (settled > 0 && (it & 1) == 0) {
+                openBends(next, 6, 12, .80f, .14f * settled, true);
+                openBends(next, 8, 24, .55f, .08f * settled, true);
+            }
             indexBody(next);
             separateBody(next);
             separateHead(next, headFwd, headRight);
             if (collider != null || useFloorFallback) {
                 for (int i = 1; i < LINKS; i++) {
                     if (collider != null && collider.resolve(wx + next[i].x, wy + next[i].y, wz + next[i].z,
-                            WORLD_RAD[i], tmpPush)) {
+                            contactRadius(i), tmpPush)) {
                         next[i].add(tmpPush);
                         collided[i] = true;
                     }
@@ -208,12 +231,60 @@ final class FlightContacts {
         }
 
         projectChain(next, rest, wx, wy, wz, collider, neckExit, now, travel, reach, restingDrop,
-                useFloorFallback, bed, floorBound, renderParts);
+                useFloorFallback, bed, floorBound, renderParts, action, groundedWeight, landingTurns, duel);
+    }
+
+    private boolean projectTerrain(int i, Vector3f base, Vector3f dir, Vector3f cand, double wx, double wy, double wz,
+            FlightCollider.Collider collider, float bottom, float floorBound) {
+        boolean moved = false;
+        Vector3f push = scTmpPush;
+        if (collider != null && collider.resolve(wx + cand.x, wy + cand.y, wz + cand.z, contactRadius(i), push)) {
+            float pen = push.length();
+            if (pen > 1e-5f) {
+                push.div(pen);
+                limitDirection(dir, push, dir.dot(push) + pen / length[i]);
+                cand.set(base).fma(length[i], dir);
+                moved = true;
+            }
+        }
+        if (floorBound > .01f && cand.y < bottom - 1e-5f) {
+            float minY = (bottom - base.y) / length[i];
+            limitDirection(dir, push.set(0, 1, 0), dir.y + floorBound * (minY - dir.y));
+            cand.set(base).fma(length[i], dir);
+            moved = true;
+        }
+        return moved;
+    }
+
+    private void openBends(Vector3f[] next, int first, int links, float ratio, float gain, boolean slide) {
+        for (int i = first + links; i < LINKS; i++) {
+            int start = i - links, mid = i - links / 2;
+            Vector3f a = next[start], b = next[mid], c = next[i];
+            float span = (arc[i] - arc[start]) * ratio;
+            float d2 = a.distanceSquared(c);
+            if (d2 >= span * span || d2 < 1e-7f)
+                continue;
+            boolean touching = collided[i] || collided[mid] || collided[start];
+            if (touching && !slide)
+                continue;
+            float d = (float) Math.sqrt(d2);
+            float push = gain * (span - d) / d;
+            sDelta.set(c).sub(a);
+            if (touching)
+                sDelta.y = 0;
+            a.fma(-push, sDelta);
+            c.fma(push, sDelta);
+            sDelta.set(a).add(c).mul(.5f);
+            if (touching)
+                sDelta.y = b.y;
+            b.lerp(sDelta, .14f * (1f - d / span));
+        }
     }
 
     private void projectChain(Vector3f[] next, Vector3f[] rest, double wx, double wy, double wz,
             FlightCollider.Collider collider, Vector3f neckExit, Vector3f[] now, Vector3f travel, float reach,
-            float[] restingDrop, boolean useFloorFallback, float bed, float floorBound, boolean renderParts) {
+            float[] restingDrop, boolean useFloorFallback, float bed, float floorBound, boolean renderParts,
+            float action, float groundedWeight, float[] landingTurns, boolean duel) {
         Vector3f tmpPush = scTmpPush;
         for (int c = 0; c < CHUNKS; c++) {
             cMinX[c] = cMinY[c] = cMinZ[c] = Float.POSITIVE_INFINITY;
@@ -226,12 +297,54 @@ final class FlightContacts {
             cMinZ[0] = cMaxZ[0] = p0.z;
         }
         final int maxPass = renderParts ? 24 : 6;
+        rawBase.set(next[0]);
         for (int i = 1; i < LINKS; i++) {
             Vector3f base = next[i - 1];
             Vector3f dir = sDir.set(next[i]).sub(base);
+            // A fixed-length parent can outrun the next predicted point.
+            // Carry compression down the free end along its predicted tangent
+            // instead of turning back toward a point already passed.
+            int ahead = Math.min(i + 2, LINKS - 1);
+            // On touchdown a compressed link can overshoot its predicted point
+            // and alternate sides every joint. Share the bend along the next
+            // few links. Keep a wider bend limit in the descending tail, then
+            // tighten it as each ring touches down. Contacts still take priority.
+            // Keep the planned horizontal arc without bracing the spine vertically
+            // across steps as a living dragon would for takeoff.
+            float landing = i > 6 && restingDrop == null ? groundedWeight : 0;
+            if (i > 6 && settled > 0) {
+                float turn = landingTurns[i];
+                float pull = length[i] * (.4f * settled);
+                dir.x += pull * (float) Math.sin(turn);
+                dir.z -= pull * (float) Math.cos(turn);
+            }
+            float loadOnFloor = landing > 0
+                    ? landing * smooth((bed + WORLD_RAD[i] + 4f - base.y) / 3.5f) : 0;
+            // The landing wave and sweep prescribe their own tangents.
+            boolean brace = now == null && restingDrop == null;
+            if (i > 6 && restingDrop == null && action < 1f) {
+                Vector3f forward = sDelta.set(next[ahead]).sub(rawBase);
+                float span = arc[ahead] - arc[i - 1];
+                float chord = forward.length();
+                boolean compressed = chord < span * .88f;
+                if (chord > 1e-5f && (compressed || loadOnFloor > 0)) {
+                    brace |= compressed && action < .15f;
+                    forward.div(chord);
+                    float load = smooth((.88f - chord / span) / .25f);
+                    dir.lerp(forward.mul(length[i]), Math.max(load, .82f * loadOnFloor) * (1f - action));
+                }
+            }
+            rawBase.set(next[i]);
             if (dir.lengthSquared() < 1e-7f)
                 dir.set(rest[i]).sub(rest[i - 1]);
             dir.normalize();
+            // A compressed tip can roll back past the hips on touchdown. Keep
+            // the original curved bearing as a bias before travel and contacts.
+            if (landing > 0 && landingTurns != null) {
+                float turn = landingTurns[i];
+                Vector3f bearing = sDelta.set((float) Math.sin(turn), 0, -(float) Math.cos(turn));
+                dir.fma(.17f * (landing + loadOnFloor), bearing).normalize();
+            }
             if (i == 1) {
                 limitDirection(dir, neckExit, 0.92f);
             } else {
@@ -244,7 +357,21 @@ final class FlightContacts {
                     }
                 }
                 Vector3f tangent = sVPerp.set(base).sub(next[i - 2]).normalize();
-                limitDirection(dir, tangent, i <= 6 ? .90f : .20f);
+                // A blocked tail can fold a full U in a few individually legal
+                // turns. Bound cumulative bend as well as the last hinge, then
+                // give actual terrain and body contact the final say.
+                // On a low pass the head can yaw while the chest is still
+                // sliding. Spread the turn past the sixth (socket) joint.
+                float shoulder = duel && restingDrop == null ? 1f - smooth((i - 12f) / 10f) : 0f;
+                if (i > 6 && (brace || landing > .6f || shoulder > 0)) {
+                    Vector3f axis = sDelta.set(base).sub(next[i - 4]);
+                    if (axis.lengthSquared() > 1e-7f) {
+                        float arcLimit = Math.max(brace ? .72f : 0, .86f * landing + .08f * loadOnFloor);
+                        limitDirection(dir, axis.normalize(), Math.max(arcLimit, .91f * shoulder));
+                    }
+                }
+                float minDot = i <= 6 ? .90f : Math.max(brace ? .76f : .20f, .92f * shoulder);
+                limitDirection(dir, tangent, Math.max(minDot, .89f * landing + .096f * loadOnFloor));
             }
             Vector3f cand = sCand.set(base).fma(length[i], dir);
             // Revalidate the actual fixed-length pose against body, skull and terrain
@@ -253,6 +380,8 @@ final class FlightContacts {
             float maxShieldDistSq = maxShieldDist * maxShieldDist;
             int jMax = i - 6;
             int maxC = jMax >= 0 ? jMax / CHUNK_SIZE : -1;
+            float bottom = bed + WORLD_RAD[i] - (restingDrop == null ? 0 : restingDrop[i]);
+            float floorWeight = useFloorFallback ? floorBound : 0;
             for (int pass = 0; pass < maxPass; pass++) {
                 boolean moved = false;
                 for (int c = 0; c <= maxC; c++) {
@@ -275,30 +404,14 @@ final class FlightContacts {
                                     tmpPush);
                     }
                 }
-                if (collider != null) {
-                    if (collider.resolve(wx + cand.x, wy + cand.y, wz + cand.z, WORLD_RAD[i], tmpPush)) {
-                        float pen = tmpPush.length();
-                        if (pen > 1e-5f) {
-                            tmpPush.div(pen);
-                            limitDirection(dir, tmpPush, dir.dot(tmpPush) + pen / length[i]);
-                            cand.set(base).fma(length[i], dir);
-                            moved = true;
-                        }
-                    }
-                }
-                float bottom = bed + WORLD_RAD[i] - (restingDrop == null ? 0 : restingDrop[i]);
-                if (useFloorFallback && floorBound > .01f && cand.y < bottom - 1e-5f) {
-                    float minY = (bottom - base.y) / length[i];
-                    limitDirection(dir, tmpPush.set(0, 1, 0), dir.y + floorBound * (minY - dir.y));
-                    cand.set(base).fma(length[i], dir);
-                    moved = true;
-                }
+                moved |= projectTerrain(i, base, dir, cand, wx, wy, wz, collider, bottom, floorWeight);
                 if (!moved)
                     break;
                 collided[i] = true;
             }
             // Resolving a blocked coil may move the entire free end again.
             // Bound that propagated displacement on the fixed-length sphere.
+            boolean adjusted = false;
             if (now != null && i > 6) {
                 float maxTravel = reach + .35f;
                 Vector3f from = sDelta.set(now[i]).sub(travel);
@@ -308,14 +421,36 @@ final class FlightContacts {
                     if (d > 1e-5f) {
                         limitDirection(dir, from.div(d), (d * d + len * len - maxTravel * maxTravel) / (2 * d * len));
                         cand.set(base).fma(len, dir);
+                        adjusted = true;
                     }
                 }
             }
-            // Contact and travel projections can undo the earlier bend limit.
-            // Leave a rounding margin when reconstructing the segment from positions.
-            if (i > 1 && dir.dot(sVPerp) < .001f) {
-                limitDirection(dir, sVPerp, .001f);
+            // Limiting travel can fold a grounded tip back toward its previous
+            // position. Restore the bend before the final terrain check.
+            float contactLimit = adjusted ? Math.max(.001f, .95f * loadOnFloor) : .001f;
+            if (i > 1 && dir.dot(sVPerp) < contactLimit) {
+                limitDirection(dir, sVPerp, contactLimit);
                 cand.set(base).fma(length[i], dir);
+                adjusted = true;
+            }
+            // A travel correction can drag a deflected tip back through
+            // a wall. Slide on the length sphere without reversing the joint.
+            if (adjusted && restingDrop == null) {
+                for (int pass = 0; pass < maxPass; pass++) {
+                    if (!projectTerrain(i, base, dir, cand, wx, wy, wz, collider, bottom, floorWeight))
+                        break;
+                    // A push on a narrow ledge can propagate all the way
+                    // down the fan. Keep the slide within this substep.
+                    if (now != null && i > 6) {
+                        Vector3f prior = sDelta.set(now[i]).sub(travel).sub(base);
+                        float d = prior.length(), len = length[i], limit = reach + .55f;
+                        if (d > 1e-5f)
+                            limitDirection(dir, prior.div(d), (d * d + len * len - limit * limit) / (2 * d * len));
+                    }
+                    limitDirection(dir, sVPerp, .001f);
+                    cand.set(base).fma(length[i], dir);
+                    collided[i] = true;
+                }
             }
             next[i].set(cand);
             int ci = i / CHUNK_SIZE;

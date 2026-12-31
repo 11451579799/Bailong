@@ -172,12 +172,15 @@ public final class Battle {
     public static final int STORM_INTERVAL = 480;
 
     public static final float WARD_FRACTION = .14F;
+    public static final float DUEL_RESERVE = .04F;
 
     public static final int SKY_IMPACT = 16, DOME_WIND = 150, DOME_RAIN = 70;
     public static final int DOME_TICKS = DOME_WIND + DOME_RAIN;
 
-    public static float wardHealth(float hp, float max, boolean duel) {
-        return duel ? hp : Math.max(hp, max * WARD_FRACTION);
+    public static float wardHealth(float hp, float max, boolean duel, int duelBeat) {
+        if (!duel)
+            return Math.max(hp, max * WARD_FRACTION);
+        return duelBeat == 0 ? Math.max(hp, max * DUEL_RESERVE) : hp;
     }
 
     public static int nextPhase(int current, float ratio) {
@@ -193,18 +196,27 @@ public final class Battle {
         return move.spec.windup(phase, ascended);
     }
 
+    public enum Opening {
+        NONE(1), MINOR(1.25F), MAJOR(1.5F), BREAK(0);
+
+        public final float pressure;
+        Opening(float pressure) { this.pressure = pressure; }
+        public boolean boarding() { return this == MAJOR || this == BREAK; }
+    }
+
     public enum Link { OPEN, PRESS, FENCE, STRIKE, INTERCEPT, LANDING, RETURN, FUNNEL, STORM, SWEEP, HEAVY, DUEL, LURE }
 
     /** Decide on contact, then check range and cover again before committing the next cast. */
     public static final class Chain {
         public final CombatDirector director = new CombatDirector();
         private Move current, lastPass, scripted;
-        private boolean ascended, respite;
+        private boolean ascended, respite, taughtLure, precise;
+        private Opening opening = Opening.NONE;
 
         public void script(Move opener) { scripted = opener; }
         public void difficulty(boolean ascended) { this.ascended = ascended; }
         private Link step = Link.OPEN, queued = Link.OPEN;
-        private boolean punished;
+        private boolean punished, lastHit;
         private int depth, phase, spells, passes;
 
         public void reset() {
@@ -217,11 +229,15 @@ public final class Battle {
             spells = passes = 0;
             depth = phase = 0;
             step = queued = Link.OPEN;
-            respite = punished = false;
+            respite = punished = lastHit = precise = false;
+            opening = Opening.NONE;
         }
 
         boolean pending() { return queued != Link.OPEN; }
         public Link step() { return step; }
+        public Opening opening() { return opening; }
+        public boolean taughtLure() { return taughtLure; }
+        public void taughtLure(boolean value) { taughtLure = value; }
 
         public Move lure(int tier) {
             resetLinks();
@@ -274,24 +290,41 @@ public final class Battle {
         }
 
         void finish(boolean hit, boolean countered, boolean frosted, boolean escaped, boolean openLane) {
+            finish(hit, countered, frosted, escaped, openLane, false);
+        }
+
+        void finish(boolean hit, boolean countered, boolean frosted, boolean escaped, boolean openLane,
+                boolean evaded) {
+            precise = !hit && evaded;
             resolve(hit, countered, frosted, escaped, openLane);
-            if (current != null) {
-                respite = director.finish(current, hit, punished, ascended);
-                if (respite)
-                    queued = Link.OPEN;
-            }
+            lastHit = hit;
+            opening = Opening.NONE;
+            if (current == null)
+                return;
+            respite = director.finish(current, hit, punished, ascended);
+            if (respite)
+                queued = Link.OPEN;
+            if (pending())
+                return;
+            if (punished || step == Link.DUEL && precise)
+                opening = Opening.MAJOR;
+            else if (precise || !hit && (step == Link.HEAVY || current == Move.ECLIPSE || current == Move.SKYFALL))
+                opening = Opening.MINOR;
         }
 
         private void resolve(boolean hit, boolean countered, boolean frosted, boolean escaped, boolean openLane) {
-            punished = countered || step == Link.LURE && !hit;
+            boolean lesson = step == Link.LURE && !hit && !taughtLure;
+            taughtLure |= lesson;
+            punished = countered || lesson;
             queued = Link.OPEN;
-            if (punished || depth >= 3 || passes >= 2 || current == null
+            if (punished || precise || step == Link.LURE && !hit || depth >= 3 || passes >= 2 || current == null
                     || step == Link.PRESS || step == Link.HEAVY || step == Link.DUEL)
                 return;
             queued = switch (current) {
             case FROST -> hit && frosted ? Link.FENCE : Link.OPEN;
             case HAIL -> step == Link.FENCE
                     ? (escaped ? Link.INTERCEPT : phase >= 2 ? Link.STRIKE : Link.SWEEP)
+                    : phase >= 2 && depth == 1 && director.passiveOrbit() ? Link.INTERCEPT
                     : hit && phase >= 2 ? Link.STRIKE : Link.OPEN;
             case TAIL -> hit ? Link.LANDING : Link.OPEN;
             // Two claw waves count as the first two beats. Never extend a tail → wave chain.
@@ -309,6 +342,9 @@ public final class Battle {
                     && (current == Move.FROST || current == Move.RING
                         || phase >= 2 && (current == Move.TAIL || current == Move.HAIL)))
                 queued = Link.PRESS;
+            // A follow-up spell counts towards the same limit as an opener.
+            if (spells >= 3 && queued != Link.INTERCEPT && queued != Link.STORM && queued != Link.SWEEP)
+                queued = Link.OPEN;
         }
 
         private int followThrough() {
@@ -321,23 +357,20 @@ public final class Battle {
         int rest(boolean ascended) {
             if (current == null || pending())
                 return 0;
-            if (step == Link.LURE && punished)
-                return 48;
-            if (punished)
-                return 35;
+            if (opening == Opening.MAJOR)
+                return step == Link.LURE ? 48 : ascended ? 40 : 44;
+            if (opening == Opening.MINOR)
+                return step == Link.HEAVY || current == Move.ECLIPSE || current == Move.SKYFALL
+                        ? (ascended ? 36 : 40) : (ascended ? 32 : 36);
             if (step == Link.DUEL)
                 return current == Move.DASH ? 26 : 14;
-            if (respite && current != Move.ECLIPSE)
-                return ascended ? 35 : 40;
-            if (step == Link.HEAVY)
-                return ascended ? 35 : 40;
-            int base = switch (current) {
-            case ECLIPSE, SKYFALL -> 52;
-            case DASH, LANCE, TAIL, WAVE -> 33;
-            default -> depth >= 2 ? 29 : 0;
-            };
-            int recovery = Math.max(0, base - (ascended ? 6 : 0) - (phase - 1) * 2);
-            return current == Move.TAIL ? Math.max(12, recovery - followThrough()) : recovery;
+            if (respite || step == Link.HEAVY || current == Move.SKYFALL)
+                return lastHit ? (ascended ? 35 : 40) : (ascended ? 18 : 22);
+            if (step == Link.PRESS)
+                return ascended ? 19 : 22;
+            if (!current.lowPass() && depth < 2)
+                return 0;
+            return Math.max(16, 22 - (ascended ? 4 : 0) - (phase - 1) * 2);
         }
 
         int gap(boolean ascended) {
@@ -354,12 +387,14 @@ public final class Battle {
             return switch (step) {
             case OPEN, STORM -> base;
             case LURE -> 38;
-            case DUEL -> current == Move.DASH ? 32 : Math.clamp(base, 18, 23);
+            // The sweep needs time to carry the hips around before the tip releases.
+            case DUEL -> current == Move.DASH ? 32 : current == Move.TAIL ? 30 : Math.clamp(base, 18, 23);
             case PRESS -> Math.min(base, 24 - phase - (ascended ? 2 : 0));
             case FENCE, STRIKE -> Math.min(base, ascended ? 13 : 16);
             case FUNNEL -> Math.min(base, 19);
             case LANDING -> 16;
             case HEAVY -> Math.max(base, ascended ? 26 : 30);
+            case INTERCEPT -> ascended ? 23 : 26;
             default -> Math.min(base, current == Move.TAIL ? 25 : 20);
             };
         }
@@ -371,13 +406,21 @@ public final class Battle {
             if (transition || s.phase != phase)
                 resetLinks();
             phase = s.phase;
-            respite = punished = false;
+            respite = punished = lastHit = precise = false;
+            opening = Opening.NONE;
             step = queued;
-            if (step == Link.PRESS && !s.openLane(!obstacle, circling, fleeing))
+            if (step == Link.PRESS && !s.openLane(!obstacle, circling, fleeing)
+                    || step == Link.INTERCEPT && depth == 1 && !director.passiveOrbit())
                 step = Link.OPEN;
             queued = Link.OPEN;
             Move pick = null;
-            if (obstacle || pillar) {
+            if (spells >= 3 && s.range <= 24 && step != Link.INTERCEPT && step != Link.STORM && step != Link.SWEEP) {
+                step = Link.OPEN;
+                pick = s.range < 4 ? Move.WAVE
+                        : s.range <= 15 && lastPass != Move.TAIL && !fleeing ? Move.TAIL
+                        : s.range <= 22 && lastPass != Move.WAVE && !fleeing ? Move.WAVE
+                        : phase >= 2 && lastPass == Move.DASH && s.range <= 20 ? Move.LANCE : Move.DASH;
+            } else if (obstacle || pillar) {
                 step = Link.OPEN;
                 // A pillar or an unbreakable wall can stay in the way indefinitely.
                 // Pull up between breach attempts, even when sight never returns.
@@ -421,15 +464,11 @@ public final class Battle {
             if (pick == null) {
                 if (transition && phase >= 2)
                     pick = phase == 2 ? Move.SKYFALL : Move.STAR;
-                else if (spells >= 3 && s.range <= 24) {
-                    // A player with no bow or pylons should still get a pass.
-                    // Vary the approach, preserving a full windup and escape lane.
-                    pick = s.range < 4 ? Move.WAVE
-                            : s.range <= 15 && lastPass != Move.TAIL && !fleeing ? Move.TAIL
-                            : s.range <= 22 && lastPass != Move.WAVE && !fleeing ? Move.WAVE
-                            : phase >= 2 && lastPass == Move.DASH && s.range <= 20 ? Move.LANCE : Move.DASH;
-                } else if (s.suitable(suggestion) && suggestion != Move.ECLIPSE && !(s.needsSky() && suggestion.lowPass())) {
+                else if (s.suitable(suggestion) && suggestion != Move.ECLIPSE && !(s.needsSky() && suggestion.lowPass())) {
                     pick = suggestion;
+                } else if (phase >= 2 && !shielding && Move.DASH.spec.inRange(s.range) && s.suitable(Move.HAIL)
+                        && director.canIntercept()) {
+                    pick = Move.HAIL;
                 } else
                     pick = director.choose(s, turn, circling, fleeing, ascended);
             }
@@ -455,6 +494,11 @@ public final class Battle {
     }
 
     public static final double SWEEP = Math.toRadians(74);
+    public static final int TAIL_IMPACT = 4, TAIL_END = TAIL_IMPACT + 6;
+
+    public static double tailFront(double age) {
+        return Math.clamp(3 + 2 * (age - TAIL_IMPACT), 3, 15);
+    }
 
     static boolean tail(double r, double forward, double dy) {
         return r >= 3 && r <= 15 && forward >= r * Math.cos(SWEEP) && Math.abs(dy) < .65;

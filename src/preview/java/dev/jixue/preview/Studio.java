@@ -15,15 +15,19 @@ import net.minecraft.world.level.levelgen.presets.WorldPresets;
 
 /** Test-only client, packaged separately from the mod. */
 public final class Studio implements ClientModInitializer {
+    public static volatile boolean balanceSprint;
     private static final String WORLD = Boolean.getBoolean("jixue.preview.fresh")
             ? "Preview-" + System.currentTimeMillis() : "JixuePreview";
     private Minecraft mc;
 
     @Override
     public void onInitializeClient() {
+        if (Boolean.getBoolean("fabric.client.gametest"))
+            return;
         Duel.init();
         ArrivalTrial.init();
         PaletteTrial.init();
+        dev.jixue.client.EffectTrial.init();
         Thread.ofPlatform().daemon().name("JixuePreview").start(() -> {
             try {
                 run();
@@ -88,6 +92,11 @@ public final class Studio implements ClientModInitializer {
                 }).get();
             } else if (line.startsWith("PALETTE ")) {
                 PaletteTrial.run(mc, line.substring(8));
+            } else if (line.equals("EFFECT_TIMING")) {
+                Duel.timeEffects(mc);
+            } else if (line.startsWith("EFFECTS ")) {
+                dev.jixue.client.EffectTrial.enabled = line.equals("EFFECTS ON");
+                dev.jixue.client.EffectTrial.backdrop = line.equals("EFFECTS BACKDROP");
             } else if (line.startsWith("WAIT ")) {
                 Thread.sleep(Integer.parseInt(line.substring(5)));
             } else if (line.startsWith("STAGE ")) {
@@ -104,6 +113,9 @@ public final class Studio implements ClientModInitializer {
                 Duel.rise(mc);
             } else if (line.equals("EQUIPMENT_TRIAL")) {
                 server.submit(RelicTrial::equipment).get();
+            } else if (line.startsWith("CAMERA ")) {
+                var camera = net.minecraft.client.CameraType.valueOf(line.substring(7));
+                mc.submit(() -> mc.options.setCameraType(camera)).get();
             } else if (line.equals("TOGGLE_HUD")) {
                 mc.submit(() -> mc.gui.hud.toggle()).get();
             } else if (line.startsWith("RUINS ")) {
@@ -168,6 +180,10 @@ public final class Studio implements ClientModInitializer {
                 server.submit(() -> dev.jixue.entity.DuelTrace.strike(p, Duel.ALTAR, 4f)).get();
                 Thread.sleep(13300);
                 server.submit(() -> dev.jixue.entity.DuelTrace.fallenTerrain(p, Duel.ALTAR)).get();
+            } else if (line.equals("PRESSURE_TRIAL")) {
+                if (!Boolean.getBoolean("jixue.preview.fresh"))
+                    throw new IllegalStateException("PRESSURE_TRIAL requires --fresh");
+                dev.jixue.entity.DuelTrace.testPressure(server, server.getPlayerList().getPlayers().getFirst(), Duel.ALTAR);
             } else if (line.equals("RIDE_TRIAL")) {
                 if (!Boolean.getBoolean("jixue.preview.fresh"))
                     throw new IllegalStateException("RIDE_TRIAL requires --fresh");

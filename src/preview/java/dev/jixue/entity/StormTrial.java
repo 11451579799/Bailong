@@ -20,6 +20,7 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.entity.EntitySpawnReason;
+import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.entity.ChestBlockEntity;
@@ -32,8 +33,75 @@ public final class StormTrial {
     private static WhiteDragon dragon;
     private static JukeboxBlockEntity jukebox;
 
+    private static void checkAim(ServerLevel level, Vec3 target) {
+        var guard = ModEntities.SENTINEL.create(level, EntitySpawnReason.TRIGGERED);
+        var wall = BlockPos.containing(target).north();
+        for (boolean slam : new boolean[]{false, true}) {
+            guard.setPos(target.add(0, 0, -3));
+            guard.customServerAiStep(level);
+            int lock = slam ? 12 : 9;
+            if (guard.poseTick() != (slam ? -32 : 21)) throw new IllegalStateException("Missing windup");
+            while (Math.abs(guard.poseTick()) > lock + 2) guard.customServerAiStep(level);
+            // Shift the attacker sideways while keeping the player stationary.
+            guard.setPos(target.add(-.75, 0, -3));
+            float initial = guard.getYRot();
+            for (int y = 0; y < 4; y++) level.setBlockAndUpdate(wall.above(y), Blocks.STONE.defaultBlockState());
+            guard.customServerAiStep(level);
+            for (int y = 0; y < 4; y++) level.setBlockAndUpdate(wall.above(y), Blocks.AIR.defaultBlockState());
+            if (guard.getYRot() != initial) throw new IllegalStateException("Tracked through wall");
+            guard.customServerAiStep(level);
+            float heading = guard.getYRot();
+            if (Math.abs(heading - initial + 5) > .001) throw new IllegalStateException("Did not resume aim");
+            guard.setPos(target.add(.75, 0, -3));
+            while (Math.abs(guard.poseTick()) > 1) {
+                guard.customServerAiStep(level);
+                if (guard.getYRot() != heading) throw new IllegalStateException("Turned after lock");
+            }
+            guard.setPos(target.add(0, 0, -8));
+            guard.customServerAiStep(level);
+            for (int i = 0; i < dev.jixue.combat.CombatMechanics.sentinelRecovery(slam); i++)
+                guard.customServerAiStep(level);
+        }
+        System.out.println("RELIC_PASS sentinel aim resumed and locked");
+    }
+
     public static void stage(ServerLevel s, BlockPos altar, String beat) {
         var player = s.players().getFirst();
+        if (beat.equals("TARGETS")) {
+            var reason = EntitySpawnReason.TRIGGERED;
+            var boss = ModEntities.DRAGON.create(s, reason);
+            var origin = player.position();
+            boss.home = origin;
+            boss.setPos(origin.add(0, 80, 0));
+            var villager = EntityTypes.VILLAGER.create(s, reason);
+            var zombie = EntityTypes.ZOMBIE.create(s, reason);
+            villager.setPos(origin.add(60, 0, 0));
+            zombie.setPos(boss.position());
+            if (!boss.validTarget(villager) || !boss.validTarget(zombie) || !boss.validTarget(player))
+                throw new IllegalStateException("Horizontal and vertical ranges must be independent");
+            for (var type : List.of(EntityTypes.SHEEP, EntityTypes.WOLF, EntityTypes.IRON_GOLEM, EntityTypes.WANDERING_TRADER)) {
+                var passive = type.create(s, reason);
+                passive.setPos(origin);
+                if (boss.validTarget(passive)) throw new IllegalStateException("Friendly target " + type);
+            }
+            var id = zombie.getUUID();
+            if (WhiteDragon.selectTarget(boss, List.of(zombie, villager, player), id, id) != player
+                    || WhiteDragon.selectTarget(boss, List.of(player, zombie), id, id) != player
+                    || WhiteDragon.selectTarget(boss, List.of(villager), null, null) != villager)
+                throw new IllegalStateException("Target priority");
+            villager.setPos(origin.add(64, 80, 0));
+            if (boss.validTarget(villager)) throw new IllegalStateException("Outside arena");
+            boss.setPos(origin.add(0, 88, 0));
+            if (boss.validTarget(player)) throw new IllegalStateException("Vertical limit");
+            boss.setPos(origin.add(88, 0, 0));
+            if (boss.validTarget(player)) throw new IllegalStateException("Horizontal limit");
+            System.out.println("DUEL_PASS targets player priority, villagers, monsters, range limits");
+            return;
+        }
+        if (beat.equals("SENTINEL_AIM")) {
+            checkAim(s, player.position());
+            return;
+        }
         if (beat.startsWith("ICE_")) {
             IceTrial.checkMechanics(s, altar, beat);
             return;

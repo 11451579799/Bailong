@@ -22,6 +22,7 @@ import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
 import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
+import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
 import net.minecraft.client.gui.components.LerpingBossEvent;
@@ -205,6 +206,8 @@ public final class BossHud {
         activeStance = nearest.stanceMeter();
         activeStagger = nearest.staggerTicks();
         activePosture = nearest.posture();
+        if (nearest.isAlive() && nearest.canMount(mc.player))
+            highlightSpine(mc, nearest);
         activeMove = Battle.Move.fromCast(nearest.casting());
         activeClock = nearest.clock();
         response = Presentation.Response.NONE;
@@ -345,6 +348,25 @@ public final class BossHud {
         }
     }
 
+    // Only the server's current eligible rider sees the moving route.
+    // Use solved joints so the glints bank with the neck through the turn.
+    private static void highlightSpine(Minecraft mc, WhiteDragon dragon) {
+        Flight flight = dragon.flight;
+        if (flight == null || !flight.hasPose() || dragon.tickCount % 2 != 0)
+            return;
+        Vec3 root = flight.solvedOrigin();
+        int slot = 9 - (dragon.tickCount / 2 % 8);
+        Vec3 p = flight.partCenter(root, slot);
+        double rise = (.55 * Flight.PART_SPECS[slot].height() + .28) * dragon.bodyScale();
+        mc.level.addParticle(ParticleTypes.GLOW, p.x, p.y + rise, p.z, 0, .02, 0);
+        Vec3 nape = flight.partCenter(root, 2).add(0, 1.65 * dragon.bodyScale(), 0);
+        double a = dragon.tickCount * .37;
+        mc.level.addParticle(ParticleTypes.WAX_ON, nape.x + Math.cos(a) * .75, nape.y,
+                nape.z + Math.sin(a) * .75, 0, .03, 0);
+        if (dragon.warded() && dragon.reverseScale())
+            mc.level.addParticle(ParticleTypes.END_ROD, nape.x, nape.y, nape.z, 0, .035, 0);
+    }
+
     private static String actionHint(Minecraft mc, WhiteDragon dragon) {
         if (mc.hitResult instanceof BlockHitResult hit && hit.getType() == net.minecraft.world.phys.HitResult.Type.BLOCK) {
             var pos = hit.getBlockPos();
@@ -370,9 +392,11 @@ public final class BossHud {
                     return charged ? local("hud.jixue.ground") : local("hud.jixue.empty");
                 }
                 if (charged && !dragon.inRite() && !mc.player.isShiftKeyDown()) {
-                    if (dragon.staggerTicks() > 0 || dragon.getY() < mc.player.getY() + 6)
-                        return local("hud.jixue.mount");
-                    return dragon.canVault() ? local("hud.jixue.vault") : local("hud.jixue.recharge");
+                    if (!dragon.canMount(mc.player))
+                        return dragon.canMount() ? local("hud.jixue.priority")
+                                : dragon.lastStand() ? null : local("hud.jixue.wait_opening");
+                    return dragon.canVault() && dragon.getY() >= mc.player.getY() + 6
+                            ? local("hud.jixue.vault") : local("hud.jixue.mount");
                 }
                 if (dragon.hasCall())
                     return local("hud.jixue.sidestep");
@@ -650,11 +674,19 @@ public final class BossHud {
         Battle.Move move = activeMove;
         String badge = null;
         int badgeColor = 0xFFFFDF8A;
-        if (activeStagger > 0) {
+        if (tracked != null && tracked.canMount()) {
+            if (!tracked.canMount(Minecraft.getInstance().player))
+                badge = local("hud.jixue.priority");
+            else if (tracked.warded() && tracked.reverseScale())
+                badge = local("hud.jixue.mount_scale");
+            else
+                badge = local(activeStagger > 0 ? "hud.jixue.mount_break" : "hud.jixue.mount");
+        } else if (activeStagger > 0) {
             badge = tracked != null && tracked.bracingForDuel() ? local("hud.jixue.brace") : local("hud.jixue.stagger");
             badgeColor = 0xFFFFE98A;
-        } else if (duel && activePosture == 1) {
-            badge = local("hud.jixue.mount");
+        } else if (activePosture == 1) {
+            badge = local("hud.jixue.pursue");
+            badgeColor = 0xFF8CF6D8;
         } else if (duel && move == Battle.Move.DASH && activeClock <= 5 && (activeClock >= 0 || warning != null)) {
             badge = activeClock < -1 ? local("hud.jixue.talon") : local("hud.jixue.parry");
             badgeColor = activeClock < -1 ? 0xFFFFE5A7 : 0xFFFFA56A;

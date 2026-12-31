@@ -1,0 +1,16 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing false
+gamerule minecraft:advance_time false
+time set 1000
+gamemode creative @a
+tp @a 0.5 112 19.5 0 0
+WAIT 1200
+fill -53 109 -31 53 110 75 minecraft:snow_block
+tp @a 0.5 111 19.5 0 5
+effect give @a minecraft:resistance 150 4 true
+attribute @p minecraft:knockback_resistance base set 1
+gamemode survival @a
+execute as @p at @s run jixue boss
+WAIT 4200
+PRESSURE_TRIAL
+PIC scale-breach

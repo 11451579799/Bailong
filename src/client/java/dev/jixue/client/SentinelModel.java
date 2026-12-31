@@ -2,6 +2,7 @@ package dev.jixue.client;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import dev.jixue.combat.CombatMechanics;
 import dev.jixue.entity.FrostSentinel;
 import java.io.DataInputStream;
 import java.io.IOException;
@@ -51,6 +52,11 @@ final class SentinelModel {
         return new Bone(name, x, y, z, cubes, tracks, children);
     }
 
+    static float warningAlpha(int beat) {
+        if (beat == 0 || beat == FrostSentinel.STUN) return 0;
+        return Math.abs(beat) <= CombatMechanics.sentinelAimLock(beat < 0) ? .6F : .23F;
+    }
+
     static int glowColor(int clip, float frame) {
         final int jade = 0xff38ffe0, amber = 0xffff9a1f, fire = 0xffff3b08;
         if (clip == STUN) return 0xff465868;
@@ -67,13 +73,13 @@ final class SentinelModel {
     }
 
     record Cube(boolean glow, float[] faces) {
-        void draw(PoseStack.Pose pose, VertexConsumer out, int light, int tint) {
+        void draw(PoseStack.Pose pose, VertexConsumer out, int light, int tint, int overlay) {
             for (int i = 0; i < faces.length; i += 19) {
                 for (int j = 0; j < 4; j++) {
                     int p = i + 7 + j * 3;
                     out.addVertex(pose, faces[p], faces[p+1], faces[p+2]).setColor(tint)
                             .setUv(faces[i + (j == 0 || j == 3 ? 3 : 5)], faces[i + (j < 2 ? 6 : 4)])
-                            .setOverlay(OverlayTexture.NO_OVERLAY).setLight(light)
+                            .setOverlay(overlay).setLight(light)
                             .setNormal(pose, faces[i], faces[i+1], faces[i+2]);
                 }
             }
@@ -119,12 +125,17 @@ final class SentinelModel {
             transform(stack, s, rot, offset);
             for (Cube cube : cubes) {
                 // The additive eyes pass needs an opaque depth surface underneath.
-                if (!emissive) cube.draw(stack.last(), out, s.lightCoords, cube.glow ? tint : -1);
-                else if (cube.glow) cube.draw(stack.last(), out, LightCoordsUtil.FULL_BRIGHT, tint);
+                if (!emissive) cube.draw(stack.last(), out, s.lightCoords, cube.glow ? tint : -1,
+                        hurtOverlay(s.hurt, cube.glow));
+                else if (cube.glow) cube.draw(stack.last(), out, LightCoordsUtil.FULL_BRIGHT, tint, OverlayTexture.NO_OVERLAY);
             }
             for (Bone child : children) child.draw(stack, out, s, rot, offset, emissive, tint);
             stack.popPose();
         }
+    }
+
+    static int hurtOverlay(boolean hurt, boolean glow) {
+        return hurt && !glow ? OverlayTexture.pack(0F, true) : OverlayTexture.NO_OVERLAY;
     }
 
     static void submit(PoseStack pose, SubmitNodeCollector collector, JixueRenderers.SentinelState s) {

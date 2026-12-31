@@ -1,5 +1,6 @@
 package dev.jixue.world;
 
+import dev.jixue.world.ModBlocks.Ruin;
 import it.unimi.dsi.fastutil.longs.Long2ObjectLinkedOpenHashMap;
 import it.unimi.dsi.fastutil.longs.LongArrayList;
 import java.util.Comparator;
@@ -7,17 +8,15 @@ import java.util.LinkedHashMap;
 import java.util.Map;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.SectionPos;
+import static dev.jixue.world.ModBlocks.Ruin.*;
 import static java.lang.Math.*;
 
 /** Immutable, deduplicated construction order. All coordinates are relative to the altar. */
 public final class RuinLayout {
-    static final int SEAL = 8, LAMP = 10, MASK = 11, STUD = 15;
     static final int BATCH = 320;
     public static final int WHEEL_Y = 38, WHEEL_RADIUS = 23, WHEEL_START = 73, WHEEL_CLOSE = 144;
     static final int WHEEL_CROWN = 11, TOP = WHEEL_Y + WHEEL_RADIUS + WHEEL_CROWN;
     static final int CHAIN_START = 83;
-    private static final int STONE = 0, ASH = 1, TILE = 2, COPPER = 3, GOLD = 4, IVORY = 5, KEY = 6,
-            WOOD = 7, SILK = 9, DARK = 12, SNOW = 13, IRON = 14;
 
     public record Cell(BlockPos offset, int carving, int tick, int fractureOrder) {}
 
@@ -174,7 +173,7 @@ public final class RuinLayout {
         };
     }
 
-    private void put(int x, int y, int depth, int tile) {
+    private void put(int x, int y, int depth, Ruin tile) {
         int tick;
         if (linkOrder >= 0)
             tick = CHAIN_START + 2 * (9 - linkOrder);
@@ -186,7 +185,7 @@ public final class RuinLayout {
         put(x, y, depth, tile, tick);
     }
 
-    private void put(int x, int y, int depth, int tile, int tick) {
+    private void put(int x, int y, int depth, Ruin tile, int tick) {
         int a = dx + x, b = dz + depth;
         BlockPos p = switch (quarter) {
             case 0 -> new BlockPos(a, y, -b);
@@ -199,18 +198,18 @@ public final class RuinLayout {
         if (dz == 45 && (quarter & 1) != 0
                 && (y >= 19 + floorMod(2 * x + depth, 5) || abs(x) >= 8 && depth == -3))
             order = 10 + 53 - y;
-        blocks.put(p, new Cell(p, tile, tick, order));
+        blocks.put(p, new Cell(p, tile.ordinal(), tick, order));
     }
 
     // Four square faces, with the carved band recessed between the two buttresses.
-    private void sides(int x, int y, int r, int tile) {
+    private void sides(int x, int y, int r, Ruin tile) {
         put(x, y, r, tile);
         put(-r, y, x, tile);
         put(-x, y, -r, tile);
         put(r, y, -x, tile);
     }
 
-    private void rim(int y, int r, int tile) {
+    private void rim(int y, int r, Ruin tile) {
         for (int x = -r; x < r; x++)
             sides(x, y, r, tile);
     }
@@ -233,7 +232,7 @@ public final class RuinLayout {
                 int edge = abs(j);
                 if (y < -3 && edge < (y < -10 ? w : w - 1) || y >= 0 && y < 5 && edge < (y == 4 ? 1 : 2))
                     continue;
-                sides(j, y, w, y == 6 ? KEY : y == 5 ? COPPER : edge == w ? ASH : y < -2 ? DARK : STONE);
+                sides(j, y, w, y == 6 ? KEY_FRET : y == 5 ? COPPER : edge == w ? ASHLAR : y < -2 ? SLATE : STONE);
             }
         }
         for (int x = -r-1; x <= r+1; x++)
@@ -245,9 +244,9 @@ public final class RuinLayout {
                 // Slot windows behind the paired ribs; keep the corners and collars solid.
                 if (edge == r - 1 && y >= 9 && y < h - 4)
                     continue;
-                int tile = edge == r ? ASH : edge == r - 1 ? DARK : STONE;
+                Ruin tile = edge == r ? ASHLAR : edge == r - 1 ? SLATE : STONE;
                 if (edge == 0)
-                    tile = y % 6 == 3 ? STUD : KEY;
+                    tile = y % 6 == 3 ? STUD : KEY_FRET;
                 sides(x, y, r, tile);
             }
             for (int hand : new int[]{-1, 1})
@@ -255,7 +254,7 @@ public final class RuinLayout {
         }
         // An intermediate belt of dougong brackets casts a deep shadow above each entry.
         for (int j = -r; j <= r; j++) {
-            sides(j, 7, r + 1, abs(j) == r ? GOLD : WOOD);
+            sides(j, 7, r + 1, abs(j) == r ? GOLD : TIMBER);
             if (abs(j) % 2 == 0)
                 sides(j, 7, r + 2, COPPER);
             sides(j, 8, r + 2, abs(j) == r ? GOLD : TILE);
@@ -268,7 +267,7 @@ public final class RuinLayout {
             for (int j = -5; j <= 5; j++) {
                 int w = (5 - abs(j)) / 2;
                 for (int x = -w; x <= w; x++)
-                    sides(x, mid + j, r, abs(x) == w ? COPPER : DARK);
+                    sides(x, mid + j, r, abs(x) == w ? COPPER : SLATE);
                 if (j % 2 == 0)
                     sides(0, mid + j, r + 1, j == 0 ? MASK : GOLD);
             }
@@ -280,12 +279,12 @@ public final class RuinLayout {
             }
         }
         rim(h - 2, r + 1, GOLD);
-        rim(h - 1, r + 1, KEY);
+        rim(h - 1, r + 1, KEY_FRET);
         rim(h, r + 1, TILE);
         // Bronze dragon masks with angular horns and a projecting gold snout.
         for (int k = -1; k <= 1; k++) {
             sides(k, h - 6, r + 1, k == 0 ? MASK : COPPER);
-            sides(k, h - 5, r + 1, k == 0 ? GOLD : LAMP);
+            sides(k, h - 5, r + 1, k == 0 ? GOLD : LANTERN);
             sides(k, h - 4, r + 1, COPPER);
         }
         for (int hand : new int[]{-1, 1}) {
@@ -300,7 +299,7 @@ public final class RuinLayout {
             for (int j = -r; j < r; j++) {
                 int n = (j + r) * 7 % 5;
                 for (int y = 0; y <= n; y++)
-                    sides(j, h + y, r, y == n ? SNOW : STONE);
+                    sides(j, h + y, r, y == n ? SNOW_STONE : STONE);
             }
             finial(h, 7);
         } else {
@@ -333,12 +332,12 @@ public final class RuinLayout {
                     continue;
                 double arc = atan2(abs(x), -y);
                 int tick = wheelTick(arc);
-                int edge = abs(d) > 1.28 ? GOLD : COPPER;
+                Ruin edge = abs(d) > 1.28 ? GOLD : COPPER;
                 put(x, WHEEL_Y + y, 4, edge, tick);
                 if (abs(d) < .72)
-                    put(x, WHEEL_Y + y, 5, KEY, tick);
+                    put(x, WHEEL_Y + y, 5, KEY_FRET, tick);
                 if (abs(d) <= 1.25)
-                    put(x, WHEEL_Y + y, 3, abs(d) < .6 ? KEY : DARK, tick + 1);
+                    put(x, WHEEL_Y + y, 3, abs(d) < .6 ? KEY_FRET : SLATE, tick + 1);
             }
         }
         // A second, openwork jade orbit projects into the court. Eight gold bridges
@@ -350,7 +349,7 @@ public final class RuinLayout {
                     continue;
                 int tick = wheelTick(atan2(abs(x), -y)) + 3;
                 int cross = min(min(abs(x), abs(y)), abs(abs(x) - abs(y)));
-                int tile = cross == 0 ? STUD : cross <= 2 ? GOLD : d2 < 17*17 ? COPPER : KEY;
+                Ruin tile = cross == 0 ? STUD : cross <= 2 ? GOLD : d2 < 17*17 ? COPPER : KEY_FRET;
                 put(x, WHEEL_Y + y, 2, tile, tick);
                 if (cross <= 1)
                     put(x, WHEEL_Y + y, 3, GOLD, tick);
@@ -366,12 +365,12 @@ public final class RuinLayout {
                 for (int k = -w; k <= w; k++) {
                     int x = (int) round((r + j) * sin(a) + k * cos(a));
                     int y = WHEEL_Y + (int) round(-(r + j) * cos(a) + k * sin(a));
-                    int tile = !major ? IVORY : abs(k) == w ? GOLD : COPPER;
+                    Ruin tile = !major ? IVORY : abs(k) == w ? GOLD : COPPER;
                     put(x, y, 3, tile, tick + abs(j) / 2);
                     if (major && abs(j) + abs(k) <= 4)
                         put(x, y, 6, abs(j) + abs(k) >= 3 ? GOLD : k == 0 ? STUD : COPPER, tick + 2);
                     if (major && abs(j) + abs(k) <= 3)
-                        put(x, y, 2, abs(j) + abs(k) == 3 ? GOLD : k == 0 ? LAMP : TILE, tick + 2);
+                        put(x, y, 2, abs(j) + abs(k) == 3 ? GOLD : k == 0 ? LANTERN : TILE, tick + 2);
                 }
             }
         }
@@ -390,11 +389,11 @@ public final class RuinLayout {
                 int top = h - 5 + curl * curl / 6;
                 int bottom = top - 2 - max(0, reach - 2 - j) / 2;
                 for (int y = bottom; y <= top; y++)
-                    put(x, y, 0, y == bottom ? GOLD : y == top ? TILE : DARK);
+                    put(x, y, 0, y == bottom ? GOLD : y == top ? TILE : SLATE);
                 for (int z = -3; z <= 3; z++) {
                     int y = top - abs(z) / 2;
                     put(x, y, z, j == reach || z == 0 ? GOLD : TILE);
-                    put(x, y - 1, z, abs(z) == 3 ? KEY : WOOD);
+                    put(x, y - 1, z, abs(z) == 3 ? KEY_FRET : TIMBER);
                 }
                 if (j == reach) {
                     for (int k = 1; k <= 4; k++) {
@@ -410,7 +409,7 @@ public final class RuinLayout {
                 int tail = (high ? 16 : 12) - 2 * abs(u);
                 for (int k = 0; k <= tail; k++) {
                     int crest = abs(k - 5) + 2 * abs(u);
-                    int tile = k == 0 || k == tail - 1 || crest == 2 ? GOLD
+                    Ruin tile = k == 0 || k == tail - 1 || crest == 2 ? GOLD
                             : k == tail ? STUD : crest == 0 ? MASK : SILK;
                     put(x, h - 8 - k, -3, tile, 96 + k + (high ? 10 : 0));
                 }
@@ -422,12 +421,12 @@ public final class RuinLayout {
         rim(h, r, GOLD);
         for (int x = -r; x < r; x++) {
             for (int y = 1; y <= 3; y++)
-                sides(x, h + y, r, ((x + r) & 1) == 0 ? WOOD : y == 3 ? COPPER : y == 2 ? LAMP : DARK);
+                sides(x, h + y, r, ((x + r) & 1) == 0 ? TIMBER : y == 3 ? COPPER : y == 2 ? LANTERN : SLATE);
             if (((x + r) & 1) == 0)
-                sides(x, h + 3, r + 1, WOOD);
+                sides(x, h + 3, r + 1, TIMBER);
         }
-        rim(h + 4, r + 1, KEY);
-        rim(h + 5, r + 2, WOOD);
+        rim(h + 4, r + 1, KEY_FRET);
+        rim(h + 5, r + 2, TIMBER);
         for (int y = -5; y <= 3; y++)
             sides(r + 1, h + y, r + 1, y == -5 || y == 3 ? GOLD : SILK);
     }
@@ -440,7 +439,7 @@ public final class RuinLayout {
                 int y = h + (outer - r) * 2 / 3 + curl;
                 sides(x, y, r, corner == r ? GOLD : TILE);
                 if (curl > 0)
-                    sides(x, y - 1, r, WOOD);
+                    sides(x, y - 1, r, TIMBER);
             }
         }
         if (inner == 0)
@@ -454,7 +453,7 @@ public final class RuinLayout {
         sides(outer + 2, h + 5, outer + 1, STUD);
         for (int y = -1; y <= 0; y++)
             sides(outer, h + y, outer, IRON);
-        sides(outer, h - 2, outer, LAMP);
+        sides(outer, h - 2, outer, LANTERN);
     }
 
     private void finial(int h, int n) {
@@ -467,25 +466,25 @@ public final class RuinLayout {
         for (int z = 16; z <= 39; z++) {
             int w = z >= 19 && z <= 24 ? 4 : 2;
             for (int x = -w; x <= w; x++)
-                put(x, -1, z, abs(x) == w ? ASH : x == 0 ? COPPER : STONE);
+                put(x, -1, z, abs(x) == w ? ASHLAR : x == 0 ? COPPER : STONE);
             if (z == 20 || z == 30 || z == 38)
                 for (int y = -10; y <= -2; y++)
                     for (int s : new int[]{-1, 1})
-                        put(s * 2, y, z, DARK);
+                        put(s * 2, y, z, SLATE);
             if (z >= 25 && z % 5 < 3)
                 for (int s : new int[]{-1, 1})
-                    put(s * w, 0, z, z % 5 == 0 ? KEY : STONE);
+                    put(s * w, 0, z, z % 5 == 0 ? KEY_FRET : STONE);
         }
         for (int j = -1; j <= 1; j++)
             for (int y = 0; y < 4; y++)
-                put(j, y, 22, y == 3 ? KEY : y == 0 ? STONE : ASH);
+                put(j, y, 22, y == 3 ? KEY_FRET : y == 0 ? STONE : ASHLAR);
         put(0, 0, 21, COPPER);
         put(0, 1, 21, SEAL);
         put(0, 2, 21, GOLD);
         put(0, 4, 22, TILE);
         for (int s : new int[]{-1, 1}) {
             for (int y = 0; y < 5; y++)
-                put(s * 3, y, 35, y == 3 ? LAMP : y == 4 ? TILE : ASH);
+                put(s * 3, y, 35, y == 3 ? LANTERN : y == 4 ? TILE : ASHLAR);
             for (int j = 0; j < 3; j++)
                 for (int y = 0; y < 2 + j; y++)
                     put(s * (2 + j), y, 31 + s * 2, y == j + 1 ? COPPER : STONE);
@@ -505,14 +504,14 @@ public final class RuinLayout {
                 if (!ring && !landing && !fork)
                     continue;
                 int tick = 4 + near + max(0, far - 21);
-                int tile;
+                Ruin tile;
                 if (fork)
-                    tile = far <= 21 ? (x == z ? COPPER : STONE) : near == 20 ? COPPER : ASH;
+                    tile = far <= 21 ? (x == z ? COPPER : STONE) : near == 20 ? COPPER : ASHLAR;
                 else if (landing) {
                     int diamond = abs(x - 15) + abs(z - 15);
-                    tile = diamond == 0 ? STUD : diamond == 1 ? GOLD : diamond == 2 ? DARK : STONE;
+                    tile = diamond == 0 ? STUD : diamond == 1 ? GOLD : diamond == 2 ? SLATE : STONE;
                 } else
-                    tile = r2 < 20*20 || r2 > 22*22 ? ASH : abs(r2 - 21*21) <= 20 ? COPPER : STONE;
+                    tile = r2 < 20*20 || r2 > 22*22 ? ASHLAR : abs(r2 - 21*21) <= 20 ? COPPER : STONE;
                 put(x, -1, z, tile, tick);
             }
         // A low chevron at each turn shelters a retreat to the tower.
@@ -520,7 +519,7 @@ public final class RuinLayout {
             for (int y = -5; y <= 2; y++) {
                 if (y == -1 || y < -1 && x != 13)
                     continue;
-                int tile = y < 1 ? DARK : y == 1 ? COPPER : x == 13 ? STUD : KEY;
+                Ruin tile = y < 1 ? SLATE : y == 1 ? COPPER : x == 13 ? STUD : KEY_FRET;
                 put(x, y, 14, tile, 22 + y);
                 if (x == 13)
                     put(14, y, x, tile, 22 + y);
@@ -541,38 +540,39 @@ public final class RuinLayout {
                     put(x, 8, z + d, COPPER);
                     put(x, 9, z + d, TILE);
                 }
-                put(x, 7, z, KEY);
+                put(x, 7, z, KEY_FRET);
             }
             if (j == 7 || j == 8) {
                 // Landings wrap the corners to the open side doors of the main tower.
                 for (int d = -1; d <= 6; d++)
-                    put(x, -1, 45 - d, d == -1 || j == 8 ? ASH : STONE);
+                    put(x, -1, 45 - d, d == -1 || j == 8 ? ASHLAR : STONE);
             }
             if (j > 6 && j < 23) {
                 for (int d = -3; d <= 2; d++)
-                    put(x, -1, z + d, d == -3 || d == 2 ? ASH : STONE);
+                    put(x, -1, z + d, d == -3 || d == 2 ? ASHLAR : STONE);
                 int h = j <= 8 ? 0 : j < 11 || j > 18 ? 4 : (j + main) % 3;
                 for (int y = 0; y < h; y++)
-                    put(x, y, z + 2, y == h - 1 ? KEY : STONE);
+                    put(x, y, z + 2, y == h - 1 ? KEY_FRET : STONE);
                 // A recessed arcade frames the sky below the chains. The inner lane stays open.
                 int arch = min(abs(j - 10), abs(j - 19));
                 int roof = 9 + (arch == 0 ? 1 : 0);
                 for (int y = arch == 0 ? -12 : min(8, 4 + arch); y <= roof; y++) {
-                    int tile = y == roof ? TILE : y == 8 ? KEY : y == 4 || y == 7 ? GOLD : y > 0 ? WOOD : DARK;
+                    Ruin tile = y == roof ? TILE : y == 8 ? KEY_FRET : y == 4 || y == 7 ? GOLD : y > 0 ? TIMBER : SLATE;
                     put(x, y, z, tile);
                     if (arch == 0 || y >= 8)
                         for (int d : new int[]{-1, 1})
-                            put(x, y, z + d, y == 3 ? LAMP : y == 8 ? COPPER : tile);
+                            put(x, y, z + d, y == 3 ? LANTERN : y == 8 ? COPPER : tile);
                 }
                 if (arch == 4) {
                     put(x, 7, z, GOLD);
-                    put(x, 6, z, LAMP);
+                    put(x, 6, z, LANTERN);
                 }
             }
             int y = (int) round(shaft(main) * (1-f) + shaft(small) * f - 6 - 21 * f * (1-f));
             if (j >= 5 && j <= 23) {
                 linkOrder = abs(j - 14);
-                int edge = j % 6, tile = edge == 0 ? GOLD : IRON;
+                int edge = j % 6;
+                Ruin tile = edge == 0 ? GOLD : IRON;
                 if (edge < 3) {
                     put(x, y - 1, z, tile);
                     put(x, y + 1, z, tile);

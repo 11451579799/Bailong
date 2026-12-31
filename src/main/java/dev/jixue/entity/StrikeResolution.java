@@ -108,8 +108,10 @@ final class StrikeResolution {
         dragon.soundAt(s, p.position(), BossSounds.REVERSAL_CATCH, 1F, 1F);
         s.sendParticles(ParticleTypes.ELECTRIC_SPARK, p.getX(), p.getEyeY(), p.getZ(), 32, 0.45, 0.55, 0.45,
                 0.18);
-        if (!borrowed && targeted)
+        if (!borrowed && targeted) {
+            attack.credit(p.getId());
             attack.counter();
+        }
         dragon.emitCue(Presentation.REVERSAL_CATCH, p.getEyePosition());
         p.sendOverlayMessage(Component.translatable(borrowed ? "combat.jixue.borrow"
                 : "combat.jixue.catch"));

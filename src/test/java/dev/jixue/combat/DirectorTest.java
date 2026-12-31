@@ -58,6 +58,7 @@ final class DirectorTest {
         for (int i = 0; i < 32; i++)
             director.sample(false, true, false, false);
         assertTrue(director.choose(state(2, 16, null), 2, true, false, false) == Move.STAR);
+        assertTrue(director.choose(state(3, 16, null), 1, true, false, false) != Move.FROST);
         director.retarget();
         director.hit(false, true);
         director.hit(false, true);
@@ -87,6 +88,69 @@ final class DirectorTest {
     }
 
     @Test
+    void interceptRequiresPassiveTravelAndAlwaysShowsTheSecondLane() {
+        var c = new Battle.Chain();
+        for (int hits = 0; hits <= 2; hits++) {
+            c.reset();
+            for (int i = 0; i < 24; i++) {
+                c.director.sample(false, true, false, false, i >= 21);
+                if (i == 14 && hits >= 1 || i == 22 && hits >= 2)
+                    c.director.hit(true, false);
+                if (i < 21)
+                    assertTrue(!c.director.passiveOrbit());
+            }
+            assertTrue(c.director.passiveOrbit() == (hits < 2));
+            if (hits == 2)
+                continue;
+            assertTrue(c.next(state(2, 15, null), 1, null, false, false, false, false, true, false) == Move.HAIL);
+            c.finish(false, false, false, false, false);
+            assertTrue(c.pending());
+            if (hits == 1)
+                c.director.sample(false, false, false, false, false);
+            Move chase = c.next(state(2, 15, Move.HAIL), 2, Move.FROST, false, false, false, false, true, false);
+            if (hits == 1) {
+                assertTrue(chase == Move.FROST && c.step() == Battle.Link.OPEN);
+            } else {
+                assertTrue(chase == Move.DASH && c.step() == Battle.Link.INTERCEPT && c.windup(true) >= 22);
+                c.finish(false, false, false, false, false, true);
+                assertTrue(!c.pending() && c.opening() == Battle.Opening.MINOR);
+                assertTrue(!c.director.canIntercept());
+            }
+        }
+        c.director.retarget();
+        assertTrue(!c.director.passiveOrbit());
+    }
+
+    @Test
+    void domeResetsPressureAndRepetitionButKeepsTheLesson() {
+        var chain = new Battle.Chain();
+        chain.lure(1);
+        chain.finish(false, false, false, false, false);
+        chain.director.finish(Move.HAIL, true, false, false);
+        chain.director.sample(false, true, false, false, true);
+        assertTrue(!chain.director.canIntercept());
+        chain.reset();
+        assertTrue(chain.taughtLure() && !chain.director.passiveOrbit() && chain.director.pressure() == 0);
+        assertTrue(chain.next(state(2, 20, Move.HAIL), 3, null, true, false, false, false, false, false) == Move.SKYFALL);
+        chain.finish(false, false, false, true, false);
+        chain.director.sample(false, true, false, false, true);
+        assertTrue(chain.next(state(2, 20, Move.SKYFALL), 4, null, false, false, false, false, true, false) == Move.HAIL);
+    }
+
+    @Test
+    void cutoffWorksAtTheApproachBoundaryAndStillYieldsToACounter() {
+        for (int range : new int[]{4, 24}) {
+            var c = new Battle.Chain();
+            c.director.sample(false, true, false, false, true);
+            assertTrue(c.next(state(2, range, null), 1, null, false, false, false, false, true, false) == Move.HAIL);
+            c.finish(true, false, false, false, false);
+            assertTrue(c.next(state(2, range, Move.HAIL), 2, null, false, false, false, false, true, false) == Move.DASH);
+            c.finish(false, true, false, false, false);
+            assertTrue(!c.pending() && c.opening() == Battle.Opening.MAJOR && c.rest(false) == 44);
+        }
+    }
+
+    @Test
     void chainResetAndThreats() {
         var chain = new Battle.Chain();
         for (int i = 0; i < 3; i++)
@@ -99,7 +163,7 @@ final class DirectorTest {
         assertTrue(Move.DASH.spec.threat(1, true, true) == MoveSpec.Threat.JADE);
         assertTrue(MoveSpec.values().length == Move.values().length);
         for (Move m : Move.values()) {
-            assertTrue(m.pulse(0) && !m.pulse(-1) && !m.pulse(m.duration()));
+            assertTrue(m.pulse(m == Move.TAIL ? Battle.TAIL_IMPACT : 0) && !m.pulse(-1) && !m.pulse(m.duration()));
             assertTrue(Move.fromCast(m.ordinal() + 1) == m);
         }
     }

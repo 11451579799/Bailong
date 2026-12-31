@@ -57,6 +57,10 @@ public final class PylonEntity extends BlockEntity {
         return chargeTicks;
     }
 
+    public boolean isLinked() {
+        return linkedTo != null;
+    }
+
     public void charge(ServerLevel level, int ticks) {
         if (chargeTicks >= ticks)
             return;

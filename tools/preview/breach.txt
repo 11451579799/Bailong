@@ -1,0 +1,8 @@
+gamerule minecraft:send_command_feedback false
+gamerule minecraft:mob_griefing true
+gamemode creative @a
+tp @a 5.5 131 23.5 90 0
+WAIT 1100
+STAGE ICE_BREACH
+WAIT 300
+PIC breach

@@ -133,6 +133,7 @@ final class JixueRenderers {
 
     static final class SentinelState extends EntityRenderState {
         int beat, clip;
+        boolean hurt;
         float yaw, time, frame, step, stride;
     }
 
@@ -143,6 +144,7 @@ final class JixueRenderers {
         @Override public void extractRenderState(FrostSentinel mob, SentinelState s, float partial) {
             super.extractRenderState(mob, s, partial);
             s.beat = mob.poseTick();
+            s.hurt = mob.hurtTime > 0 || mob.deathTime > 0;
             s.yaw = mob.getYRot(partial);
             s.time = mob.tickCount + partial;
             s.step = mob.walkAnimation.position(partial) * 2.2F;
@@ -166,24 +168,20 @@ final class JixueRenderers {
             pose.pushPose();
             pose.rotate(new org.joml.Quaternionf().rotationY((float)toRadians(-s.yaw)));
             SentinelModel.submit(pose, collector, s);
-            if (s.beat != 0 && s.beat != FrostSentinel.STUN && !IrisCompat.isRenderingShadowPass())
-                collector.submitCustomGeometry(pose, RenderTypes.lightning(), (m, out) -> {
+            float alpha = SentinelModel.warningAlpha(s.beat);
+            if (alpha > 0 && !IrisCompat.isRenderingShadowPass())
+                EffectBatch.GLOW.submit(collector, pose, (m, out) -> {
                     boolean slam = s.beat < 0;
                     double extent = acos(CombatMechanics.sentinelEdge(slam));
                     float radius = CombatMechanics.sentinelReach(slam);
-                    int tint = slam ? 0xff5411 : 0x16bfdb;
-                    float charge = s.frame / FrostSentinel.windup(slam);
-                    for (int i = -22; i <= 22; i++) {
-                        float x = radius * (float)sin(i * extent / 22);
-                        float z = radius * (float)cos(i * extent / 22);
-                        if (i % 4 == 0 || abs(i) == 22)
-                            VoxelDraw.box(m, out, x, .085F, z, .074F, .085F, .074F, tint, .78);
-                        if (i == 22) break;
-                        float u = radius * (float)sin((i + 1) * extent / 22);
-                        float v = radius * (float)cos((i + 1) * extent / 22);
-                        VoxelDraw.bar(m, out, x, .06F, z, u, .06F, v, .032F, tint, .72, .72);
-                        VoxelDraw.bar(m, out, x * charge, .08F, z * charge, u * charge, .08F, v * charge,
-                                .018F + .028F * charge, slam ? 0xffb52b : 0x57efff, .76, .76);
+                    // Sparse motes on the actual reach, with a brighter cue once aiming stops.
+                    int steps = slam ? 8 : 12;
+                    for (int i = -steps; i <= steps; i++) {
+                        double a = extent * i / steps;
+                        float size = abs(i) == steps ? .065F : .043F;
+                        float y = .11F + .035F * (float)sin(s.time * .38F + i * 2);
+                        VoxelDraw.box(m, out, radius*(float)sin(a), y, radius*(float)cos(a),
+                                size, size, size, slam ? 0xffb657 : 0x94e6df, alpha);
                     }
                 });
             pose.popPose();
@@ -220,7 +218,7 @@ final class JixueRenderers {
         public void submit(OrbState s, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
             if (IrisCompat.isRenderingShadowPass())
                 return;
-            collector.submitCustomGeometry(pose, RenderTypes.lightning(), (matrix, out) -> {
+            EffectBatch.GLOW.submit(collector, pose, (matrix, out) -> {
                 float bob = (float) (0.45 + 0.08 * sin(s.age * 0.16));
                 int primary = s.wisp ? 0xC494FF : 0x76F7E8;
                 int accent = s.wisp ? 0x62E6FF : 0xF5D270;
@@ -293,7 +291,7 @@ final class JixueRenderers {
     }
 
     private static void blessing(PoseStack pose, SubmitNodeCollector collector, double t) {
-        collector.submitCustomGeometry(pose, RenderTypes.lightning(), (m, out) -> {
+        EffectBatch.GLOW.submit(collector, pose, (m, out) -> {
             ring(m, out, .5f, 1.12f, .5f, .91f, .021f, 24, .12, t * .018, 0x76e8d1, .58);
             ring(m, out, .5f, 1.18f, .5f, .79f, .013f, 12, -.12, -t * .021, 0xffdb91, .64);
             for (int j = 0; j < 32; j++) {
@@ -408,13 +406,13 @@ final class JixueRenderers {
                 blessing(pose, collector, s.time);
             double rise = s.rise;
             if (rise >= 0 && rise < RuinLayout.WHEEL_CLOSE + 25)
-                collector.submitCustomGeometry(pose, RenderTypes.lightning(),
+                EffectBatch.GLOW.submit(collector, pose,
                         (matrix, out) -> raiseCourt(matrix, out, rise));
             if (s.ritualTicks <= 0)
                 return;
             double age = s.duration - s.ritualTicks + s.time % 1.;
             if (s.grove) {
-                collector.submitCustomGeometry(pose, RenderTypes.lightning(), (m,out) -> unseal(m,out,age));
+                EffectBatch.GLOW.submit(collector, pose, (m,out) -> unseal(m,out,age));
                 if (age > 56)
                     collector.submitCustomGeometry(pose, RenderTypes.entityCutoutCull(TUFF), (m,out) -> fragments(m,out,age));
                 return;
@@ -424,7 +422,7 @@ final class JixueRenderers {
             int mainCol = s.ascended ? 0xAD69FE : 0x24D9C7;
             int gold = 0xF5D270;
             crystal(pose, collector, orbY, .30f + .18f * prog, .45f + .25f * prog, s.time * .14, mainCol, gold);
-            collector.submitCustomGeometry(pose, RenderTypes.lightning(), (matrix, out) -> {
+            EffectBatch.GLOW.submit(collector, pose, (matrix, out) -> {
                 ring(matrix, out, 0.5f, orbY, 0.5f, 0.9f + 0.7f * prog, 0.055f, 8, 0.35, s.time * 0.16, gold, 0.42);
                 ring(matrix, out, 0.5f, 1.05f, 0.5f, 1.4f + 3.4f * prog, 0.075f, 12, 0.0, -s.time * 0.06, mainCol,
                         0.46);
@@ -460,7 +458,7 @@ final class JixueRenderers {
         public void submit(PylonState s, PoseStack pose, SubmitNodeCollector collector, CameraRenderState camera) {
             if (s.chargeTicks <= 0 || IrisCompat.isRenderingShadowPass())
                 return;
-            collector.submitCustomGeometry(pose, RenderTypes.lightning(), (matrix, out) -> {
+            EffectBatch.GLOW.submit(collector, pose, (matrix, out) -> {
                 double fade = Easing.smooth(s.chargeTicks / 20.0);
                 double pulse = 0.88 + 0.12 * sin(s.time * 0.24);
                 float h = (float) (10.5 * (0.35 + 0.65 * fade));
@@ -503,7 +501,7 @@ final class JixueRenderers {
                 blessing(pose, collector, s.time);
             float cy = (float) (1.13 + .055 * sin(s.time * .08));
             crystal(pose, collector, cy, .22f, .29f, s.time * .05, 0xBC82FF, 0x66EFE0);
-            collector.submitCustomGeometry(pose, RenderTypes.lightning(), (matrix, out) -> {
+            EffectBatch.GLOW.submit(collector, pose, (matrix, out) -> {
                 ring(matrix, out, 0.5f, cy, 0.5f, 0.56f, 0.032f, 8, 0.55, s.time * 0.06, 0xF5C05D, 0.44);
                 ring(matrix, out, 0.5f, cy, 0.5f, 0.44f, 0.025f, 8, -0.75, -s.time * 0.08, 0x88DDFF, 0.37);
             });

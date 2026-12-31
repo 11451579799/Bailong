@@ -2,6 +2,7 @@ package dev.jixue.client;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import dev.jixue.entity.FrostSentinel;
+import dev.jixue.combat.CombatMechanics;
 import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
 import static dev.jixue.client.SentinelModel.*;
@@ -27,6 +28,53 @@ final class SentinelTest {
         assertTrue(glowColor(SLAM, 20) < glowColor(SLAM, 8) && glowColor(SLAM, 20) > glowColor(SLAM, 32));
         assertTrue(glowColor(SLAM, FrostSentinel.SLAM) == 0xffff3b08);
         assertTrue(glowColor(SLAM, LENGTH[SLAM]) == glowColor(IDLE, 0));
+    }
+
+    @Test
+    void hurtFlashLeavesTheChargeSignalVisible() {
+        int normal = net.minecraft.client.renderer.texture.OverlayTexture.NO_OVERLAY;
+        assertTrue(hurtOverlay(false, false) == normal);
+        assertTrue(hurtOverlay(true, false) != normal);
+        assertTrue(hurtOverlay(true, true) == normal);
+    }
+
+    @Test
+    void warningBrightensAtLockAndStopsOnImpactOrParry() {
+        for (int sign : new int[]{-1, 1}) {
+            int lock = CombatMechanics.sentinelAimLock(sign < 0);
+            assertTrue(warningAlpha(sign * lock) > warningAlpha(sign * (lock + 1)));
+            assertTrue(warningAlpha(sign) > 0);
+        }
+        assertTrue(warningAlpha(0) == 0 && warningAlpha(FrostSentinel.STUN) == 0);
+    }
+
+    @Test
+    void attackWindowsLeaveTimeToDodgeAndFinishTheClip() {
+        for (boolean slam : new boolean[]{false, true}) {
+            int lock = CombatMechanics.sentinelAimLock(slam);
+            int windup = slam ? FrostSentinel.SLAM : FrostSentinel.SWEEP;
+            assertTrue(lock >= 9 && lock < windup);
+            assertTrue(windup + CombatMechanics.sentinelRecovery(slam) >= LENGTH[slam ? SLAM : SWEEP]);
+        }
+    }
+
+    @Test
+    void labPbrCompanions() throws Exception {
+        String base = "/assets/jixue/textures/entity/frost_sentinel";
+        var normal = javax.imageio.ImageIO.read(SentinelModel.class.getResource(base + "_n.png"));
+        var spec = javax.imageio.ImageIO.read(SentinelModel.class.getResource(base + "_s.png"));
+        assertTrue(normal.getWidth() == 128 && normal.getHeight() == 128);
+        assertTrue(spec.getWidth() == 128 && spec.getHeight() == 128);
+        int copper = 0, iron = 0, relief = 0, glow = 0;
+        for (int y = 0; y < 128; y++) for (int x = 0; x < 128; x++) {
+            int s = spec.getRGB(x, y), n = normal.getRGB(x, y);
+            if ((s >> 8 & 255) == 234) copper++;
+            if ((s >> 8 & 255) == 230) iron++;
+            if ((n >> 8 & 65535) != 0x8080) relief++;
+            if ((s >>> 24) != 255) glow++;
+        }
+        assertTrue(copper > 200 && iron > 300 && relief > 2000 && glow == 74);
+        assertTrue((spec.getRGB(72, 0) >>> 24) < 255 && (spec.getRGB(8, 0) >>> 24) == 255);
     }
 
     private void inspect(Bone bone) {

@@ -59,9 +59,11 @@ public final class AltarEntity extends BlockEntity {
         return ritualTicks > 0 && guardian.equals(expectedDragon);
     }
     private BlockPos openingPin;
+    private java.util.UUID caller;
 
     void chooseEntry(ServerLevel s, ServerPlayer player, BlockPos pin) {
         openingPin = pin.immutable();
+        caller = player.getUUID();
         setChanged();
         LightningBeam.send(s, Vec3.atCenterOf(pin), Vec3.atCenterOf(worldPosition));
         player.sendOverlayMessage(Component.translatable("combat.jixue.ring"));
@@ -127,6 +129,7 @@ public final class AltarEntity extends BlockEntity {
         expectedDragon = null;
         raisedAt = -1;
         openingPin = null;
+        caller = null;
         ascendedRitual = ascended;
         level.setBlock(worldPosition, getBlockState().setValue(LIT, true), 3);
         setChanged();
@@ -288,9 +291,12 @@ public final class AltarEntity extends BlockEntity {
             else if (high)
                 dragon.enterCourt(level);
         }
-        if (openingPin != null && level.isLoaded(openingPin) && level.getBlockState(openingPin).is(STORM_PYLON))
-            dragon.ringPylon(level, openingPin);
+        if (openingPin != null && level.isLoaded(openingPin) && level.getBlockState(openingPin).is(STORM_PYLON)) {
+            var first = caller == null ? null : level.getEntity(caller);
+            dragon.ringPylon(level, openingPin, first == null ? -1 : first.getId());
+        }
         openingPin = null;
+        caller = null;
         if (grove && high)
             return true;
         spawnVisualBolt(level, center);
@@ -340,8 +346,11 @@ public final class AltarEntity extends BlockEntity {
         out.putInt("RitualTicks", ritualTicks);
         if (ritualTicks > 0)
             out.putFloat("ArrivalYaw", arrivalYaw);
-        if (ritualTicks > 0 && openingPin != null)
+        if (ritualTicks > 0 && openingPin != null) {
             out.putLong("OpeningPin", openingPin.asLong());
+            if (caller != null)
+                out.store("EntryCaller", net.minecraft.core.UUIDUtil.CODEC, caller);
+        }
         if (!offering.isEmpty())
             out.store("Offering", ItemStack.CODEC, offering);
         out.putBoolean("AscendedRitual", ascendedRitual);
@@ -361,6 +370,7 @@ public final class AltarEntity extends BlockEntity {
         raisedAt = in.getLongOr("CourtStart", -1L);
         ritualTicks = in.getIntOr("RitualTicks", 0);
         arrivalYaw = in.getFloatOr("ArrivalYaw", 0);
+        caller = in.read("EntryCaller", net.minecraft.core.UUIDUtil.CODEC).orElse(null);
         openingPin = ritualTicks > 0 ? in.getLong("OpeningPin").map(BlockPos::of).orElse(null) : null;
         offering = ritualTicks > 0 ? in.read("Offering", ItemStack.CODEC).orElse(ItemStack.EMPTY) : ItemStack.EMPTY;
         ascendedRitual = in.getBooleanOr("AscendedRitual", false);

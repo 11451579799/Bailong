@@ -12,18 +12,44 @@ public final class PursuitPath {
     }
 
     public static final double PATROL_SPEED = .375;
+    public static final int STAGGER_RISE_TICKS = 8;
     private static final double WIDTH = 20, DEPTH = 11, RISE = 3.8;
     public static final double ENTRY_ANGLE = Math.atan2(WIDTH, 2 * DEPTH);
 
     public static final int ENTRY_TICKS = 220;
 
+    // Once blocked inside the ordinary attack envelope, use the opener's
+    // wind-up to clear the lip instead of pushing into the wall indefinitely.
+    public static boolean closingForDuel(double range, boolean sight, boolean wall) {
+        return range > 24 || sight && range > 15 && !wall;
+    }
+
+    public static boolean reverseSweep(float heading, float aim) {
+        // Keep the ordinary stroke on a head-on approach.
+        return Math.IEEEremainder(heading - aim, 360) < -25;
+    }
+
     public static Vec3 riteOffset(int phase, int remaining, double bearing, int hand) {
         double age = Battle.DOME_TICKS - remaining;
         double rise = smooth(age / 85);
         double crown = Math.sin(Math.PI * smooth((age - 65) / 85));
-        double angle = bearing + hand * (.057 * Math.min(age, 130) + .012 * Math.max(0, age - 130));
+        // Integrate a gradual slowdown into the rain orbit. A sharp rate change
+        // here leaves the fan circling a nearly stationary head.
+        double rate = phase == 3 ? .049 : .057;
+        double time = age - (phase == 3 ? 110 : 130);
+        double braking = Math.clamp(time + 20, 0, 40);
+        double angle = bearing + hand * (rate * age - (rate - .022) * (braking * braking / 80 + Math.max(0, time - 20)));
         double radius = 18 - 9 * rise + 5 * crown;
-        double height = 10 + (phase == 2 ? 31 : 36) * rise + 9 * crown;
+        double height = 10 + 31 * rise + 9 * crown;
+        if (phase == 3) {
+            // Skim the inner court as the chains break, bank out and pull up before the rain.
+            double bank = smooth(age / 44);
+            double climb = smooth((age - 38) / 82);
+            radius = 14 - 5 * bank + 4 * Math.sin(Math.PI * climb);
+            height = 12 - 6 * bank + 40 * climb + 5 * crown;
+        }
+        double rain = smooth((Battle.DOME_RAIN - remaining) / 20.) * smooth(remaining / 20.);
+        height += 1.25 * rain * Math.sin((remaining - 30) * Math.PI / 34);
         return new Vec3(radius * Math.cos(angle), height, radius * Math.sin(angle));
     }
 
@@ -100,9 +126,71 @@ public final class PursuitPath {
         return loss <= budget ? proposed : previous.lerp(proposed, budget / loss);
     }
 
+    // Along the path, gravity trades height for speed. Lift pays part of the
+    // climbing cost and hover control takes over as airspeed goes to zero.
+    public static double slopeDrag(double verticalFraction, double speed, double gravity) {
+        return gravity * verticalFraction * (verticalFraction < 0 ? 1 : .62) * smooth((speed - .08) / .20);
+    }
+
+    // Bound lateral acceleration, giving faster flight a wider turning circle.
+    // Rotate the requested horizontal velocity without spending speed on the
+    // turn limit. Low-speed pivots and deliberate braking retain full authority.
+    public static Vec3 bank(Vec3 previous, Vec3 next, double inertia) {
+        double speed = previous.horizontalDistance();
+        if (speed < .35 || previous.x * next.x + previous.z * next.z <= 0)
+            return next;
+        double side = (previous.x * next.z - previous.z * next.x) / speed;
+        double limit = (.12 + .14 * (1 - smooth((speed - .35) / .48))) / Math.sqrt(inertia);
+        if (Math.abs(side) <= limit)
+            return next;
+        double across = Math.copySign(limit, side) / speed;
+        double along = Math.sqrt(next.horizontalDistanceSqr() - limit * limit) / speed;
+        return new Vec3(previous.x * along - previous.z * across, next.y, previous.z * along + previous.x * across);
+    }
+
     public static Vec3 drift(Vec3 velocity) {
         double speed = velocity.horizontalDistance();
         return velocity.horizontal().scale(Math.min(4.0, 7.0 / Math.max(.01, speed)));
+    }
+
+    // A break cuts thrust. The selected landing can bias the glide but must
+    // never pull the dragon backwards. After contact only friction acts.
+    public static Vec3 fallDrift(Vec3 velocity, Vec3 remaining, boolean airborne) {
+        Vec3 coast = velocity.horizontal();
+        if (!airborne)
+            return coast.horizontalDistanceSqr() < .0004 ? Vec3.ZERO : coast.scale(.76);
+        Vec3 target = remaining.horizontal().scale(.12);
+        if (target.dot(coast) < 0)
+            target = Vec3.ZERO;
+        if (target.horizontalDistanceSqr() > 1.85 * 1.85)
+            target = target.normalize().scale(1.85);
+        return coast.lerp(target, .095);
+    }
+
+    // Lift the chin before pushing forward. Keep the landing bearing even if
+    // the player has moved behind the neck during the opening.
+    public static Vec3 pushOff(float heading, int remaining) {
+        double t = (STAGGER_RISE_TICKS + 1.0 - remaining) / STAGGER_RISE_TICKS;
+        double push = smooth(t);
+        return Vec3.directionFromRotation(0, heading).scale(.88 * push).add(0, .16 + .25 * push, 0);
+    }
+
+    // Follow the moving arc itself and close the position error over several
+    // ticks. Seeking a moving point at full speed causes repeated overshoots.
+    public static Vec3 spiralVelocity(Vec3 offset, Vec3 tangent) {
+        Vec3 desired = tangent.add(offset.scale(.085));
+        return desired.lengthSqr() > 1.62 * 1.62 ? desired.normalize().scale(1.62) : desired;
+    }
+
+    // Preserve the push-off tangent while the guidance target changes. Blend
+    // requested thrust only, so neither velocity nor the combat clock is reset.
+    public static Vec3 leaveGround(Vec3 velocity, Vec3 desired, int age) {
+        double speed = velocity.length();
+        if (speed < .05 || age >= 10)
+            return desired;
+        double cruise = Math.min(1.18, Math.max(speed, desired.length()));
+        Vec3 ahead = velocity.scale(cruise / speed);
+        return ahead.lerp(desired, smooth(age / 10.));
     }
 
     // End a duel pass side-on, in reach of the last dodging lane. Fix this
@@ -169,14 +257,25 @@ public final class PursuitPath {
         return 10.5 * s * s;
     }
 
+    // Track the slope of the vault and bleed off position error over several
+    // ticks. The last approach is still governed by the existing impact clock.
+    public static double clawSpeed(int age, double height, double scale) {
+        double now = clawVault(age) * scale;
+        double slope = clawVault(age + 1) * scale - now;
+        double correction = (now - height) / Math.clamp(Battle.SECOND_CLAW - age, 1, 3);
+        return Math.clamp(slope + correction, -1.9, 1.9);
+    }
+
     // Correct crosswind progressively during the committed dive. The impact
     // frame itself still has one movement step; never warp through an obstacle.
     public static Vec3 diveStep(Vec3 driven, Vec3 toMark, int remaining, double limit) {
         int steps = Math.max(1, remaining + 1);
-        // Arrive on a steady line for the last three ticks. Leaving a
-        // lateral correction until the last tick can exceed the speed cap.
+        // Spend more of the descent before the final contact. The weights
+        // taper over the last four steps. The last step consumes the remainder.
         double guide = .27 + .73 * Math.min(1, 3.0 / steps);
-        Vec3 step = driven.lerp(toMark.scale(1.0 / steps), guide);
+        double weight = Math.min(1, .25 * steps);
+        double total = steps >= 4 ? steps - 1.5 : .125 * steps * (steps + 1);
+        Vec3 step = driven.lerp(toMark.scale(weight / total), guide);
         return step.lengthSqr() <= limit * limit ? step : step.normalize().scale(limit);
     }
 
@@ -212,6 +311,37 @@ public final class PursuitPath {
         double radius = breath ? Math.clamp(distance, 12.5, 15) : Math.clamp(distance, 6.5, 9);
         double height = phase == 1 ? 9 : orbitHeight(phase, ascended, 0) - (breath ? 8 : 5);
         return new Vec3(target.x + radius * out.x, ground + height, target.z + radius * out.z);
+    }
+
+    // A return aimed across the first lane is initially more than half a turn away.
+    // Sweep the thrust around the outside shoulder before the second bite.
+    // The fixed return mark stays authoritative even if the player moves.
+    public static Vec3 returnBank(Vec3 offset, Vec3 forward, Vec3 outside, int age) {
+        int start = Battle.RETURN_LOCK - 2;
+        double progress = Math.clamp((age - start) / (double) (Battle.RETURN_BITE - start - 1), 0, 1);
+        double angle = Math.PI * progress;
+        Vec3 tangent = forward.scale(.70 * Math.cos(angle)).add(outside.scale(.56 * Math.sin(angle)));
+        Vec3 desired = offset.scale(.28).add(tangent);
+        return desired.lengthSqr() > 1.35 * 1.35 ? desired.normalize().scale(1.35) : desired;
+    }
+
+    // Keep banking on the chosen side until the short arc also points that way.
+    public static float bankYaw(float heading, float target, int hand) {
+        double opposite = Math.IEEEremainder(target - heading, 360) * hand;
+        return opposite > 90 ? heading - hand * 90 : target;
+    }
+
+    public static final double BITE_HEIGHT = 1.05, BITE_LEAD = 2.5;
+
+    // The muzzle arrives ahead of the pivot. Spend the remaining approach on
+    // descent, then level out through the mark. The steering integrator limits thrust.
+    public static double biteVelocity(double height, double remaining, double speed) {
+        return biteVelocity(height, remaining, speed, BITE_HEIGHT);
+    }
+
+    public static double biteVelocity(double height, double remaining, double speed, double targetHeight) {
+        double ticks = Math.max(1.8, (remaining - BITE_LEAD) / Math.max(1.35, speed));
+        return Math.clamp((targetHeight - height) / ticks, -1.55, .42);
     }
 
     // Start a sustained descent in time to enter a short-range windup from an overhead spell.

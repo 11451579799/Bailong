@@ -1,10 +1,8 @@
 package dev.jixue.entity;
 
 import dev.jixue.combat.Battle;
-import dev.jixue.combat.CombatMechanics;
 import dev.jixue.content.Charms;
 import dev.jixue.content.ModEffects;
-import dev.jixue.content.Setsu;
 import dev.jixue.network.LightningBeam;
 import java.util.List;
 import java.util.UUID;
@@ -19,7 +17,6 @@ import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.entity.ai.attributes.AttributeSupplier;
 import net.minecraft.world.entity.ai.attributes.Attributes;
-import net.minecraft.world.entity.decoration.ArmorStand;
 import net.minecraft.world.entity.monster.Monster;
 import net.minecraft.world.entity.player.Player;
 import net.minecraft.world.level.Level;
@@ -136,23 +133,12 @@ public final class StormWispEntity extends Monster {
 
     private LivingEntity pickTarget(ServerLevel level, WhiteDragon owner) {
         LivingEntity ownerTarget = owner.currentTarget(level);
-        if (ownerTarget != null && ownerTarget.isAlive() && ownerTarget.distanceToSqr(this) < 48 * 48)
+        if (ownerTarget instanceof Player && ownerTarget.distanceToSqr(this) < 48 * 48)
             return ownerTarget;
-        List<LivingEntity> list = level.getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(42),
-                e -> e.isAlive() && !e.isSpectator() && e.isAttackable()
-                        && !(e instanceof WhiteDragon) && !(e instanceof StormWispEntity)
-                        && !(e instanceof ArmorStand) && !Setsu.isMaiden(e)
-                        && !(e instanceof Player p && (p.isCreative() || p.isSpectator())));
-        LivingEntity best = null;
-        double lowest = Double.POSITIVE_INFINITY;
-        for (LivingEntity candidate : list) {
-            double score = CombatMechanics.targetPriorityScore(distanceToSqr(candidate),
-                    false, false, candidate instanceof Player, candidate.getMaxHealth());
-            if (best == null || Double.compare(score, lowest) < 0) {
-                lowest = score;
-                best = candidate;
-            }
-        }
+        List<LivingEntity> list = level.getEntitiesOfClass(LivingEntity.class, getBoundingBox().inflate(42), owner::validTarget);
+        LivingEntity best = WhiteDragon.selectTarget(this, list, null, null);
+        if (!(best instanceof Player) && ownerTarget != null && ownerTarget.distanceToSqr(this) < 48 * 48)
+            return ownerTarget;
         return best;
     }
 

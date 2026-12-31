@@ -51,7 +51,8 @@ public final class BodyTrace {
             var raw = d.getPosition(t);
             var f = flight.interpolateClient(raw, t);
             samples.add(new Sample(last, half, Battle.Move.fromCast(d.casting()), d.clock(), d.bodyScale(),
-                    (float)raw.x + f.ox(), (float)raw.y + f.oy(), (float)raw.z + f.oz(), f.pose(), raw, d.heading(), d.arrivalAge()));
+                    (float)raw.x + f.ox(), (float)raw.y + f.oy() + Flight.RENDER_Y_OFFSET * d.bodyScale(),
+                    (float)raw.z + f.oz(), f.pose(), raw, d.heading(), d.arrivalAge()));
         }
     }
 

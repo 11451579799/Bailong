@@ -1,6 +1,7 @@
 package dev.jixue.entity;
 
 import dev.jixue.combat.CombatMechanics;
+import dev.jixue.combat.Battle.Opening;
 import dev.jixue.combat.Presentation;
 import dev.jixue.flight.Flight;
 import net.minecraft.core.particles.ParticleTypes;
@@ -18,7 +19,7 @@ import static dev.jixue.entity.StrikeEffects.FROST_SPARK;
 /** Resolve a multipart strike exactly once, before vanilla armor and invulnerability frames. */
 record DragonDamage(Vec3 eye, boolean projectile, boolean plungeCrit, float armor, float damage, boolean firstEye) {
     static DragonDamage resolve(WhiteDragon dragon, Flight flight, DragonPart part, DamageSource source,
-            float amount, int phase, int broken, boolean resting, boolean meleeEyeHit) {
+            float amount, int phase, int broken, Opening opening, boolean meleeEyeHit) {
         Entity attacker = source.getEntity();
         boolean projectile = source.is(DamageTypeTags.IS_PROJECTILE);
         boolean plungeCrit = source.getDirectEntity() == attacker && attacker instanceof ServerPlayer sp
@@ -27,8 +28,8 @@ record DragonDamage(Vec3 eye, boolean projectile, boolean plungeCrit, float armo
         Vec3 eye = part.isWeakpoint() ? struckEye(flight, dragon, source, broken > 0) : null;
         float armor = CombatMechanics.armorMultiplier(phase, part.isWeakpoint(), eye != null);
         float impactDamage = projectile
-                ? CombatMechanics.projectileDamage(amount, part.isWeakpoint(), eye != null, broken > 0, resting)
-                : amount * CombatMechanics.hitMultiplier(part.isWeakpoint(), eye != null, broken > 0, resting, meleeEyeHit);
+                ? CombatMechanics.projectileDamage(amount, part.isWeakpoint(), eye != null, broken > 0, opening != Opening.NONE)
+                : amount * CombatMechanics.hitMultiplier(part.isWeakpoint(), eye != null, opening, meleeEyeHit);
         boolean braced = CombatMechanics.braceForDuel(phase, dragon.lastStand(), broken,
                 dragon.getHealth() / dragon.getMaxHealth());
         if (braced)

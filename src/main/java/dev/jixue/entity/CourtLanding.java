@@ -1,5 +1,6 @@
 package dev.jixue.entity;
 
+import dev.jixue.flight.Flight;
 import dev.jixue.flight.PursuitPath;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
@@ -30,6 +31,30 @@ enum CourtLanding {
             if (target != null)
                 return target;
         }
+        // Keep the wide turning radius on the original and lower ledges.
+        // Only search inward if damage closed all eight radial approaches.
+        if (this == RETURN) {
+            for (int dy = -1; dy >= -depth; dy--) {
+                Vec3 target = null;
+                double best = Double.POSITIVE_INFINITY;
+                for (int x = -7; x <= 7; x++) {
+                    for (int z = -7; z <= 7; z++) {
+                        int radiusSq = x * x + z * z;
+                        if (radiusSq > 7 * 7 || radiusSq < 4 * 4)
+                            continue;
+                        Vec3 spot = center.add(x, 0, z);
+                        double distance = spot.distanceToSqr(projected);
+                        if (distance < best && spot.subtract(foe).horizontalDistanceSqr() >= 6.8 * 6.8
+                                && supported.test(spot, dy)) {
+                            target = spot;
+                            best = distance;
+                        }
+                    }
+                }
+                if (target != null)
+                    return target;
+            }
+        }
         return null;
     }
 
@@ -40,7 +65,34 @@ enum CourtLanding {
             return null;
         Vec3 center = Vec3.atBottomCenterOf(altarPos).with(Direction.Axis.Y, height);
         var size = dragon.getDimensions(dragon.getPose());
-        return choose(projected, center, foe, dragon.bodyScale(), (spot, dy) -> {
+        if (this == FALL) {
+            // Towers and gate roofs can catch the head ten blocks above an otherwise open floor.
+            // Search the inner ring through the full descent, allowing the low steps around the dais.
+            Vec3 best = null;
+            double cost = Double.POSITIVE_INFINITY;
+            for (int i = 0; i < 25; i++) {
+                double a = i * Math.PI / 6;
+                double radius = i == 24 ? 0 : i < 12 ? 7 : 4;
+                Vec3 spot = center.add(radius * Math.cos(a), 0, radius * Math.sin(a));
+                double distance = spot.subtract(foe).horizontalDistance();
+                double score = Math.abs(distance - 4.6 * dragon.bodyScale()) * 2
+                        + projected.subtract(spot).horizontalDistance() * .48;
+                if (score >= cost)
+                    continue;
+                AABB column = size.makeBoundingBox(spot.add(0, 2.5, 0)).inflate(.3, 0, .3)
+                        .expandTowards(0, Math.clamp(dragon.getY() - height, 8, 32), 0);
+                if (!DragonTerrain.loaded(s, Mth.floor(column.minX), Mth.floor(column.minZ),
+                        Mth.floor(column.maxX), Mth.floor(column.maxZ)) || !s.noBlockCollision(dragon, column))
+                    continue;
+                if (!s.getBlockCollisions(dragon, size.makeBoundingBox(spot).move(0, -4, 0)).iterator().hasNext())
+                    continue;
+                cost = score;
+                best = spot;
+            }
+            if (best != null)
+                return best;
+        }
+        java.util.function.BiPredicate<Vec3, Integer> supported = (spot, dy) -> {
             BlockPos tile = BlockPos.containing(spot.x, altarPos.getY() + dy, spot.z);
             if (!s.isLoaded(tile) || s.getBlockState(tile).getCollisionShape(s, tile).isEmpty())
                 return false;
@@ -62,7 +114,32 @@ enum CourtLanding {
                     return false;
             }
             return top == spot.y || s.noBlockCollision(dragon, lane.move(0, top - spot.y, 0));
-        });
+        };
+        if (this == RETURN) {
+            // A clear snout alone can leave the neck balanced on a broken
+            // stele. Prefer a lane with room for the first section of the coil.
+            Vec3 free = choose(projected, center, foe, dragon.bodyScale(), (spot, dy) -> {
+                if (spot.subtract(foe).horizontalDistanceSqr() < 8.5 * 8.5 || !supported.test(spot, dy))
+                    return false;
+                Vec3 offset = spot.subtract(center);
+                double turn = Math.toRadians(Flight.courtYaw(offset, dragon.heading()));
+                Vec3 back = new Vec3(Math.sin(turn), 0, -Math.cos(turn));
+                double radius = Flight.WORLD_RAD[8] * dragon.bodyScale();
+                for (int i = 1; i <= 2; i++) {
+                    Vec3 p = spot.add(back.scale(2 * i * radius)).add(offset.normalize().scale(.8 * i));
+                    if (p.subtract(foe).horizontalDistanceSqr() < (radius + 3) * (radius + 3))
+                        return false;
+                    AABB neck = AABB.ofSize(p.add(0, 4, 0), 2 * radius, 3.5, 2 * radius);
+                    if (!DragonTerrain.loaded(s, Mth.floor(neck.minX), Mth.floor(neck.minZ),
+                            Mth.floor(neck.maxX), Mth.floor(neck.maxZ)) || !s.noBlockCollision(dragon, neck))
+                        return false;
+                }
+                return true;
+            });
+            if (free != null)
+                return free;
+        }
+        return choose(projected, center, foe, dragon.bodyScale(), supported);
     }
 
     // An altar's flight floor or a temporary bridge can be above the final

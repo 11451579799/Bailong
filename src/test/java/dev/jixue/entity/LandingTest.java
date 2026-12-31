@@ -11,6 +11,19 @@ final class LandingTest {
     private static final Vec3 NORTH = CENTER.add(0, 0, -7);
 
     @Test
+    void executionReturnsTowardCourtWithoutSteeringAVoluntaryDrop() {
+        Vec3 inward = new Vec3(1, 0, 0);
+        Vec3 rim = inward.scale(18);
+        assertEquals(-.55, SpineRiding.dismountVelocity(inward, true, Vec3.ZERO).x, 1e-6);
+        assertEquals(-.35, SpineRiding.dismountVelocity(inward, false, rim).x, 1e-6);
+        for (Vec3 look : new Vec3[] {inward, inward.scale(-1), new Vec3(0, -1, 0)}) {
+            Vec3 launch = SpineRiding.dismountVelocity(look, true, rim);
+            assertEquals(.9, launch.x, 1e-6);
+            assertEquals(.72, launch.y, 1e-6);
+        }
+    }
+
+    @Test
     void returnFindsLowerCoursesWithoutDroppingTheApproachOrCrowdingTheWinner() {
         Vec3 winner = new Vec3(3.7, 109, 15.57);
         for (int layer : new int[] {-2, -3, -4}) {
@@ -31,6 +44,15 @@ final class LandingTest {
         assertNotNull(target);
         assertTrue(target.x > 4);
         assertNull(CourtLanding.RETURN.choose(NORTH, CENTER, CENTER, 1.85f, (spot, dy) -> dy < -4));
+    }
+
+    @Test
+    void returnUsesSurvivingTilesBetweenBrokenRadialApproaches() {
+        Vec3 winner = CENTER.add(4, 0, -2);
+        Vec3 clear = CENTER.add(-4, 0, -4);
+        Vec3 crowded = CENTER.add(4, 0, -4);
+        assertEquals(clear, CourtLanding.RETURN.choose(NORTH, CENTER, winner, 1.55f,
+                (spot, dy) -> dy == -1 && (spot.equals(clear) || spot.equals(crowded))));
     }
 
     @Test

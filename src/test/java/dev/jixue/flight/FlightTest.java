@@ -17,6 +17,24 @@ import org.junit.jupiter.api.Test;
 
 final class FlightTest {
     @Test
+    void duelCanLaunchFromTheBlockedTerrace() {
+        double range = Math.hypot(1.718 - -2.796, 16.756 - -1.140);
+        if (PursuitPath.closingForDuel(range, true, true)
+                || !PursuitPath.closingForDuel(range, true, false)
+                || !PursuitPath.closingForDuel(25, true, true)
+                || PursuitPath.closingForDuel(15, true, false))
+            throw new AssertionError("Blocked first pass must leave approach without bypassing wind-up");
+    }
+
+    @Test
+    void groundHeightClampsBeforeInterpolation() {
+        // Corners are -4, -3, -2 and a spike capped at -1.5.
+        if (FlightCollider.groundHeight(-4, -3, -2, 80, .25, .5) != -2.8125
+                || FlightCollider.groundHeight(80, -2, -3, -4, 0, 0) != -1.5)
+            throw new AssertionError("Terrain interpolation or cliff cap changed");
+    }
+
+    @Test
     void testDescent() {
         for (int i = 0; i <= 10; i++) {
             double link = i*.1, speed = 1;
@@ -189,6 +207,48 @@ final class FlightTest {
     }
 
     @Test
+    void closeTurnKeepsAContinuousGuideBehindTheNeck() {
+        Flight rig = new Flight(Flight.ASCENDED);
+        rig.duel(true);
+        rig.support(110);
+        rig.expression(3, false, true, true);
+        for (int t = 0; t < 65; t++) {
+            double theta = t * .105;
+            Vec3 pos = new Vec3(7 * Math.cos(theta), 112, 7 * Math.sin(theta));
+            rig.advanceClient(pos, (float) Math.toDegrees(theta), t, 0, -500, null, 0);
+            if (t < 3)
+                continue;
+            for (int i = 7; i < Flight.LINKS; i++) {
+                if (!(rig.course[i].dot(rig.course[i - 1]) > .99f))
+                    throw new AssertionError("Abrupt guide change at " + t + " link " + i);
+            }
+        }
+    }
+
+    @Test
+    void bankTravelsFromShoulderToFanAtBothSolverRates() {
+        for (int rate : new int[] {1, 3}) {
+            BodyFlow flow = new BodyFlow();
+            Vector3f socket = new Vector3f(), dir = new Vector3f();
+            float dt = 1f / rate;
+            int[] joints = {16, 44, 87}, onset = {-1, -1, -1};
+            for (int tick = -1; tick <= 26 * rate; tick++) {
+                float load = tick >= 0 && tick < 5 * rate ? .3f : 0;
+                flow.advance(Vec3.ZERO, socket, null, 0, 0, 0, 0, 0, 0, 0, 0, load, 1, dt);
+                for (int j = 0; j < joints.length; j++) {
+                    int i = joints[j];
+                    flow.shape(i, dir.set(0, 0, -1), 0, dt, 1, 0, 0, 0, 1, 1, 1);
+                    if (onset[j] < 0 && flow.tailBend(i) > .1f)
+                        onset[j] = tick;
+                }
+            }
+            if (!(onset[0] > 0 && onset[0] < onset[1] && onset[1] < onset[2]
+                    && onset[2] == 16 * rate && flow.tailBend(87) == 0))
+                throw new AssertionError("Bank propagation " + java.util.Arrays.toString(onset));
+        }
+    }
+
+    @Test
     void testMaterialMotion() {
         float drive = waveStrength(.48f, .06f, 0), cruise = waveStrength(.48f, 0, 0);
         float glide = waveStrength(.48f, 0, -.42f), brake = waveStrength(.48f, -.07f, 0);
@@ -346,6 +406,74 @@ final class FlightTest {
     }
 
     @Test
+    void bankCarriesMomentumAndDiveEasesIntoImpact() {
+        Vec3 forward = new Vec3(0, 0, 1);
+        for (int hand : new int[] {-1, 1}) {
+            Vec3 outside = new Vec3(hand, 0, 0);
+            Vec3 previous = forward;
+            for (int age = Battle.RETURN_LOCK - 2; age < Battle.RETURN_BITE; age++) {
+                Vec3 v = PursuitPath.returnBank(Vec3.ZERO, forward, outside, age);
+                if (v.length() < .5 || v.dot(outside) < 0 || previous.dot(v) <= 0)
+                    throw new AssertionError("Interrupted bank at " + age);
+                previous = v;
+            }
+            if (previous.z >= 0)
+                throw new AssertionError("Bank did not turn back");
+        }
+        Vec3 remaining = new Vec3(0, -6, 0);
+        double last = 3.65;
+        for (int i = 2; i >= 0; i--) {
+            Vec3 step = PursuitPath.diveStep(Vec3.ZERO, remaining, i, 3.65);
+            if (step.length() >= last)
+                throw new AssertionError("Dive failed to decelerate");
+            last = step.length();
+            remaining = remaining.subtract(step);
+        }
+        if (remaining.length() > 1e-6)
+            throw new AssertionError("Missed impact");
+    }
+
+    @Test
+    void glidingWidensFastTurnsWithoutBrakingOrFlatteningTheClimb() {
+        Vec3 forward = new Vec3(0, 0, 1);
+        for (int hand : new int[] {-1, 1}) {
+            Vec3 wanted = new Vec3(.4 * hand, .27, .85);
+            Vec3 slow = PursuitPath.bank(forward.scale(.5), wanted, 1);
+            Vec3 fast = PursuitPath.bank(forward, wanted, 1);
+            Vec3 heavy = PursuitPath.bank(forward, wanted, 1.4);
+            if (!(hand * slow.x > hand * fast.x && hand * fast.x > hand * heavy.x && hand * heavy.x > 0)
+                    || Math.abs(fast.length() - wanted.length()) > 1e-8 || fast.y != wanted.y
+                    || !PursuitPath.bank(Vec3.ZERO, wanted, 1).equals(wanted))
+                throw new AssertionError("Turn momentum " + slow + " " + fast + " " + heavy);
+        }
+        if (!(PursuitPath.slopeDrag(.5, 1, .04) > 0 && PursuitPath.slopeDrag(-.5, 1, .04) < 0)
+                || PursuitPath.slopeDrag(0, 1, .04) != 0 || PursuitPath.slopeDrag(.5, 0, .04) != 0)
+            throw new AssertionError("Unexpected glide acceleration");
+    }
+
+    @Test
+    void takeoffBlendsIntoTheMovingSpiral() {
+        Vec3 launch = PursuitPath.pushOff(0, 1);
+        for (int hand : new int[] {-1, 1}) {
+            Vec3 offset = new Vec3(0, 6, 0);
+            Vec3 tangent = new Vec3(hand, .1, 0);
+            Vec3 desired = PursuitPath.spiralVelocity(offset, tangent);
+            if (!PursuitPath.spiralVelocity(Vec3.ZERO, tangent).equals(tangent)
+                    || desired.x != tangent.x || desired.y <= tangent.y)
+                throw new AssertionError("Lost the moving tangent");
+            Vec3 previous = launch;
+            for (int age = 1; age <= 10; age++) {
+                Vec3 next = PursuitPath.leaveGround(launch, desired, age);
+                if (next.distanceTo(previous) > .25 || age == 1 && next.z < launch.z * .95)
+                    throw new AssertionError("Abrupt takeoff command at " + age);
+                previous = next;
+            }
+            if (!previous.equals(desired))
+                throw new AssertionError("Held the old course past handoff");
+        }
+    }
+
+    @Test
     void testRites() {
         for (int phase = 2; phase <= 3; phase++) {
             int length = Battle.DOME_TICKS;
@@ -356,6 +484,10 @@ final class FlightTest {
             for (int age = 0; age < length; age++) {
                 int clock = length - age;
                 Vec3 p = PursuitPath.riteOffset(phase, clock, 0, 1).add(0, 90, 0);
+                if (clock < Battle.DOME_RAIN && p.distanceTo(last) < .15)
+                    throw new AssertionError("Stationary head during rain at " + clock);
+                if (age == 44 && (phase == 3 ? p.y > 98 : p.y < 110))
+                    throw new AssertionError("The last rite needs a low bank before climbing");
                 if (last != null && p.distanceTo(last) > 1.65)
                     throw new AssertionError("Transition target discontinuity " + clock);
                 last = p;
@@ -798,6 +930,88 @@ final class FlightTest {
     }
 
     // Same approach, two exits. Braking alone should leave a long trail.
+    @Test
+    void sweepRequiresLowTailAtImpact() {
+        for (float scale : new float[]{ Flight.STANDARD, Flight.ASCENDED }) {
+            Flight rig = new Flight(scale);
+            Vec3 root = new Vec3(0, 2.4, 0);
+            rig.support(0);
+            rig.floor = -2.4f / scale - Flight.RENDER_Y_OFFSET;
+            for (int clock = -40; clock < Battle.TAIL_IMPACT; clock++)
+                rig.stepServerOnly(root, 0, clock + 40, Battle.Move.TAIL.ordinal() + 1, clock, null, 0, 0, null);
+            if (rig.sweepContact(root, 0) == null || rig.sweepContact(root.add(0, 16, 0), 0) != null)
+                throw new AssertionError("Sweep altitude gate at scale " + scale);
+        }
+    }
+
+    @Test
+    void shortSweepStartsFromMovingSpine() {
+        Flight rig = new Flight(Flight.ASCENDED);
+        rig.duel(true);
+        rig.support(110);
+        for (int t = 0; t < 24; t++)
+            rig.advanceClient(new Vec3(.42 * t, 112, -.3 * t), -130 + 2f * t, t, 0, -500, null, 0);
+        float[] bearing = new float[Flight.LINKS];
+        float aim = 17f;
+        for (int i = 1; i < Flight.LINKS; i++) {
+            Vector3f dir = new Vector3f(rig.now[i]).sub(rig.now[i - 1]);
+            bearing[i] = (float) (Math.atan2(dir.x, -dir.z) - Math.toRadians(aim));
+        }
+        java.util.Arrays.fill(rig.sweepFrom, 1, Flight.LINKS, Float.NaN);
+        rig.advanceClient(new Vec3(10.08, 112, -7.2), -82, 24, Battle.Move.TAIL.ordinal() + 1, -30, null, 0, aim);
+        for (int i = 1; i < Flight.LINKS; i++) {
+            double error = Math.IEEEremainder(rig.sweepFrom[i] - bearing[i], 2 * Math.PI);
+            if (!(Math.abs(error) < 1e-4 && Math.abs(rig.sweepFrom[i] - rig.sweepFrom[i - 1]) <= Math.PI))
+                throw new AssertionError("Stale or discontinuous sweep bearing at " + i);
+        }
+    }
+
+    @Test
+    void turningSweepKeepsTheMarkedLaneAtBothRates() {
+        if (!PursuitPath.reverseSweep(209, -59) || !PursuitPath.reverseSweep(-76, 17)
+                || PursuitPath.reverseSweep(76, -17) || PursuitPath.reverseSweep(359, 0))
+            throw new AssertionError("Sweep hand changed across yaw wrap");
+        for (boolean client : new boolean[] {true, false}) {
+            Flight rig = new Flight(Flight.ASCENDED);
+            rig.duel(true);
+            rig.sweepHand = -1;
+            rig.support(111);
+            Vec3 root = new Vec3(0, 112.6, 0);
+            for (int t = -50; t <= Battle.TAIL_IMPACT; t++) {
+                float yaw = Math.clamp((t + 8) * 5f, -90f, 0f);
+                int cast = t < -30 ? 0 : Battle.Move.TAIL.ordinal() + 1;
+                rig.floor = (float) ((111 - root.y) / rig.scale - Flight.RENDER_Y_OFFSET);
+                if (client)
+                    rig.advanceClient(root, yaw, t + 50, cast, t, null, 0, 0);
+                else
+                    rig.stepServerOnly(root, yaw, t + 50, cast, t, null, 0, 0, null);
+            }
+            Vec3 tip = rig.worldLink(root, Flight.LINKS - 1);
+            if (rig.sweepContact(root, 111) == null || tip.z < 4 || tip.x < 0)
+                throw new AssertionError("Reverse sweep missed the front lane " + tip + " client=" + client);
+        }
+    }
+
+    @Test
+    void brokenSpineShedsLiftBeforeTheSkullLands() {
+        Flight rig = new Flight(Flight.ASCENDED);
+        rig.support(111);
+        double entry = 0, peak = 0;
+        for (int t = -42; t <= 25; t++) {
+            int fall = Math.max(0, t);
+            Vec3 pos = new Vec3(0, 156 + Math.min(0, t) * .35 - Math.min(44, .10 * fall * fall), .4 * t);
+            rig.staggerTicks = t > 0 ? Presentation.STAGGER_DURATION : 0;
+            rig.advanceClient(pos, 0, t + 42, 0, -500, null, t > 0 ? 2 : 0);
+            double y = rig.worldLink(rig.solvedOrigin(), Flight.LINKS - 1).y;
+            if (t == 0)
+                entry = y;
+            if (t > 0)
+                peak = Math.max(peak, y);
+        }
+        if (!(peak < entry + 4))
+            throw new AssertionError("Tail kept climbing after break: " + entry + " -> " + peak);
+    }
+
     // A sweep can bring the tip forward, but must keep the waist out to the side.
     @Test
     void testGlideAndSweep() {
@@ -817,6 +1031,14 @@ final class FlightTest {
                 continue;
             minSpan = Math.min(minSpan, glide.vertebra(0).distance(glide.vertebra(last)));
             Vector3f tip = sweep.vertebra(last);
+            if (clk >= -18 && clk <= Battle.TAIL_IMPACT) {
+                for (int k = 16; k <= last; k++) {
+                    Vector3f front = new Vector3f(sweep.vertebra(k - 4)).sub(sweep.vertebra(k - 8));
+                    Vector3f rear = new Vector3f(sweep.vertebra(k)).sub(sweep.vertebra(k - 4));
+                    if (front.dot(rear) < 0)
+                        throw new AssertionError("Folded sweep at " + clk + " link " + k);
+                }
+            }
             for (int k = 1; k <= last; k++) {
                 Vector3f v = sweep.vertebra(k);
                 float error = Math.abs(v.distance(sweep.vertebra(k - 1)) - Flight.length[k]);
@@ -1106,6 +1328,77 @@ final class FlightTest {
                 + coast + ", dash trail " + speed);
         if (error > .00002 || bend > .91 || coast < .3 || coast > 12.0 || speed < 4)
             throw new AssertionError("Invalid turn / stop / dash");
+    }
+
+    @Test
+    void renderSeparatesTheReturningFanFromTheHead() {
+        Flight flight = new Flight();
+        var centers = Flight.vectors(Flight.PARTS);
+        int tip = Flight.LINKS - 1;
+        // A smooth full turn with the final two rings closing in on the head.
+        float radius = Flight.arc[tip] / (float) (Math.PI * 2);
+        for (int i = 0; i <= tip; i++) {
+            double a = Flight.arc[i] / radius;
+            centers[Flight.segment[i]].set((float) Math.sin(a) * radius, .4f * i / tip,
+                    (float) (1 - Math.cos(a)) * radius);
+        }
+        flight.fitFold(centers);
+        var head = centers[Flight.segment[0]];
+        if (!head.isFinite() || head.lengthSquared() > 1e-6f)
+            throw new AssertionError("Unfolding the fan moved the head");
+        for (int i = tip - 3; i <= tip; i++) {
+            if (!(head.distance(centers[Flight.segment[i]]) >= Flight.BODY_RAD[0] + Flight.BODY_RAD[i]))
+                throw new AssertionError("Fan still crosses head at " + i);
+        }
+    }
+
+    @Test
+    void renderOpensFourLinkCurlAtTheTip() {
+        Flight flight = new Flight();
+        var centers = Flight.vectors(Flight.PARTS);
+        int last = Flight.LINKS - 1, start = last - 4;
+        for (int i = 1; i <= start; i++)
+            centers[Flight.segment[i]].set(0, 0, -Flight.arc[i]);
+        // A four-link return can miss the eight-link contact test completely.
+        for (int i = start + 1; i <= last; i++) {
+            float turn = (i - start - 1) * 1.445f;
+            centers[Flight.segment[i]].set(centers[Flight.segment[i - 1]])
+                    .fma(Flight.length[i], new Vector3f((float) Math.sin(turn), 0, -(float) Math.cos(turn)));
+        }
+        flight.fitFold(centers);
+        float gap = centers[Flight.segment[last]].distance(centers[Flight.segment[start]]);
+        if (!(gap > Flight.BODY_RAD[last] + Flight.BODY_RAD[start]))
+            throw new AssertionError("Short curl still closes on the tail: " + gap);
+    }
+
+    @Test
+    void compressedTailDistributesBendAcrossLinks() {
+        for (boolean client : new boolean[] { false, true }) {
+            Vector3f[] next = Flight.vectors(Flight.LINKS);
+            Vector3f[] rest = Flight.vectors(Flight.LINKS);
+            for (int i = 1; i < Flight.LINKS; i++) {
+                rest[i].set(rest[i - 1]).add(0, 0, -Flight.length[i]);
+                // The tip has stopped against a ledge while the waist advances.
+                next[i].set(next[i - 1]);
+                if (i < 67)
+                    next[i].add(0, 0, -Flight.length[i]);
+                else
+                    next[i].add((i % 2 == 0 ? .65f : -.65f) * Flight.length[i], 0, -.48f * Flight.length[i]);
+            }
+            new FlightContacts().solve(next, rest, 0, 0, 0, null, new Vector3f(0, 0, -1),
+                    new Vector3f(0, 0, 1), new Vector3f(0, 1, 0), new Vector3f(1, 0, 0),
+                    0, 1, 1, client, null, new Vector3f(), 1, new float[Flight.LINKS],
+                    -10000, Float.NEGATIVE_INFINITY, null, 0, null, false, false);
+            for (int i = 60; i < Flight.LINKS; i++) {
+                Vector3f step = new Vector3f(next[i]).sub(next[i - 1]);
+                Vector3f prior = new Vector3f(next[i - 1]).sub(next[i - 2]).normalize();
+                if (!(Math.abs(step.length() - Flight.length[i]) < 1e-4f && step.normalize().dot(prior) >= .74f))
+                    throw new AssertionError("Compressed tail folded at " + i + " client=" + client);
+                for (int k = 0; k <= i - 8; k++)
+                    if (next[i].distance(next[k]) < Flight.BODY_RAD[i] + Flight.BODY_RAD[k])
+                        throw new AssertionError("Tail crossed link " + k + " at " + i);
+            }
+        }
     }
 
     /** Verifies zero clipping against floor, vertical wall, and ceiling, AND zero spine self-intersection on U-turns / figure-8. */
@@ -1886,6 +2179,12 @@ final class FlightTest {
                     float yaw = hand * Math.min(108, up * 6);
                     Vec3 at = new Vec3(hand * up * up * .018, 111.62 + .63 * up, .33 * up);
                     f.advanceClient(at, yaw, t + 30, 0, 22, null, t < 0 ? 1 : 0);
+                    for (int k = 8; k <= 16; k++) {
+                        Vector3f neck = new Vector3f(f.now[k - 4]).sub(f.now[k - 8]);
+                        Vector3f chest = new Vector3f(f.now[k]).sub(f.now[k - 4]);
+                        if (neck.dot(chest) < 0)
+                            throw new AssertionError("Duel neck folded at " + t + " link " + k);
+                    }
                     if (up < 11)
                         continue;
                     var frame = f.interpolateClient(at, 1f);
@@ -2029,6 +2328,124 @@ final class FlightTest {
     }
 
     @Test
+    void verticalNeckKeepsItsBearingWhenLandingSideways() {
+        Vector3f[] joints = new Vector3f[Flight.LINKS];
+        for (int i = 0; i < joints.length; i++)
+            joints[i] = new Vector3f(0, i * .4f, 0);
+        for (float yaw : new float[] {90, -90}) {
+            float[] turns = Flight.landingCourse(joints, (float) Math.toRadians(yaw));
+            Vec3 forward = Vec3.directionFromRotation(0, yaw);
+            Vec3 back = new Vec3(Math.sin(turns[1]), 0, -Math.cos(turns[1]));
+            if (forward.dot(back) > -.999)
+                throw new AssertionError("Neck folded across the head at yaw=" + yaw);
+        }
+    }
+
+    @Test
+    void staggerSlidesWithoutReversingAndSettlesBeforeTakeoff() {
+        for (float scale : new float[] {Flight.STANDARD, Flight.ASCENDED}) {
+            FlightCollider.Collider ground = new FlightCollider.Collider() {
+                public double smoothGroundY(double x, double z, double y) {
+                    return 111. / scale;
+                }
+                public boolean resolve(double x, double y, double z, float radius, Vector3f out) {
+                    double lift = smoothGroundY(x, z, y) + radius - y;
+                    out.set(0, (float) Math.max(0, lift), 0);
+                    return lift > 0;
+                }
+            };
+            for (boolean client : new boolean[] {false, true}) {
+                Flight f = new Flight(scale);
+                f.support(111);
+                Vec3 v = new Vec3(0, 0, .85);
+                double z = 0;
+                int chestDown = -1, tailDown = -1;
+                int[] links = {0, 16, 44, 87};
+                int[] lifted = new int[links.length];
+                Vec3 departure = Vec3.ZERO;
+                for (int t = -40; t <= 116; t++) {
+                    if (t > 0) {
+                        v = PursuitPath.fallDrift(v, new Vec3(2, 0, -2 - z), t <= 11);
+                        if (v.z < 0 || t == 12 && (v.z < .15 || z < 4))
+                            throw new AssertionError("Lost momentum before contact " + v + " z=" + z);
+                        z += v.z;
+                    }
+                    f.staggerTicks = t <= 0 ? 0 : Math.clamp(79 - t, 0, Presentation.STAGGER_DURATION);
+                    int posture = f.staggerTicks > 0 ? 2 : 0;
+                    double y = Math.max(111.52, 122 - .1 * Math.pow(Math.max(t, 0), 2));
+                    double bank = Math.min(0, t) * .065;
+                    float yaw = (float) Math.toDegrees(bank);
+                    if (t >= 71) {
+                        // Continue directly into a banking climb after the eight recovery ticks.
+                        yaw = Math.max(0, t - 79) * 3f;
+                        Vec3 step = t < 79 ? PursuitPath.pushOff(yaw, f.staggerTicks)
+                                : Vec3.directionFromRotation(0, yaw).scale(1.1).add(0, .57, 0);
+                        departure = departure.add(step);
+                        if (t == 78 && (departure.z < 2 || departure.y < 1))
+                            throw new AssertionError("Missing forward push-off " + departure);
+                    }
+                    Vec3 pos = new Vec3(13 * (Math.cos(bank) - 1), y,
+                            t < 0 ? 13 * Math.sin(bank) : z).add(departure);
+                    if (client)
+                        f.advanceClient(pos, yaw, t + 41, 0, -500, ground, posture);
+                    else
+                        f.stepServerOnly(pos, yaw, t + 41, 0, -500, ground, posture, yaw, null);
+                    if (t < 10)
+                        continue;
+                    if (t >= 71) {
+                        for (int k = 0; k < links.length; k++) {
+                            int i = links[k];
+                            double gap = f.worldLink(f.solvedOrigin(), i).y - Flight.WORLD_RAD[i] * scale - 111;
+                            if (gap > 1.5 && lifted[k] == 0)
+                                lifted[k] = t;
+                        }
+                    }
+                    for (int i = 0; i < Flight.LINKS; i++) {
+                        double h = f.worldLink(f.solvedOrigin(), i).y - Flight.WORLD_RAD[i] * scale - 111;
+                        if (!Double.isFinite(h) || h < -.05 || t == 65 && i > 8 && h > 1.4)
+                            throw new AssertionError("Stagger clearance=" + h + " tick=" + t + " link=" + i + " client=" + client);
+                        if (i == 18 && h < 1 && chestDown < 0) chestDown = t;
+                        if (i == 74 && h < 1 && tailDown < 0) tailDown = t;
+                        if (t >= 25 && t <= 68 && i >= 14) {
+                            Vector3f a = new Vector3f(f.now[i - 1]).sub(f.now[i - 2]).normalize();
+                            Vector3f b = new Vector3f(f.now[i]).sub(f.now[i - 1]).normalize();
+                            if (a.dot(b) < (t >= 48 ? .94f : .60f))
+                                throw new AssertionError("Landing kink at tick=" + t + " link=" + i + " client=" + client
+                                        + " cos=" + a.dot(b) + " height=" + h);
+                        }
+                        if (t >= 60 && i >= 9) {
+                            Vector3f front = new Vector3f(f.now[i - 4]).sub(f.now[i - 8]).normalize();
+                            Vector3f back = new Vector3f(f.now[i]).sub(f.now[i - 4]).normalize();
+                            if (front.dot(back) < 0)
+                                throw new AssertionError("Takeoff fold at tick=" + t + " link=" + i + " client=" + client);
+                        }
+                        if (i == 18 && t == 100 && h < 4)
+                            throw new AssertionError("Chest stayed pinned during takeoff");
+                    }
+                    // Reproduce a compressed fan on the ground. Each hinge is legal,
+                    // but the accumulated turn can feed a loop into the takeoff trail.
+                    if (scale == Flight.ASCENDED && t == 37) {
+                        Vector3f dir = new Vector3f(f.now[61]).sub(f.now[60]);
+                        dir.y = 0;
+                        dir.normalize();
+                        for (int i = 62; i < Flight.LINKS; i++)
+                            f.now[i].set(f.now[i - 1]).fma(Flight.length[i], dir.rotateY(.19f));
+                    }
+                    if (t == 65 && new Vector3f(f.now[87]).sub(f.now[60])
+                            .dot(new Vector3f(f.now[60]).sub(f.now[56])) <= 0)
+                        throw new AssertionError("Tail remained folded across the hips before lift-off");
+                }
+                if (chestDown < 0 || tailDown <= chestDown || !f.landingData().isEmpty())
+                    throw new AssertionError("Stagger touchdown order " + chestDown + "/" + tailDown);
+                if (lifted[0] == 0 || lifted[1] - lifted[0] < 3 || lifted[2] - lifted[0] < 8
+                        || lifted[3] - lifted[0] < 18 || lifted[3] - lifted[0] > 31 || lifted[3] <= lifted[2])
+                    throw new AssertionError("Takeoff sequence " + java.util.Arrays.toString(lifted)
+                            + " client=" + client + " scale=" + scale);
+            }
+        }
+    }
+
+    @Test
     void testTerraceLanding() {
         for (float scale : new float[] { Flight.STANDARD, Flight.ASCENDED }) {
             FlightCollider.Collider terrace = new FlightCollider.Collider() {
@@ -2083,6 +2500,60 @@ final class FlightTest {
                 System.out.println(detail);
             }
         }
+    }
+
+    @Test
+    void fallenSpineSlidesBetweenBrokenPillars() {
+        // Reduced from the 64/88 court landing. Keep the high blocks along the return arc.
+        float scale = Flight.ASCENDED;
+        int[][] pillars = {{-10, 19, 114}, {-7, 26, 115}, {-5, 14, 114}, {-4, 16, 116}, {0, 11, 113},
+                {3, 10, 116}, {4, 17, 114}, {4, 30, 115}, {5, 14, 114}, {7, 15, 114}, {8, 26, 113},
+                {10, 14, 114}, {11, 22, 113}, {12, 18, 113}, {13, 26, 113}};
+        FlightCollider.Collider court = new FlightCollider.Collider() {
+            public double smoothGroundY(double x, double z, double y) {
+                return 110. / scale;
+            }
+
+            public boolean resolve(double x, double y, double z, float r, Vector3f out) {
+                out.zero();
+                for (int[] block : pillars) {
+                    double dx = x * scale - Math.clamp(x * scale, block[0], block[0] + 1);
+                    double dz = z * scale - Math.clamp(z * scale, block[1], block[1] + 1);
+                    double dy = Math.max(0, y * scale - block[2]);
+                    double d = Math.sqrt(dx * dx + dy * dy + dz * dz);
+                    if (d > 0 && d < r * scale) {
+                        out.set(dx, dy, dz).mul((float) (r / d - 1 / scale));
+                        return true;
+                    }
+                }
+                return false;
+            }
+        };
+        Flight f = new Flight(scale);
+        f.support(111);
+        f.duel(true);
+        Vec3 offset = new Vec3(2.41, 0, 3.40);
+        Vec3 head = offset.add(.5, 111, 22.5);
+        float heading = 92, yaw = Flight.courtYaw(offset, heading);
+        f.courtCourse(offset, yaw, new Vec3(2.34, 0, -4.97));
+        for (int t = 1; t <= Presentation.REST_TICK; t++) {
+            f.collapse(t);
+            heading += Math.clamp((float) Math.IEEEremainder(yaw - heading, 360), -7f, 7f);
+            Vec3 p = head.add(-1.4, 0, -16.28).lerp(head, Math.min(1, t / 14.))
+                    .add(0, Math.max(0, 9 - .045 * t * t), 0);
+            f.stepServerOnly(p, heading, t, 0, -500, court, 2, heading, null);
+        }
+        int grounded = 0;
+        double shortest = 100;
+        for (int i = 0; i < Flight.LINKS; i++) {
+            Vec3 p = f.worldLink(head, i);
+            if (p.y - Flight.WORLD_RAD[i] * scale - 110 < 1.5)
+                grounded++;
+            if (i >= 10)
+                shortest = Math.min(shortest, p.distanceTo(f.worldLink(head, i - 10)));
+        }
+        if (grounded < 82 || shortest < 5)
+            throw new AssertionError("Fallen spine grounded=" + grounded + " shortest ten-link chord=" + shortest);
     }
 
     @Test

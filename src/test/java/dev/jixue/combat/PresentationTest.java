@@ -7,6 +7,28 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 final class PresentationTest {
     @Test
+    void heavyAudioLeadsEachImpactOnceAndLeavesOrdinaryPassesQuiet() {
+        for (Move move : Move.values()) {
+            int cues = 0;
+            for (int t = -80; t < move.duration(); t++)
+                if (Presentation.heavyWarning(move, Battle.Link.OPEN, t))
+                    cues++;
+            assertTrue(cues == switch (move) {
+            case WAVE -> 2;
+            case ECLIPSE, SKYFALL -> 1;
+            default -> 0;
+            });
+        }
+        assertTrue(Presentation.heavyWarning(Move.WAVE, Battle.Link.DUEL, -12));
+        assertTrue(Presentation.heavyWarning(Move.WAVE, Battle.Link.OPEN, Battle.SECOND_CLAW - 12));
+        assertTrue(Presentation.heavyWarning(Move.ECLIPSE, Battle.Link.STORM, Battle.SLAM - 12));
+        assertTrue(Presentation.heavyWarning(Move.SKYFALL, Battle.Link.OPEN, Battle.SKY_IMPACT - 12));
+        assertTrue(Presentation.heavyWarning(Move.TAIL, Battle.Link.HEAVY, Battle.TAIL_IMPACT - 12));
+        assertTrue(Presentation.heavyWarning(Move.DASH, Battle.Link.HEAVY, -12));
+        assertTrue(Presentation.heavyWarning(Move.THUNDER, Battle.Link.HEAVY, -12));
+    }
+
+    @Test
     void sinewPullAndRecoil() {
         assertTrue(Presentation.sinewPull(0, 120) == 0 && Presentation.sinewPull(-2, 120) == 0);
         assertTrue(Presentation.sinewPull(9, 35) < 100 && Presentation.sinewPull(3.99, 120) < 100);

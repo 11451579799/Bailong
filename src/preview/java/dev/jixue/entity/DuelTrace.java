@@ -356,7 +356,7 @@ public final class DuelTrace {
                 mc.options.keySprint.setDown(go);
                 if (player.onGround() && d.tickCount - lastUse > 3
                         && mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit
-                        && hit.getEntity() instanceof DragonPart part && part.isPartOf(d) && part.slot() <= 9
+                        && hit.getEntity() instanceof DragonPart part && part.isPartOf(d) && part.slot() >= 2 && part.slot() <= 9
                         && player.level().getBlockState(player.blockPosition().below())
                                 .is(net.minecraft.world.level.block.Blocks.SNOW_BLOCK)) {
                     mc.options.keyUp.setDown(false);
@@ -489,6 +489,107 @@ public final class DuelTrace {
             throw new IllegalStateException("Incomplete landing sequence, contacts=" + impacts);
     }
 
+    // Feed a reproducible circular route to the live director. Stage HP and horn
+    // state separately, then use the regular climbing and execution paths.
+    public static void testPressure(net.minecraft.server.MinecraftServer server, ServerPlayer player, BlockPos altar)
+            throws Exception {
+        var boss = server.submit(() -> {
+            var d = dragon(player, altar);
+            d.setHealth(d.getMaxHealth() * .60F);
+            return d;
+        }).get();
+        class Lap {
+            int start, last, wind, passive;
+            Vec3 locked;
+            Battle.Move lastMove;
+            final StringBuilder moves = new StringBuilder();
+
+            boolean advance() {
+                if (!boss.isAlive() || !player.isAlive())
+                    throw new IllegalStateException("Lost participant");
+                if (boss.visualPhase() != 2 || boss.inRite() || last == boss.tickCount)
+                    return false;
+                last = boss.tickCount;
+                if (start == 0)
+                    start = last;
+                double a = (last - start) * .022;
+                player.teleportTo(boss.home.x + 12 * Math.cos(a), 111, boss.home.z + 12 * Math.sin(a));
+                if (boss.canMount())
+                    throw new IllegalStateException("Free mount while circling at " + (last - start));
+                if (boss.chain.director.passiveOrbit() && passive == 0) {
+                    passive = last - start;
+                    if (passive < 80)
+                        throw new IllegalStateException("Early intercept at " + passive);
+                }
+                var move = Battle.Move.fromCast(boss.casting());
+                if (move != lastMove && move != null)
+                    moves.append(last - start).append('/').append(move).append('@')
+                            .append(Math.round(player.position().subtract(boss.position()).horizontalDistance())).append(' ');
+                lastMove = move;
+                if (boss.chain.step() != Battle.Link.INTERCEPT || move != Battle.Move.DASH)
+                    return false;
+                if (boss.clock() < 0) {
+                    Vec3 mark = boss.castOrigin().add(boss.sigils(0).getFirst());
+                    if (locked == null)
+                        locked = mark;
+                    if (locked.distanceToSqr(mark) > .01)
+                        throw new IllegalStateException("Lane followed the player after lock");
+                    wind = Math.max(wind, -boss.clock());
+                    return false;
+                }
+                if (passive == 0 || wind < 22)
+                    throw new IllegalStateException("Unannounced intercept " + wind);
+                if (boss.clock() < 10)
+                    return false;
+                Vec3 axis = Vec3.directionFromRotation(0, boss.aim());
+                double miss = player.position().subtract(locked.subtract(axis.scale(3))).horizontalDistance();
+                if (miss > 2.2 || last - start - passive > 300)
+                    throw new IllegalStateException("Late or off-route interception " + moves + " miss=" + miss
+                            + " passive=" + passive + " wake=" + (last - start));
+                System.out.printf("DUEL_PASS orbit passive=%d wake=%d wind=%d miss=%.2f freeMount=false moves=%s%n",
+                        passive, last - start, wind, miss, moves);
+                boss.sync.horns = CombatMechanics.BOTH_HORNS;
+                boss.setHealth(boss.getMaxHealth() * Battle.WARD_FRACTION);
+                return true;
+            }
+        }
+        var lap = new Lap();
+        long deadline = System.nanoTime() + 70_000_000_000L;
+        while (!server.submit(lap::advance).get()) {
+            if (System.nanoTime() > deadline)
+                throw new IllegalStateException("No intercept, recognition tick=" + lap.passive + " moves=" + lap.moves);
+            Thread.sleep(25);
+        }
+        while (!server.submit(() -> boss.warded() && !boss.inRite()).get()) {
+            if (System.nanoTime() > deadline + 25_000_000_000L)
+                throw new IllegalStateException("Ward never appeared");
+            Thread.sleep(50);
+        }
+        server.submit(() -> breakStance(player, altar)).get();
+        Thread.sleep(1250);
+        server.submit(() -> {
+            if (!boss.warded() || !boss.canMount(player) || !boss.reverseScale())
+                throw new IllegalStateException("No reverse scale window " + move(boss));
+            mount(player, boss);
+        }).get();
+        var mc = net.minecraft.client.Minecraft.getInstance();
+        try {
+            mc.submit(() -> mc.options.keyUp.setDown(true)).get();
+            Thread.sleep(1820);
+            if (!server.submit(() -> boss.warded() && boss.carryingRider()).get())
+                throw new IllegalStateException("Premature ward bypass or lost rider");
+            mc.submit(() -> net.minecraft.client.KeyMapping.click(mc.options.keyAttack.getDefaultKey())).get();
+            Thread.sleep(300);
+            server.submit(() -> {
+                if (!boss.isAlive() || !boss.lastStand() || !boss.reverseScale() || boss.carryingRider() || boss.canMount())
+                    throw new IllegalStateException("Reverse scale did not lead into the duel " + move(boss));
+                System.out.println("DUEL_PASS ward=reverse_scale freshSwing=true protectedFirstBeat=true");
+            }).get();
+        } finally {
+            mc.submit(() -> mc.options.keyUp.setDown(false)).get();
+        }
+    }
+
     public static void testClimb(net.minecraft.server.MinecraftServer server, ServerPlayer player, BlockPos altar)
             throws Exception {
         WhiteDragon boss = server.submit(() -> {
@@ -596,7 +697,7 @@ public final class DuelTrace {
         var decoy = server.submit(() -> player.level().getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class,
                 player.getBoundingBox().move(0, 28, 0).inflate(1), e -> e != d && d.validTarget(e)).getFirst()).get();
         class Trial {
-            int start, last, near, airborne, low, openings, lastPass, longest, run, maxRun, samples, contested;
+            int start, last, near, airborne, peak, low, openings, lastPass, longest, run, maxRun, samples, contested;
             double height;
             final StringBuilder moves = new StringBuilder();
 
@@ -620,8 +721,11 @@ public final class DuelTrace {
                 previous = cast;
                 double h = d.getY() - altar.getY();
                 height += h;
-                if (h >= 16)
+                // Phase one casts at nine blocks. Sixteen is the crest of its orbit.
+                if (h >= 9)
                     airborne++;
+                if (h >= 16)
+                    peak++;
                 if (h < 8)
                     low++;
                 if (d.distanceToSqr(player) < 100) {
@@ -650,8 +754,8 @@ public final class DuelTrace {
         String result = String.format("air samples=%d mean=%.2f high=%d low=%d close=%d maxClose=%d passes=%d longest=%d %s",
                 trial.samples, trial.height / trial.samples, trial.airborne, trial.low, trial.near, trial.maxRun,
                 trial.openings, trial.longest, trial.moves);
-        result += " contested=" + trial.contested;
-        if (trial.contested == 0 || trial.samples < 690 || trial.airborne * 2 < trial.samples || trial.low * 3 > trial.samples
+        result += " peak=" + trial.peak + " contested=" + trial.contested;
+        if (trial.contested == 0 || trial.peak == 0 || trial.samples < 690 || trial.airborne * 2 < trial.samples || trial.low * 3 > trial.samples
                 || trial.openings < 2 || trial.longest > 320 || trial.maxRun > 65)
             throw new IllegalStateException(result);
         System.out.println("DUEL_PASS " + result);

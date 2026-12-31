@@ -146,17 +146,30 @@ final class BattleTest {
         c.reset();
         choose(c, 3, null, Move.RING);
         c.finish(false, true, false, false, true);
-        assertTrue(!c.pending() && c.rest(true) == 35);
+        assertTrue(!c.pending() && c.opening() == Battle.Opening.MAJOR && c.rest(true) == 40);
         choose(c, 3, Move.RING, Move.WAVE);
         c.finish(false, false, false, false, true);
-        assertTrue(!c.pending() && c.rest(true) == 23);
+        assertTrue(!c.pending() && c.opening() == Battle.Opening.NONE && c.rest(true) == 16);
         c.reset();
         choose(c, 1, null, Move.TAIL);
         c.finish(false, false, false, false, false);
-        assertTrue(Move.TAIL.duration() - 1 + c.rest(false) == 33);
+        assertTrue(c.opening() == Battle.Opening.NONE && c.rest(false) == 22);
         choose(c, 1, Move.TAIL, Move.RING);
         c.finish(false, false, false, false, false);
         assertTrue(c.gap(false) == 5);
+        // Running clear buys time. Heavy commitments leave a melee opening without automatic boarding.
+        c.reset();
+        for (int i = 0; i < 4; i++)
+            c.director.finish(Move.HAIL, false, false, false);
+        choose(c, 2, null, Move.FROST);
+        c.finish(false, false, false, false, false);
+        assertTrue(!c.pending() && c.opening() == Battle.Opening.NONE && c.rest(false) == 22 && c.rest(true) == 18);
+        assertTrue(choose(c, 2, null, Move.SKYFALL) == Move.SKYFALL);
+        c.finish(false, false, false, false, false);
+        assertTrue(c.opening() == Battle.Opening.MINOR && c.rest(false) == 40 && c.rest(true) == 36);
+        assertTrue(c.challenge() == Move.ECLIPSE);
+        c.finish(false, false, false, false, false);
+        assertTrue(c.opening() == Battle.Opening.MINOR && c.rest(false) == 40 && c.rest(true) == 36);
     }
 
     @Test
@@ -219,7 +232,7 @@ final class BattleTest {
         assertTrue(!c.pending());
         choose(c, 2, Move.FROST, Move.TAIL);
         c.finish(true, true, true, false, false);
-        assertTrue(!c.pending() && c.rest(true) == 35);
+        assertTrue(!c.pending() && c.rest(true) == 40);
         c.reset();
         choose(c, 1, null, Move.TAIL);
         c.finish(true, false, true, false, false);
@@ -267,8 +280,11 @@ final class BattleTest {
         assertTrue(c.pending());
         c.holdStorm();
         assertTrue(!c.pending());
-        assertTrue(Battle.wardHealth(0, 820, false) == 820 * .14F && Battle.wardHealth(0, 820, true) == 0);
-        assertTrue(Battle.wardHealth(0, 1250, false) == 175 && Battle.wardHealth(160, 1000, false) == 160);
+        assertTrue(Battle.wardHealth(0, 820, false, 0) == 820 * .14F && Battle.wardHealth(0, 820, true, 1) == 0);
+        assertTrue(Battle.wardHealth(0, 1250, false, 0) == 175 && Battle.wardHealth(160, 1000, false, 0) == 160);
+        assertTrue(Battle.wardHealth(60, 820, true, 0) == 60);
+        assertTrue(Battle.wardHealth(0, 820, true, 0) == 820 * .04F);
+        assertTrue(Battle.wardHealth(0, 1250, true, 0) == 50);
         assertTrue(Battle.nextPhase(1, .1F) == 2 && Battle.nextPhase(2, .33F) == 3);
         assertTrue(Battle.nextPhase(1, .66F) == 2 && Battle.nextPhase(2, .34F) == 2);
         assertTrue(Battle.lastStand(.14F) && !Battle.lastStand(.141F));
@@ -282,6 +298,8 @@ final class BattleTest {
         for (int beat = 0; beat < 8; beat++) {
             assertTrue(c.duel(duel(3, 9, beat == 0 ? null : duel[(beat - 1) & 3]), beat) == duel[beat & 3]);
             assertTrue(c.windup(true) >= 18 && c.windup(true) <= 32 && c.step() == Battle.Link.DUEL);
+            if (duel[beat & 3] == Move.TAIL)
+                assertTrue(c.windup(true) >= 30);
             c.finish(true, false, false, false, true);
             assertTrue(!c.pending() && c.rest(true) == (beat % 4 == 0 ? 26 : 14));
         }

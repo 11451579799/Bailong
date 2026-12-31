@@ -10,11 +10,12 @@ tp @a 0.5 111 19.5 0 5
 effect give @a minecraft:resistance 120 4 true
 attribute @p minecraft:knockback_resistance base set 1
 gamemode survival @a
+STAGE TARGETS
 execute as @p at @s run jixue boss
 WAIT 3800
-summon minecraft:sheep 0.5 139 19.5 {Tags:["jixue_air_trial"],Silent:1b,NoGravity:1b,NoAI:1b,Invulnerable:1b}
+summon minecraft:villager 0.5 139 19.5 {Tags:["jixue_air_trial"],Silent:1b,NoGravity:1b,NoAI:1b,Invulnerable:1b}
 AIR_TRIAL
-kill @e[type=minecraft:sheep,tag=jixue_air_trial]
+kill @e[type=minecraft:villager,tag=jixue_air_trial]
 gamemode spectator @a
 tp @a 30 122 -14 41 -9
 WAIT 500

@@ -16,7 +16,11 @@ import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.EntityHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 
 /** Isolated client playthrough. Stage health and reset the approach between
@@ -25,7 +29,8 @@ public final class InitiativeTrial {
     private final BlockPos pin;
     private WhiteDragon dragon;
     private int tick = -1, locked, phaseTwo, phaseThree, takeoff, eclipse, shot, lastUse = -100, cuts;
-    private boolean rang, ready, hit, grounded;
+    private boolean rang, ready, hit, grounded, disrupted, staged;
+    private double liftOrigin;
     private double high, columnRise;
     private double innerRange = -1, outerRange = -1;
     private float stormHealth;
@@ -33,6 +38,10 @@ public final class InitiativeTrial {
     private int columnSwing;
     private int releaseCue, releases;
     private Vec3 challengeMark;
+    private int flankTick, headSwing;
+    private float flankHealth;
+    private ItemStack offering;
+    private double diveHeight = Double.POSITIVE_INFINITY;
     private int drawStart, loose, shots, calledAt;
     private int interrupt;
     private int secondOpen, cloudDraw, cloudLoose, cloudArm = -1, cloudHit;
@@ -81,42 +90,91 @@ public final class InitiativeTrial {
             System.out.printf("DUEL_PASS entry tick=%d offset=%.3f separation=%.2f%n", tick, offset, p.distanceToSqr(mark) > 0 ? Math.sqrt(p.distanceToSqr(mark)) : 0);
             locked = tick;
         } else if (phaseTwo == 0) {
-            if (tick - locked > 120)
-                throw new IllegalStateException("No opening after lure " + DuelTrace.move(dragon) + " charged=" + pillar.isCharged());
-            if (dragon.posture() != 1 || !pillar.isCharged())
+            if (move == Battle.Move.DASH && (age == 0 || age == 10))
+                System.out.printf("Lure age=%d root=%s origin=%s lane=%.2f wall=%b pin=%s%n", age,
+                        dragon.position(), dragon.castOrigin(), dragon.sigils(0).getFirst().horizontalDistance(),
+                        dragon.horizontalCollision, pin);
+            if (move == Battle.Move.DASH && age >= 0 && age < Battle.Move.DASH.duration())
+                for (var skull : level.getEntities(ModEntities.PART, dragon.getBoundingBox().inflate(18),
+                        a -> a.isPartOf(dragon) && a.slot() == 1))
+                    diveHeight = Math.min(diveHeight, skull.center().y - (pin.getY() - 1));
+            if (tick - locked > 120 || flankTick != 0 && dragon.posture() != 1)
+                throw new IllegalStateException("No melee after lure " + DuelTrace.move(dragon) + " charged=" + pillar.isCharged()
+                        + " height=" + diveHeight + " dragon=" + dragon.position() + " player=" + p.position() + " swing=" + headSwing);
+            if (flankTick == 0) {
+                if (!dragon.canMount() || dragon.posture() != 1 || !pillar.isCharged())
+                    return false;
+                if (diveHeight > 4)
+                    throw new IllegalStateException("High pylon pass " + diveHeight);
+                Vec3 across = Vec3.directionFromRotation(0, dragon.aim()).yRot((float) Math.PI / 2);
+                if (Math.abs(p.position().subtract(Vec3.atCenterOf(pin)).dot(across)) < 3)
+                    throw new IllegalStateException("Did not dodge the pylon lane");
+                flankTick = tick;
+                flankHealth = dragon.getHealth();
+                offering = p.getMainHandItem().copy();
+                p.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_SWORD));
+            }
+            if (headSwing == 0 || dragon.getHealth() >= flankHealth)
                 return false;
+            p.setItemInHand(InteractionHand.MAIN_HAND, offering);
+            System.out.printf("DUEL_PASS pylon melee tick=%d skullHeight=%.2f damage=%.2f player=%s%n",
+                    tick - flankTick, diveHeight, flankHealth - dragon.getHealth(), p.position());
             phaseTwo = tick;
             System.out.println("DUEL_PASS pylon-charged=true opening=true tick=" + tick);
             dragon.setHealth(dragon.getMaxHealth() * .60f);
         } else if (phaseThree == 0) {
-            if (tick - phaseTwo > 310)
+            if (tick - phaseTwo > Battle.DOME_TICKS + 430)
                 throw new IllegalStateException("Vault failed ready=" + ready + " launch=" + takeoff + " rise=" + high
                         + " charged=" + pillar.isCharged() + " stance=" + dragon.staggerTicks() + " player=" + p.position()
                         + " move=" + DuelTrace.move(dragon));
-            if (!ready && dragon.visualPhase() == 2 && tick - phaseTwo > 62 && dragon.posture() != Flight.ROARING
-                    && dragon.getY() > pin.getY() + 8 && dragon.staggerTicks() == 0) {
+            if (!disrupted && dragon.visualPhase() == 2 && !dragon.inRite()) {
+                dragon.chain.script(Battle.Move.THUNDER);
+                if (move == Battle.Move.THUNDER && age < -5) {
+                    resetApproach(p);
+                    pillar.charge(level, CombatMechanics.PYLON_CHARGE_DURATION);
+                    if (dragon.canMount() || !dragon.usePylon(level, p, pillar) || !pillar.isCharged() || dragon.carryingRider())
+                        throw new IllegalStateException("Vault outside a punish window");
+                    dragon.onOrbRicochetHit(level, p, 7F, dragon.getEyePosition());
+                    disrupted = true;
+                }
+            }
+            if (!ready && disrupted && dragon.canVault() && dragon.getY() > pin.getY() + 8) {
                 resetApproach(p);
+                liftOrigin = p.getY();
                 ready = true;
             }
-            if (ready && takeoff == 0 && p.getY() > pin.getY() + 2 && !pillar.isCharged())
+            if (ready && takeoff == 0 && dragon.carryingRider() && p.getY() > liftOrigin + .8)
                 takeoff = tick;
             if (takeoff == 0)
                 return false;
             high = Math.max(high, p.getY() - pin.getY() + 1);
-            if (dragon.severedHorns() == 0)
+            if (dragon.severedHorns() == 0) {
+                if (tick > takeoff + 4 && !dragon.carryingRider())
+                    throw new IllegalStateException("Lost vault after " + (tick - takeoff) + " ticks, at " + p.position()
+                            + " high=" + high + " charged=" + pillar.isCharged() + " dragon=" + dragon.position()
+                            + " blocks=" + p.level().getBlockStates(p.getBoundingBox().inflate(1, 1.5, 1))
+                            .filter(state -> !state.isAir()).distinct().limit(5).toList());
                 return false;
-            if (dragon.severedHorns() != CombatMechanics.GALE || high < 8)
+            }
+            if (dragon.severedHorns() != CombatMechanics.GALE || high < 8 || pillar.isCharged())
                 throw new IllegalStateException("Wrong horn or no flight mask=" + dragon.severedHorns() + " rise=" + high);
             phaseThree = tick;
+            dragon.chain.script(null);
             System.out.printf("DUEL_PASS vault tick=%d duration=%d rise=%.2f right=true%n", tick, tick - takeoff, high);
             dragon.setHealth(dragon.getMaxHealth() * .29f);
             p.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.BOW));
             p.getInventory().add(new ItemStack(Items.ARROW, 8));
         } else {
-            if (tick - phaseThree > 420)
-                throw new IllegalStateException("No eclipse " + DuelTrace.move(dragon));
-            if (tick == phaseThree + 27)
+            if (eclipse == 0 ? tick - phaseThree > Battle.DOME_TICKS + 300 : tick - eclipse > 210)
+                throw new IllegalStateException("Eclipse timeout " + DuelTrace.move(dragon));
+            if (!staged && tick >= phaseThree + 27) {
+                staged = true;
+                // Stage a level lane for the timed out-and-back, independent of the earlier impact.
+                for (var block : BlockPos.betweenClosed(pin.offset(0, -2, 2), pin.offset(6, 0, 3)))
+                    level.setBlockAndUpdate(block, (block.getY() == pin.getY() - 2 ? Blocks.SNOW_BLOCK : Blocks.AIR)
+                            .defaultBlockState());
                 resetApproach(p);
+            }
             if (eclipse == 0 && move == Battle.Move.ECLIPSE) {
                 eclipse = tick;
                 resetApproach(p);
@@ -236,19 +294,35 @@ public final class InitiativeTrial {
             locked = tick;
             System.out.printf("DUEL_PASS challenge tick=%d called=%d offset=%.2f%n", tick, calledAt, offset);
         } else if (phaseTwo == 0) {
-            if (tick - locked > 110)
-                throw new IllegalStateException("No counter after challenge " + DuelTrace.move(dragon));
-            if (dragon.posture() != 1)
+            if (headSwing > 0 && dragon.getHealth() < flankHealth) {
+                System.out.printf("DUEL_PASS challenge melee tick=%d skullHeight=%.2f damage=%.2f%n",
+                        tick - flankTick, diveHeight, flankHealth - dragon.getHealth());
+                phaseTwo = tick;
+                dragon.setHealth(dragon.getMaxHealth() * .60f);
+                cloudHp = dragon.getHealth();
+                p.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.BOW));
+                p.getInventory().add(new ItemStack(Items.ARROW, 8));
                 return false;
+            }
+            if (tick - locked > 110 || flankTick != 0 && dragon.posture() != 1)
+                throw new IllegalStateException("No melee after challenge " + DuelTrace.move(dragon)
+                        + " swing=" + headSwing);
+            if (move == Battle.Move.DASH && age >= 0 && dragon.posture() == 0)
+                for (var skull : p.level().getEntities(ModEntities.PART, dragon.getBoundingBox().inflate(18),
+                        a -> a.isPartOf(dragon) && a.slot() == 1))
+                    if (skull.center().subtract(challengeMark).horizontalDistance() < 3)
+                        diveHeight = Math.min(diveHeight, skull.center().y - challengeMark.y);
+            if (dragon.posture() != 1 || flankTick != 0)
+                return false;
+            if (diveHeight > 4)
+                throw new IllegalStateException("High pass over call mark " + diveHeight);
             double gap = p.position().subtract(challengeMark).horizontalDistance();
             if (gap < 4)
                 throw new IllegalStateException("Challenge not dodged " + gap);
-            phaseTwo = tick;
+            flankTick = tick;
+            flankHealth = dragon.getHealth();
+            p.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.IRON_SWORD));
             System.out.printf("DUEL_PASS sidestep gap=%.2f opportunity=true%n", gap);
-            dragon.setHealth(dragon.getMaxHealth() * .60f);
-            cloudHp = dragon.getHealth();
-            p.setItemInHand(InteractionHand.MAIN_HAND, new ItemStack(Items.BOW));
-            p.getInventory().add(new ItemStack(Items.ARROW, 8));
         } else if (phaseThree == 0) {
             if (secondOpen == 0 && dragon.visualPhase() == 2 && !dragon.inRite())
                 secondOpen = tick;
@@ -328,12 +402,43 @@ public final class InitiativeTrial {
         return false;
     }
 
+    private void strikeHead(Minecraft mc, WhiteDragon d) {
+        var eye = mc.player.getEyePosition();
+        var head = mc.level.getEntities(ModEntities.PART, d.getBoundingBox().inflate(18),
+                a -> a.isPartOf(d) && a.isWeakpoint()).stream()
+                .min(java.util.Comparator.comparingDouble(a -> a.getBoundingBox().distanceToSqr(eye)));
+        head.ifPresent(a -> look(mc, a.center()));
+        if (tick - flankTick >= 13 && tick - headSwing >= 13 && mc.hitResult instanceof EntityHitResult h
+                && h.getEntity() instanceof DragonPart part && part.isPartOf(d) && part.isWeakpoint()) {
+            headSwing = tick;
+            KeyMapping.click(mc.options.keyAttack.getDefaultKey());
+        }
+    }
+
     private void challengeFrame(Minecraft mc, WhiteDragon d) {
         mc.options.keyUp.setDown(false);
         mc.options.keyDown.setDown(false);
+        // Dodge against the recovery turn. No movement assistance once the pass ends.
+        mc.options.keyLeft.setDown(locked != 0 && flankTick == 0 && tick - locked < 29);
+        if (flankTick != 0 && phaseTwo == 0) {
+            strikeHead(mc, d);
+            return;
+        }
         if (phaseTwo != 0 && phaseThree == 0 && d.visualPhase() == 2) {
             mc.options.keyRight.setDown(false);
             if (cloudDraw == 0) {
+                // Skyfall only exposes the head on a miss. Run beyond the last
+                // shockwave while its centre is locked, then draw from the flank.
+                if (Battle.Move.fromCast(d.casting()) == Battle.Move.SKYFALL && d.clock() < Battle.SKY_IMPACT) {
+                    Vec3 lane = d.castOrigin().subtract(Vec3.atCenterOf(d.stormCenter())).horizontal();
+                    if (lane.lengthSqr() < 1)
+                        lane = new Vec3(1, 0, 0);
+                    look(mc, mc.player.getEyePosition().add(lane));
+                    mc.options.keyUp.setDown(true);
+                    mc.options.keySprint.setDown(true);
+                    return;
+                }
+                mc.options.keySprint.setDown(false);
                 // Clouds are interactive after the dome. Time the arrow so it reaches
                 // the bank in the recovery following the opening skyfall.
                 look(mc, d.getEyePosition());
@@ -408,7 +513,6 @@ public final class InitiativeTrial {
             challengeMark = mc.player.position();
             KeyMapping.click(mc.options.keyAttack.getDefaultKey());
         }
-        mc.options.keyRight.setDown(locked != 0 && tick - locked < 29);
     }
 
     private int cloudSpoke;
@@ -423,13 +527,17 @@ public final class InitiativeTrial {
             double best = -1;
             for (int i = 0; i < StormBanks.ARMS; i++) {
                 Vec3 target = center.add(sky.block(i, 2).base());
-                if (sky.spoke(i) % 3 == 0 || d.distanceToSqr(target) < best)
+                if (sky.spoke(i) % 3 == 0 || d.distanceToSqr(target) < best
+                        || mc.level.clip(new ClipContext(mc.player.getEyePosition(), target.add(0, 8, 0),
+                                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, mc.player)).getType() != HitResult.Type.MISS)
                     continue;
                 cloudArm = i;
                 cloudSpoke = sky.spoke(i);
                 best = d.distanceToSqr(target);
             }
         }
+        if (cloudArm < 0)
+            throw new IllegalStateException("No visible cloud bank from " + mc.player.position());
         look(mc, center.add(sky.block(cloudArm, 2).base()).add(0, 8, 0));
     }
 
@@ -460,6 +568,14 @@ public final class InitiativeTrial {
             ring(mc);
         if (dragon == null || !(mc.level.getEntity(dragon.getId()) instanceof WhiteDragon d))
             return;
+        if (locked != 0 && phaseTwo == 0) {
+            mc.options.keyRight.setDown(tick - locked < 21);
+            if (flankTick != 0)
+                strikeHead(mc, d);
+            else
+                mc.player.setYRot(d.aim());
+            return;
+        }
         boolean riding = takeoff > 0 && phaseThree == 0;
         mc.options.keyUp.setDown(riding);
         mc.options.keyRight.setDown(riding);
@@ -502,6 +618,8 @@ public final class InitiativeTrial {
     }
 
     public void reset(Minecraft mc) {
+        mc.options.keySprint.setDown(false);
+        mc.options.keyLeft.setDown(false);
         mc.options.keyShift.setDown(false);
         mc.options.keyJump.setDown(false);
         mc.options.keyUp.setDown(false);

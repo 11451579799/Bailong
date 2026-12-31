@@ -5,12 +5,12 @@ import static dev.jixue.math.Easing.smoother;
 
 import dev.jixue.combat.Battle.Move;
 import dev.jixue.combat.CombatMechanics;
-import dev.jixue.entity.WhiteDragon;
 import java.io.*;
 import java.util.ArrayList;
 import java.util.List;
 import net.minecraft.core.BlockPos;
 import net.minecraft.util.Mth;
+import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.Level;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
@@ -377,6 +377,7 @@ public final class Flight {
     // bank, never the choice between a flying spine and a folded idle mesh.
     final Vector3f[] course = newVecArr();
     final float[] sweepFrom = new float[LINKS];
+    int sweepHand = 1;
     boolean sweepRecovering;
     // Sample slightly ahead on bends so the chest rounds a corner instead of
     // folding over it. Restore the physical segment scale in the guide.
@@ -397,6 +398,7 @@ public final class Flight {
     Vec3 watchedEye;
     final Spring1D windSpring = new Spring1D();
     final Spring1D staggerSpring = new Spring1D();
+    final Spring1D neckLowering = new Spring1D();
     final Spring1D roarSpring = new Spring1D();
     final Spring1D ceremonySpring = new Spring1D();
     final Spring1D[] strides = { new Spring1D(), new Spring1D(), new Spring1D(), new Spring1D() };
@@ -415,7 +417,7 @@ public final class Flight {
             lastRingUp[i] = new Vector3f(0, 1, 0);
     }
     float flutterPhase;
-    Quaternionf maneFollow;
+    Quaternionf maneFollow, whiskerFollow;
     final Quaternionf[] fanFollow = new Quaternionf[TIP - TRAIN + 1];
 
     // Damped absolute orientation, converted back to a small world-space
@@ -501,11 +503,11 @@ public final class Flight {
     float localClock = -500f, prevLocalClock = -500f, windTotal = 40f;
     int lastCastId;
     float transitionAge, launchAge;
-    final Vector3f[] entryDir = new Vector3f[LINKS];
+    final Vector3f[] entryDir = newVecArr();
     float floor = -1e4f;
     float flightPlane = Float.NEGATIVE_INFINITY;
-    boolean duel;
-    int collapseTicks;
+    boolean duel, lowPass;
+    int collapseTicks, staggerTicks;
     float[] fallTurns;
     private String appliedLanding = "";
     float[] restingDrop;
@@ -623,13 +625,13 @@ public final class Flight {
             if (radius > 1) {
                 // Start the bend before reaching the winning player. Make
                 // room on their side without pushing the far side off court.
-                if (distance > 5 && distance < 17) {
+                if (distance > 2 && distance < 17) {
                     double aheadX = x + Math.sin(turn) * 3, aheadZ = z - Math.cos(turn) * 3;
                     double facing = (witness.x * aheadX + witness.z * aheadZ)
                             / (distance * Math.max(1, Math.hypot(aheadX, aheadZ)));
                     double ease = smooth((float) ((facing - .25) / .67));
-                    double lane = distance < 9 ? Math.max(target, Math.min(12.4, distance + 4.4))
-                            : Math.min(target, Math.max(6.3, distance - 4.7));
+                    double lane = distance < 9 ? Math.max(target, Math.min(12.5, distance + 5.6))
+                            : Math.min(target, Math.max(6.3, distance - 5.4));
                     target += (lane - target) * ease;
                 }
                 double out = Math.clamp(.29 * (target - radius), -.85, 1.15);
@@ -645,9 +647,10 @@ public final class Flight {
     // Preserve the heading of each bend as weight transfers to the ground. A
     // vertical dive has no reliable horizontal tangent, so carry the preceding
     // bend through that section instead of folding the neck back on itself.
-    void landingCourse(Vector3f[] joints, float yaw) {
-        fallTurns = new float[LINKS];
-        float turn = -yaw;
+    static float[] landingCourse(Vector3f[] joints, float yaw) {
+        float[] turns = new float[LINKS];
+        // Back from the skull is (sin(yaw), -cos(yaw)), even on a vertical dive.
+        float turn = yaw;
         for (int i = 1; i < LINKS; i++) {
             int a = Math.max(0, i - 4), b = Math.min(LINKS - 1, i + 4);
             float x = joints[b].x - joints[a].x, z = joints[b].z - joints[a].z;
@@ -655,12 +658,13 @@ public final class Flight {
                 float diff = (float) Math.IEEEremainder(Math.atan2(x, -z) - turn, 2 * Math.PI);
                 turn += Math.clamp(diff, -.105f, .105f);
             }
-            fallTurns[i] = turn;
+            turns[i] = turn;
         }
+        return turns;
     }
     private FlightCollider.LevelCollider cachedCollider;
     private Level cachedLevel;
-    WhiteDragon serverDragon;
+    FlightHost serverHost;
     Pose old, pose;
     Pose[] poseRing;
     int poseRingIdx;
@@ -911,6 +915,13 @@ public final class Flight {
                 double pbDot = (prevBack.x * headFwd.x + prevBack.y * headFwd.y + prevBack.z * headFwd.z)
                         / Math.sqrt(pb2);
                 if (pbDot > 0.70) {
+                    // A glance or a tight bank can face the previous sample.
+                    // Continue from the actual curved body on a moving reversal.
+                    if (duel && now != null && p.distanceToSqr(trace[first]) < 49) {
+                        if (p.distanceToSqr(trace[first]) > .04)
+                            seedTrail(p);
+                        return;
+                    }
                     count = 1;
                     travelLength = 0;
                     trace[first] = p;
@@ -927,7 +938,9 @@ public final class Flight {
             double mvDot = (mv.x * headFwd.x + mv.y * headFwd.y + mv.z * headFwd.z) / mvLen;
             if (mvDot < -0.18) {
                 // Only wipe the breadcrumb history on genuine major reversal/teleport, never transient side-slip.
-                if ((mvDot < -0.78 && mvLen > 0.65) || d2 > 49.0) {
+                if (duel && now != null && d2 <= 49 && mvLen > .65) {
+                    seedTrail(p);
+                } else if ((mvDot < -0.78 && mvLen > 0.65) || d2 > 49.0) {
                     count = 1;
                     travelLength = 0;
                     trace[first] = p;
@@ -1064,13 +1077,18 @@ public final class Flight {
                         old.rotateY(Math.copySign(.095f * dt, side));
                 } else
                     old.lerp(want, blend).normalize();
+                // In a tight duel the old trail may cut through the new one.
+                // Fair the guide, never the solved joints or their velocities.
+                // Leave the six socket links free to aim during lift-off.
+                if (duel && i > 6)
+                    limitDirection(old, course[i - 1], .997f);
             }
         }
     }
 
-    // Once the tail passes the strike line, its actual arc becomes the new
-    // trail. Replaying the old trail backwards would whip it across the arena twice.
-    void carrySweep(Vec3 origin) {
+    // Start a new trail along the solved spine after a sweep or grounded break.
+    // Replaying the old path backwards would whip the tail across the arena twice.
+    void seedTrail(Vec3 origin) {
         first = 0;
         count = LINKS;
         trace[0] = origin;
@@ -1079,29 +1097,31 @@ public final class Flight {
             trace[i] = trace[i - 1].add(course[i].x * length[i] * TRAIL_SCALE,
                     course[i].y * length[i] * TRAIL_SCALE, course[i].z * length[i] * TRAIL_SCALE);
         }
-        sweepRecovering = true;
         travelLength = arc[LINKS - 1];
     }
 
-    /** Throw a wide, mostly horizontal C around the marked sector. Unroll the
-     * initial heading along arc length so the tip never takes a shortcut across
-     * the chest when its target crosses 180 degrees. */
-    void sweepCourse(int i, float u, float clk, Vector3f dir, float yaw) {
-        float load = smoother((clk + 36f - 5f * u) / (27f - 4f * u));
+    float sweepGather(float clk) {
+        float wind = Math.min(windTotal, 38f);
+        float gather = Math.min(26f, Math.max(1f, wind - 10f));
+        return smoother((clk + wind) / gather);
+    }
+
+    // Strike along a wide horizontal arc. The fan releases after the hips.
+    void sweepCourse(int i, float u, float clk, float load, Vector3f dir, float yaw) {
         float release = smoother((32f - clk - 5f * (1f - u)) / 23f);
-        float weight = load * smooth((u - .012f) / .105f);
+        float weight = load * smooth(u / .17f);
         if (weight <= 0f || release <= 0f)
             return;
-        float through = smoother((clk + 10f - 3f * u) / 13f);
+        float through = smoother((clk + 11f - 4f * u) / 13f);
         float start = .91f + .39f * through, shoulder = 1.27f + .47f * through;
         float waist = 3.39f + 1.06f * through, tip = 4.07f + .82f * through;
         float target = u < .25f ? start + (shoulder - start) * u * 4
                 : u < .65f ? shoulder + (waist - shoulder) * (u - .25f) / .40f
                         : waist + (tip - waist) * (u - .65f) / .35f;
-        float a = sweepFrom[i] + weight * (target - sweepFrom[i]);
+        float a = sweepFrom[i] + weight * (sweepHand * target - sweepFrom[i]);
         float pitch = .09f * (float) Math.cos(6.28f * u) - .165f * smooth((u - .35f) / .5f);
         sweepDir.set((float) Math.sin(a), pitch, -(float) Math.cos(a)).rotateY(-yaw).normalize();
-        float blend = release * smooth(weight / .26f);
+        float blend = release * smooth(weight / .36f);
         dir.lerp(sweepDir, blend);
         if (dir.lengthSquared() < 1e-6f)
             dir.set(sweepDir);
@@ -1159,7 +1179,7 @@ public final class Flight {
     int descent = -1;
     float descentYaw;
 
-    private void updateContext(WhiteDragon d) {
+    private <T extends LivingEntity & FlightHost> void updateContext(T d) {
         int arrival = d.arrivalAge();
         // Hand off the actual curved spine to the same travelling transition
         // used for interrupted attacks. The head can bank before the waist.
@@ -1182,6 +1202,9 @@ public final class Flight {
         floor = (float) ((d.floor() - d.getY()) / scale - RENDER_Y_OFFSET);
         support(d.support());
         duel(d.lastStand());
+        lowPass = d.lowPass() && d.deathTime == 0;
+        sweepHand = d.sweepHand();
+        staggerTicks = d.staggerTicks();
         collapse(d.deathTime);
         if (d.deathTime > 0)
             applyLanding(d.landingData());
@@ -1193,20 +1216,20 @@ public final class Flight {
         }
     }
 
-    public void stepServer(WhiteDragon d) {
+    public <T extends LivingEntity & FlightHost> void stepServer(T d) {
         updateContext(d);
-        serverDragon = d;
+        serverHost = d;
         try {
             stepServerOnly(d.position(), d.heading(), d.tickCount, d.casting(), d.clock(), cachedCollider, d.posture(),
                     d.aim(), d.watchedEye());
         } finally {
-            serverDragon = null;
+            serverHost = null;
         }
     }
 
     // Continue the falling spine without clearing terrain or assembling the
     // render mesh each tick. Only the final, grounded pose needs its limbs.
-    public Touchdown settleServer(WhiteDragon d) {
+    public <T extends LivingEntity & FlightHost> Touchdown settleServer(T d) {
         updateContext(d);
         stepServerOnly(d.position(), d.heading(), d.tickCount, 0, -500, cachedCollider, 2, d.heading(), null);
         return touchdown(cachedCollider);
@@ -1249,7 +1272,7 @@ public final class Flight {
 
     // Simulate exactly once per client tick, including while off camera. Never drop time
     // when a render frame spans multiple ticks, or run physics twice for a second view.
-    public void clientTickFallback(WhiteDragon d) {
+    public <T extends LivingEntity & FlightHost> void clientTickFallback(T d) {
         if (shots[3] != null && simulatedTick == d.tickCount)
             return;
         updateContext(d);
@@ -1328,7 +1351,7 @@ public final class Flight {
         lastSubRawYaw = yaw;
     }
 
-    public RenderFrame renderFrame(WhiteDragon d, float partialTick) {
+    public <T extends LivingEntity & FlightHost> RenderFrame renderFrame(T d, float partialTick) {
         clientTickFallback(d);
         float t = Math.clamp(partialTick, 0f, 1f);
         if (lastRenderResult != null && t == sampledPartial)
@@ -1383,19 +1406,65 @@ public final class Flight {
         return a.distanceSquared(b) < span * span;
     }
 
-    private void fitFold(Vector3f[] centers) {
-        for (int i = 2; i < LINKS; i++) {
-            if (!folded(i, centers[segment[i]], centers[segment[i - 2]]))
-                continue;
-            for (int j = 0; j < LINKS; j++)
-                midSpine[j].set(centers[segment[j]]);
-            fitSpine();
-            for (int j = 0; j < LINKS; j++)
-                midSpine[j].sub(centers[segment[j]]);
-            for (int part = 0; part < PARTS; part++)
-                centers[part].add(midSpine[attach[part]]);
-            return;
+    // A short U can close at the Hermite midpoint even with legal individual
+    // joints at both ends. Check the chord across the bend in model space.
+    private static float clearance(int i, int j) {
+        return switch (i - j) {
+            case 4 -> .76f * (arc[i] - arc[j]);
+            case 6 -> .58f * (arc[i] - arc[j]);
+            case 8 -> Math.max(selfMinDist(j, i), .43f * (arc[i] - arc[j]));
+            default -> BODY_RAD[i] + BODY_RAD[j] + .075f;
+        };
+    }
+
+    // Radii and bind lengths are immutable. Build lazily after rig setup,
+    // sharing one triangular table across all dragons and interpolation passes.
+    private static final class FoldLimits {
+        static final float[][] squared = new float[LINKS][];
+        static {
+            for (int i = 0; i < LINKS; i++) {
+                float[] row = squared[i] = new float[Math.max(0, i - 3)];
+                for (int j = 0; j < row.length; j++) {
+                    float span = clearance(i, j);
+                    row[j] = span * span;
+                }
+            }
         }
+    }
+
+    // A dash can also bring the fan all the way back to the head. Check
+    // separated rings at the substep knots as well as between them.
+    private boolean intersects(int i, boolean resolve) {
+        Vector3f p = midSpine[i];
+        float[] limits = FoldLimits.squared[i];
+        boolean found = false;
+        // Neighbouring rings share a skin. Use chords at four and six
+        // links to catch a folded tip without forcing adjacent rings apart.
+        for (int j = i - 4; j >= 0; j -= i - j < 8 ? 2 : 1) {
+            if (p.distanceSquared(midSpine[j]) < limits[j]) {
+                if (!resolve)
+                    return true;
+                fitSpan(j, i, clearance(i, j));
+                found = true;
+            }
+        }
+        return found;
+    }
+
+    void fitFold(Vector3f[] centers) {
+        boolean refit = false;
+        for (int i = 0; i < LINKS; i++) {
+            midSpine[i].set(centers[segment[i]]);
+            if (!refit && i > 1)
+                refit = folded(i, midSpine[i], midSpine[i - 2]) || intersects(i, false);
+        }
+        if (!refit)
+            return;
+        fitSpine();
+        for (int j = 0; j < LINKS; j++)
+            midSpine[j].sub(centers[segment[j]]);
+        for (int part = 0; part < PARTS; part++)
+            centers[part].add(midSpine[attach[part]]);
     }
 
     // Fit a compressed Hermite chord once per substep, never per draw.
@@ -1406,7 +1475,8 @@ public final class Flight {
                     .fma(.125f, a.tangent[j]).fma(-.125f, b.tangent[j]);
             if (i > 0) {
                 float d2 = p.distanceSquared(midSpine[i-1]), l2 = length[i] * length[i];
-                if (d2 < .85f * l2 || d2 > 1.16f * l2 || i > 1 && folded(i, p, midSpine[i - 2]))
+                if (d2 < .85f * l2 || d2 > 1.16f * l2 || i > 1 && folded(i, p, midSpine[i - 2])
+                        || !b.refit && intersects(i, false))
                     b.refit = true;
             }
         }
@@ -1422,13 +1492,14 @@ public final class Flight {
     }
 
     private void fitSpine() {
-        for (int pass = 0; pass < 8; pass++) {
+        for (int pass = 0; pass < 10; pass++) {
             for (int i = 1; i < LINKS; i++) {
                 if (i > 1) {
-                    float minSpan = .84f * (length[i] + length[i-1]);
+                    float minSpan = .87f * (length[i] + length[i-1]);
                     if (midSpine[i].distanceSquared(midSpine[i-2]) < minSpan * minSpan)
                         fitSpan(i-2, i, minSpan);
                 }
+                intersects(i, true);
                 fitSpan(i-1, i, length[i]);
             }
         }
@@ -1438,8 +1509,10 @@ public final class Flight {
         Vector3f a = midSpine[from], b = midSpine[to];
         Vector3f d = sDelta.set(b).sub(a);
         float distance = d.length();
-        if (distance < 1e-6f)
-            return;
+        if (distance < 1e-6f) {
+            d.set(0, 1e-6f, 0);
+            distance = 1e-6f;
+        }
         d.mul((1 - span / distance) * (from == 0 ? 1 : .5f));
         if (from != 0)
             a.add(d);
@@ -1616,13 +1689,14 @@ public final class Flight {
         pearlY.reset(0f);
         pearlZ.reset(0f);
         staggerSpring.reset(0f);
+        neckLowering.reset(0f);
         roarSpring.reset(0f);
         ceremonySpring.reset(0f);
         for (var stride : strides)
             stride.reset(0f);
         tailArc = tailRate = 0f;
         java.util.Arrays.fill(fanFollow, null);
-        maneFollow = null;
+        maneFollow = whiskerFollow = null;
         headClearance = 10f;
         flinchAge = 10f;
         flinchSign = 1f;
@@ -1653,9 +1727,7 @@ public final class Flight {
         now = null;
         pose = old = null;
         velOld = velNew = null;
-        linkVel = new Vector3f[LINKS];
-        for (int i = 0; i < LINKS; i++)
-            linkVel[i] = new Vector3f();
+        linkVel = newVecArr();
     }
 
     // Project onto the intersection of the link sphere and the contact half-space.
@@ -1699,7 +1771,7 @@ public final class Flight {
 
     void captureCourse() {
         for (int i = 1; i < LINKS; i++)
-            entryDir[i] = diff(now[i], now[i - 1]).normalize();
+            entryDir[i].set(now[i]).sub(now[i - 1]).normalize();
         transitionAge = 0;
     }
 
@@ -1771,6 +1843,19 @@ public final class Flight {
     // can differ from the network position, especially during a dive.
     public Vec3 solvedOrigin() {
         return solvedRoot;
+    }
+
+    public Vec3 sweepContact(Vec3 origin, double ground) {
+        if (now == null)
+            return null;
+        Vec3 lowest = null;
+        for (int i = LINKS * 2 / 3; i < LINKS; i++) {
+            Vec3 p = worldLink(origin, i);
+            if (Math.abs(p.y - ground) <= WORLD_RAD[i] * scale + 1.65
+                    && (lowest == null || Math.abs(p.y - ground) < Math.abs(lowest.y - ground)))
+                lowest = p;
+        }
+        return lowest;
     }
 
     public Vec3 worldLink(Vec3 origin, int link) {

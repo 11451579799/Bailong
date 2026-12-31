@@ -40,7 +40,7 @@ final class Duel {
     private static Duel tracing;
     private static Duel bodyTrial;
     private BodyTrace body;
-    private final StringBuilder motion = new StringBuilder("tick,x,y,z,hp,cast,age,stagger,playerY,collision,playerX,playerZ\n");
+    private final StringBuilder motion = new StringBuilder("tick,x,y,z,hp,cast,age,stagger,playerY,collision,playerX,playerZ,wall,heading,aim,anchorX,anchorZ,floor,marks,reach\n");
 
     static void init() {
         if (Boolean.getBoolean("jixue.preview.bodyTrace"))
@@ -91,7 +91,11 @@ final class Duel {
                     .append(',').append(d.getZ()).append(',').append(d.getHealth()).append(',')
                     .append(DuelTrace.move(d)).append(',')
                     .append(player.getY()).append(',').append(d.verticalCollision || d.horizontalCollision).append(',')
-                    .append(player.getX()).append(',').append(player.getZ()).append('\n');
+                    .append(player.getX()).append(',').append(player.getZ()).append(',')
+                    .append(d.horizontalCollision).append(',').append(d.heading()).append(',').append(d.sync.yaw).append(',')
+                    .append(d.castOrigin().x).append(',').append(d.castOrigin().z).append(',').append(d.floor()).append(',')
+                    .append(d.sigils(0).size()).append(',')
+                    .append(d.sigils(0).isEmpty() ? 0 : d.sigils(0).getFirst().horizontalDistance()).append('\n');
         });
         HudElementRegistry.attachElementAfter(VanillaHudElements.BOSS_BAR, Jixue.id("preview_timer"), g -> {
             if (lastFrame != 0 && samples < frameTimes.length) {
@@ -102,6 +106,22 @@ final class Duel {
             }
         });
     }
+    static void timeEffects(Minecraft mc) throws Exception {
+        mc.submit(() -> {
+            samples = 0;
+            lastFrame = System.nanoTime();
+        }).get();
+        Thread.sleep(5000);
+        mc.submit(() -> {
+            lastFrame = 0;
+            if (samples < 30) throw new IllegalStateException("Too few effect frames");
+            java.util.Arrays.sort(frameTimes, 0, samples);
+            System.out.printf("EFFECT_PASS frames=%d p50=%.3f p95=%.3f p99=%.3f%n",
+                    samples, frameTimes[samples/2]/1e6, frameTimes[samples*95/100]/1e6,
+                    frameTimes[samples*99/100]/1e6);
+        }).get();
+    }
+
     // Benchmark the same build from one camera in ABBA order after a warm-up.
     static void rise(Minecraft mc) throws Exception {
         var server = mc.getSingleplayerServer();

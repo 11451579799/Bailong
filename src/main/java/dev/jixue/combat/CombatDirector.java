@@ -10,6 +10,8 @@ public final class CombatDirector {
     private static final Move[] MOVES = Move.values();
     private final Move[] recent = new Move[6];
     private double shield, orbit, kite, greedy, high, ranged, pressure;
+    private int activeSamples;
+    private boolean sustained;
 
     static final class AirTime {
         private int consecutive, lastLaunch = -200, repeatedUntil, lastTick = -1;
@@ -28,6 +30,8 @@ public final class CombatDirector {
 
     public void retarget() {
         shield = orbit = kite = greedy = high = ranged = 0;
+        activeSamples = 0;
+        sustained = false;
     }
 
     void reset() {
@@ -37,7 +41,13 @@ public final class CombatDirector {
     }
 
     // Four-tick samples. Recent hits linger for about a second, movement for roughly three.
-    public void sample(boolean blocking, boolean circling, boolean retreating, boolean aloft) {
+    void sample(boolean blocking, boolean circling, boolean retreating, boolean aloft) {
+        sample(blocking, circling, retreating, aloft, false);
+    }
+
+    public void sample(boolean blocking, boolean circling, boolean retreating, boolean aloft, boolean sustained) {
+        this.sustained = sustained;
+        activeSamples = (activeSamples << 1) & 0xFFFFFF;
         shield += ((blocking ? 1 : 0) - shield) * .12;
         orbit += ((circling ? 1 : 0) - orbit) * .12;
         kite += ((retreating && !circling ? 1 : 0) - kite) * .12;
@@ -47,10 +57,23 @@ public final class CombatDirector {
     }
 
     public void hit(boolean projectile, boolean close) {
+        if (projectile || close)
+            activeSamples |= 1;
         if (projectile)
             ranged = Math.min(1, ranged + .55);
         else if (close)
             greedy = Math.min(1, greedy + .55);
+    }
+
+    // At most one four-tick sample with a hit in the last 4.8 seconds.
+    // Neither strafing for one tell nor firing a single arrow flips the decision.
+    public boolean passiveOrbit() {
+        return sustained && Integer.bitCount(activeSamples) <= 1;
+    }
+
+    boolean canIntercept() {
+        return passiveOrbit() && pressure < .7 && recent[0] != Move.HAIL
+                && recent[1] != Move.HAIL && recent[2] != Move.HAIL;
     }
 
     double pressure() { return pressure; }
@@ -88,6 +111,7 @@ public final class CombatDirector {
         double highScore = Double.NEGATIVE_INFINITY;
         double guard = Math.max(shield, s.blocking() ? .4 : 0);
         double flank = Math.max(orbit, circling ? .8 : 0);
+        double passiveOrbit = passiveOrbit() ? 1 : 0;
         double retreat = Math.max(kite, fleeing ? .8 : 0);
         double rangedThreat = Math.max(high, ranged);
         for (Move m : MOVES) {
@@ -96,14 +120,14 @@ public final class CombatDirector {
                     || s.needsSky() && m.lowPass())
                 continue;
             double score = switch (m) {
-                case FROST -> 18 + 26 * flank + (turn == 0 && s.range() >= 6 && s.range() <= 16 ? 20 : 0);
+                case FROST -> 18 + 18 * flank + (turn == 0 && s.range() >= 6 && s.range() <= 16 ? 20 : 0);
                 case TAIL -> (s.range() <= 11 ? 21 : 9) + 12 * greedy;
                 case RING -> (s.incoming() > 8 || s.range() <= 6 ? 30 : 11) + 28 * greedy;
                 case HAIL -> (s.party() > 1 || s.range() > 16 ? 23 : 10) + 29 * rangedThreat;
-                case DASH -> -6 + 58 * retreat;
+                case DASH -> -6 + 58 * retreat + 16 * passiveOrbit;
                 case WAVE -> (s.range() < 6 ? 31 : 13) + 24 * guard;
-                case LANCE -> -3 + 37 * retreat + 12 * ranged;
-                case THUNDER -> -8 + 26 * rangedThreat + 10 * retreat;
+                case LANCE -> -3 + 37 * retreat + 12 * ranged + 28 * passiveOrbit;
+                case THUNDER -> -8 + 26 * rangedThreat + 10 * retreat + 18 * passiveOrbit;
                 case SKYFALL -> 16 + 17 * retreat;
                 case STAR -> 15 + 38 * flank;
                 case PETAL -> s.speed() < 15 ? 23 : 15;

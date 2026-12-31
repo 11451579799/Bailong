@@ -45,6 +45,13 @@ final class BossConfigTest {
     }
 
     @Test
+    void commentDoesNotDiscardProtection() {
+        assertFalse(BossConfig.parse("""
+                {"_comment":"keep terrain intact","worldTerrainDestruction":false}
+                """).worldTerrainDestruction());
+    }
+
+    @Test
     void rejectsUnknownOrInvalidValues() {
         for (String value : new String[]{"[]", "null", "{\"obsolete\":true}", "{\"hudHintLevel\":\"incorrect\"}",
                 "{\"damageScale\":1e999}", "{\"shakeIntensity\":null}", "{\"worldTerrainDestruction\":1}"})

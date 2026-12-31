@@ -41,6 +41,37 @@ final class TerrainTest {
     }
 
     @Test
+    void returnBiteContinuesBankingAcrossYawWrap() {
+        for (int hand : new int[] {-1, 1}) {
+            float target = 132 * hand;
+            for (int swept = 0; swept < 228; swept += 6) {
+                float heading = (360 - swept) * hand;
+                float aim = PursuitPath.bankYaw(heading, target, hand);
+                assertTrue(Math.IEEEremainder(aim - heading, 360) * hand < 0);
+            }
+            assertTrue(PursuitPath.bankYaw(target, target, hand) == target);
+        }
+    }
+
+    @Test
+    void rushDescendsBeforeTheMarkAndLevelsThroughTheBite() {
+        for (double run : new double[] {10, 11, 13}) {
+            double height = 4.2;
+            for (double gap = run; gap > 0; gap -= 1.8) {
+                double vy = PursuitPath.biteVelocity(height, gap, 1.8);
+                assertTrue(vy <= 0 && vy >= -1.55);
+                height += vy;
+                if (gap <= PursuitPath.BITE_LEAD)
+                    assertTrue(height < 1.6);
+            }
+            assertTrue(height >= PursuitPath.BITE_HEIGHT && height < 1.3);
+        }
+        assertTrue(PursuitPath.biteVelocity(12, 2, 3) == -1.55);
+        assertTrue(PursuitPath.biteVelocity(PursuitPath.BITE_HEIGHT, -1, 2) == 0);
+        assertTrue(PursuitPath.biteVelocity(.65, 0, 2) > 0);
+    }
+
+    @Test
     void supportAndDiveMotion() {
         assertTrue(PursuitPath.support(new double[] { 113, 111, 111, 101, 111 }, Float.NEGATIVE_INFINITY) == 111);
         assertTrue(PursuitPath.support(new double[] { 110, 110, 110, 110, 110 }, 114) == 113);

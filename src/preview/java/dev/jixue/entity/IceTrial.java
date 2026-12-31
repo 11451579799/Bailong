@@ -7,6 +7,7 @@ import dev.jixue.combat.CombatMechanics;
 import dev.jixue.combat.Presentation;
 import dev.jixue.content.ModEffects;
 import dev.jixue.content.ModEntities;
+import dev.jixue.flight.Flight;
 import dev.jixue.flight.FlightCollider;
 import dev.jixue.world.ModBlocks;
 import net.minecraft.core.BlockPos;
@@ -23,6 +24,7 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CrackingIceBlock;
 import net.minecraft.world.phys.Vec3;
+import org.joml.Vector3f;
 
 /** Stage the next legal opener. The dragon still chooses, aims and executes each move. */
 public final class IceTrial {
@@ -60,7 +62,51 @@ public final class IceTrial {
         System.out.println("DUEL_PASS collision sky=true slab=true cross_chunk=true removal=true");
     }
 
+    // Time only the sweep. Wall construction and the independent count stay outside it.
+    private static void checkBreach(ServerLevel level, BlockPos wall) {
+        var boss = ModEntities.DRAGON.create(level, EntitySpawnReason.TRIGGERED);
+        boss.configureEncounter(true, null);
+        boss.setSupport(wall.getY() - 4);
+        var terrain = new DragonTerrain();
+        var links = new Vector3f[Flight.LINKS];
+        for (int i = 0; i < links.length; i++)
+            links[i] = new Vector3f(0, -Flight.RENDER_Y_OFFSET, i * .48f);
+        var travel = new Vector3f(1, 0, 0);
+        Vec3 origin = Vec3.atCenterOf(wall);
+        var cells = BlockPos.betweenClosed(wall.offset(0, -1, -1), wall.offset(0, 1, 3));
+        var guard = wall.west();
+        level.setBlockAndUpdate(guard, Blocks.OBSIDIAN.defaultBlockState());
+        long[] nanos = new long[64];
+        int edits = 0;
+        for (int i = -32; i < nanos.length; i++) {
+            for (var pos : cells)
+                level.setBlockAndUpdate(pos.immutable(), Blocks.STONE.defaultBlockState());
+            boss.tickCount++;
+            long start = System.nanoTime();
+            boolean changed = terrain.clearSpine(level, boss, origin, links, links, travel);
+            long elapsed = System.nanoTime() - start;
+            int removed = 0;
+            for (var pos : cells)
+                if (level.isEmptyBlock(pos))
+                    removed++;
+            if (changed != (removed > 0) || !level.getBlockState(guard).is(Blocks.OBSIDIAN))
+                throw new IllegalStateException("Invalid breach or protected block removed");
+            if (i >= 0) {
+                nanos[i] = elapsed;
+                edits += removed;
+            }
+        }
+        if (edits == 0)
+            throw new IllegalStateException("Moving spine never reached the wall");
+        java.util.Arrays.sort(nanos);
+        System.out.printf("DUEL_PASS breach edits=%d median_us=%d p95_us=%d%n", edits, nanos[32]/1000, nanos[60]/1000);
+    }
+
     static void checkMechanics(ServerLevel level, BlockPos center, String beat) {
+        if (beat.equals("ICE_BREACH")) {
+            checkBreach(level, center.above(20));
+            return;
+        }
         if (beat.equals("ICE_START"))
             checkCollision(level, center.above(6));
         BlockPos left = center.west(3), right = center.east(3);
