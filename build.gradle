@@ -79,7 +79,7 @@ dragon.configure {
     }
 }
 def motion = bake('motion', ['art/src/flight_storage.py', 'art/work/flight.bin',
-        'art/src/sentinel.py', 'art/work/frost_sentinel.bbmodel',
+        'art/src/sentinel.py', 'art/src/sentinel_material.py', 'art/work/frost_sentinel.bbmodel',
         'src/main/resources/assets/jixue/textures/entity/frost_sentinel.png'])
 def sprites = bake('sprites', ['art/src/sprites.py', 'art/src/ruins.py', 'art/src/storm.py',
         'src/main/resources/data/jixue/tags/block/ruin_blocks.json',

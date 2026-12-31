@@ -105,16 +105,23 @@ final class SpectacleTest {
     }
 
     @Test
-    void discSpriteHasCenteredOpaqueFaceAndClearMargin() throws Exception {
-        var disc = javax.imageio.ImageIO.read(SpectacleTest.class.getResource(
-                "/assets/jixue/textures/item/music_disc_frost_thunder.png"));
-        assertTrue(disc.getWidth() == 16 && disc.getHeight() == 16);
-        int[] inset = {8, 8, 8, 5, 3, 2, 1, 1};
-        for (int y = 0; y < 16; y++) {
-            int edge = inset[Math.min(y, 15 - y)];
-            for (int x = 0; x < 16; x++) {
-                int alpha = disc.getRGB(x, y) >>> 24;
-                assertTrue(alpha == (x >= edge && x < 16 - edge ? 255 : 0), "Pixel " + x + "," + y);
+    void discsUseVanillaSilhouetteAndDistinctRims() throws Exception {
+        int[] inset = {8, 8, 8, 5, 2, 1, 0, 0};
+        for (String suffix : new String[]{"", "_hifi"}) {
+            String item = "music_disc_frost_thunder" + suffix;
+            assertTrue(json("assets/jixue/models/item/" + item + ".json").get("parent").getAsString()
+                    .equals("minecraft:item/template_music_disc"));
+            var disc = javax.imageio.ImageIO.read(SpectacleTest.class.getResource(
+                    "/assets/jixue/textures/item/" + item + ".png"));
+            assertTrue(disc.getWidth() == 16 && disc.getHeight() == 16);
+            assertTrue(disc.getRGB(7, 11) == (suffix.isEmpty() ? 0xff49e3ed : 0xffffcf65));
+            assertTrue(disc.getRGB(7, 7) != disc.getRGB(7, 6));
+            for (int y = 0; y < 16; y++) {
+                int edge = inset[Math.min(y, 15 - y)];
+                for (int x = 0; x < 16; x++) {
+                    int pixel = disc.getRGB(x, y);
+                    assertTrue((pixel >>> 24) == (x >= edge && x < 15 - edge ? 255 : 0));
+                }
             }
         }
     }

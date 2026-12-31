@@ -94,14 +94,10 @@ public final class BossMusic {
                 }
         boolean mute = mc.options.getFinalSoundSourceVolume(SoundSource.MUSIC) <= 0;
         boolean record = !records.isEmpty() && mc.options.getFinalSoundSourceVolume(SoundSource.RECORDS) > 0;
-        if (RainCourt.hushed()) {
-            if (mc.getMusicManager().getCurrentMusicTranslationKey() != null)
-                mc.getMusicManager().stopPlaying();
+        boolean hushed = RainCourt.hushed();
+        if (hushed || mute || record)
             target = null;
-        }
-        if (mute || record)
-            target = null;
-        if (target != null && mc.getMusicManager().getCurrentMusicTranslationKey() != null)
+        if ((hushed || target != null) && mc.getMusicManager().getCurrentMusicTranslationKey() != null)
             mc.getMusicManager().stopPlaying();
         boolean slam = previous == ScoreMix.ECLIPSE_HUSH && target == ScoreMix.BATTLE;
         previous = target;

@@ -41,7 +41,7 @@ def faces(cube):
         yield [vertices[i] for i in indices], rotate(*normal), cube["faces"][side]["uv"]
 
 
-def bake():
+def bake(archive=None):
     model = json.loads(MODEL.read_text("utf8"))
     groups = {g["uuid"]: g for g in model["groups"]}
     cubes = {c["uuid"]: c for c in model["elements"]}
@@ -51,6 +51,7 @@ def bake():
     assert 45 <= len(cubes) <= 75 and 10 <= len(groups) <= 14
     assert base64.b64decode(model["textures"][0]["source"].split(",")[1]) == TEXTURE.read_bytes()
     data = bytearray()
+    islands = set()
 
     def pack(fmt, *args):
         data.extend(struct.pack(">" + fmt, *args))
@@ -76,6 +77,8 @@ def bake():
                     # Neutral copies permit continuous vertex tinting. Keep jade in the editor.
                     uv = (u + size//2, v, u2 + size//2, v2)
                 assert all(0 <= i <= size for i in uv)
+                a, b, c, d = map(int, uv)
+                islands.add((min(a, c), min(b, d), max(a, c), max(b, d), glow))
                 pack("19f", *normal, *(v/size for v in uv), *(v for point in points for v in point))
         for name in CLIPS:
             track = clips[name]["animators"].get(group["uuid"], {})
@@ -92,4 +95,8 @@ def bake():
     pack("5f", *(clips[name]["length"] * 20 for name in CLIPS))
     write(model["outliner"][0])
     assert not groups and not cubes
+    if archive is not None:
+        from .sentinel_material import companions
+        for suffix, png in companions(TEXTURE, islands):
+            archive.writestr(f"assets/jixue/textures/entity/frost_sentinel_{suffix}.png", png)
     return data

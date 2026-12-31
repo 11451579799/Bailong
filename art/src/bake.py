@@ -26,7 +26,7 @@ def motion(archive):
     from . import flight_storage, sentinel
 
     archive.writestr('dev/jixue/flight.bin', flight_storage.flight((WORK / 'flight.bin').read_bytes()))
-    archive.writestr('dev/jixue/sentinel.bin', sentinel.bake())
+    archive.writestr('dev/jixue/sentinel.bin', sentinel.bake(archive))
 
 
 def sprites(archive):

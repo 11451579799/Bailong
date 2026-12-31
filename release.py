@@ -25,7 +25,7 @@ check_jar(jar)
 files = [jar, Path(".gitattributes"), Path(".gitignore"), Path("README.md"), Path("PROJECT_MAP.md"), Path("AGENTS.md"), Path("release.py"),
          Path("gradlew"), Path("gradlew.bat"), Path("settings.gradle"), Path("build.gradle"),
          Path("gradle/wrapper/gradle-wrapper.jar"), Path("gradle/wrapper/gradle-wrapper.properties")]
-for module in ("bake", "sprites", "storm", "ruins", "dragon_colors", "dragon_voice", "form", "flight_storage", "sentinel"):
+for module in ("bake", "sprites", "storm", "ruins", "dragon_colors", "dragon_voice", "form", "flight_storage", "sentinel", "sentinel_material"):
     files.append(Path("art/src") / f"{module}.py")
 for source_set in ("main", "client", "test", "preview"):
     source = Path("src") / source_set

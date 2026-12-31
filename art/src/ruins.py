@@ -23,5 +23,11 @@ def write_ruins(archive):
         else:
             parent = 'cube_all'
             faces = {'all': base}
-        write(f'blockstates/{name}', {'variants': {'': {'model': base}}})
         write(f'models/block/{name}', {'parent': 'minecraft:block/' + parent, 'textures': faces})
+        variant = {'model': base}
+        if name in ('ruin_stone', 'ruin_ashlar'):
+            # Keep mortar courses aligned. Only the worn face varies, at one block in four.
+            worn = base + '_weathered'
+            write(f'models/block/{name}_weathered', {'parent': base, 'textures': {'all': worn}})
+            variant = [{'model': base, 'weight': 3}, {'model': worn}]
+        write(f'blockstates/{name}', {'variants': {'': variant}})

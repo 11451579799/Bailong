@@ -42,6 +42,7 @@ Thumbs.db
 !/art/work/flight.bin
 !/art/src/form.py
 !/art/src/sentinel.py
+!/art/src/sentinel_material.py
 !/art/work/frost_sentinel.bbmodel
 
 /.gradle/
