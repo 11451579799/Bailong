@@ -1,0 +1,7 @@
+{
+  "required": true,
+  "package": "dev.jixue.preview.mixin",
+  "compatibilityLevel": "JAVA_25",
+  "client": ["BalanceClockMixin", "BalanceFramesMixin"],
+  "injectors": { "defaultRequire": 1 }
+}

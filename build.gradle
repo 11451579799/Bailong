@@ -99,6 +99,14 @@ tasks.register('previewJar', Jar) {
     from sourceSets.preview.output
 }
 
+// The installed Fabric bundle omits the client test runner. Use the matching
+// module already resolved for this project, only in isolated balance runs.
+tasks.register('balanceRuntime', Sync) {
+    dependsOn jar, previewJar
+    from sourceSets.preview.compileClasspath.filter { it.name.startsWith('fabric-client-gametest-api-v1-') }
+    into layout.buildDirectory.dir('studio/balance')
+}
+
 test {
     useJUnitPlatform()
     maxHeapSize = '2g'
@@ -111,7 +119,8 @@ test {
 }
 
 tasks.register('artTest', Exec) {
-    inputs.files(art, 'art/work/dragon.json', 'art/work/uv.json', fileTree('test') { include 'test_*.py' })
+    inputs.files(art, 'art/work/dragon.json', 'art/work/uv.json', 'tools/balance.py', 'tools/balance_report.py',
+            fileTree('test') { include 'test_*.py' })
     inputs.property('runtime', artRuntime)
     commandLine python, '-B', '-m', 'unittest', 'discover', '-s', 'test', '-p', 'test_*.py'
 }
