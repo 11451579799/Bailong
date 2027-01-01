@@ -12,6 +12,7 @@ import dev.jixue.world.ModBlocks;
 import dev.jixue.world.PylonEntity;
 import dev.jixue.world.RuinLayout;
 import dev.jixue.world.TrophyEntity;
+import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.SubmitNodeCollector;
 import net.minecraft.client.renderer.blockentity.BlockEntityRenderer;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
@@ -391,8 +392,12 @@ final class JixueRenderers {
             s.ritualTicks = be.ritualTicks();
             s.grove = be.grove();
             s.duration = be.duration();
-            if (s.grove && s.ritualTicks > 0 && be.getLevel() != null && be.getBlockPos().closerToCenterThan(camPos, 80))
-                RainCourt.offer(be.getBlockPos(), be.getLevel().getGameTime() - (s.duration - s.ritualTicks));
+            if (s.ritualTicks > 0 && be.getLevel() != null && be.getBlockPos().closerToCenterThan(camPos, 80)) {
+                if (s.grove)
+                    RainCourt.offer(be.getBlockPos(), be.getLevel().getGameTime() - (s.duration - s.ritualTicks));
+                else if (Minecraft.getInstance().player != null)
+                    DragonRig.prepareDragon(Minecraft.getInstance().player);
+            }
             s.ascended = be.isAscendedRitual();
             s.time = (be.getLevel() != null ? be.getLevel().getGameTime() : 0L) + partial;
             s.rise = be.raisedAt < 0 ? -1 : s.time - be.raisedAt;

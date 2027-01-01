@@ -19,7 +19,6 @@ import java.util.List;
 import java.util.Map;
 import net.minecraft.client.gui.Font;
 import net.minecraft.client.model.Model;
-import net.minecraft.client.model.geom.builders.UVPair;
 import net.minecraft.client.renderer.OrderedSubmitNodeCollector;
 import net.minecraft.client.renderer.StagedVertexBuffer;
 import net.minecraft.client.renderer.SubmitNodeCollector;
@@ -76,11 +75,59 @@ public final class DragonRig {
         final RigidBatch batch = new RigidBatch();
         final DragonVertices stream = new DragonVertices();
         final QuadInstance qi = new QuadInstance();
-        final Vector3f[] silk = new Vector3f[6];
+        final SilkScratch silk = new SilkScratch();
+    }
 
-        private RenderScratch() {
-            for (int i = 0; i < silk.length; i++)
-                silk[i] = new Vector3f();
+    // Only positions are shared. UVs, normals and draw order still belong to each quad.
+    record SilkMesh(float[] bind, int[] corners) {
+        static SilkMesh bake(int part, BakedQuad[] quads, Matrix4f transform) {
+            var ids = new it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap<Vector3f>();
+            ids.defaultReturnValue(-1);
+            int[] corners = new int[quads.length * 4];
+            var point = new Vector3f();
+            int k = 0;
+            for (BakedQuad quad : quads) {
+                for (int j = 0; j < 4; j++) {
+                    point.set(quad.position(j));
+                    if (transform != null)
+                        transform.transformPosition(point);
+                    point.mul(Flight.ITEM_SCALE);
+                    int index = ids.getInt(point);
+                    if (index < 0) {
+                        index = ids.size() * 4;
+                        ids.put(new Vector3f(point), index);
+                    }
+                    corners[k++] = index;
+                }
+            }
+            float[] bind = new float[ids.size() * 4];
+            for (var entry : ids.object2IntEntrySet()) {
+                int index = entry.getIntValue();
+                Vector3f v = entry.getKey();
+                bind[index] = v.x;
+                bind[index + 1] = v.y;
+                bind[index + 2] = v.z;
+                bind[index + 3] = SilkFlow.weight(part, v);
+            }
+            return new SilkMesh(bind, corners);
+        }
+    }
+
+    static final class SilkScratch {
+        final Vector3f[] points = {new Vector3f(), new Vector3f(), new Vector3f(), new Vector3f()};
+        final Vector3f normal = new Vector3f(), edge = new Vector3f();
+        float[] bent = new float[0];
+
+        void bend(int part, RenderPose pose, float[] bind) {
+            if (bent.length < bind.length)
+                bent = new float[bind.length];
+            for (int i = 0; i < bind.length; i += 4) {
+                edge.set(bind[i], bind[i+1], bind[i+2]);
+                pose.bend(part, bind[i+3], edge);
+                bent[i] = edge.x;
+                bent[i+1] = edge.y;
+                bent[i+2] = edge.z;
+            }
         }
     }
 
@@ -261,27 +308,17 @@ public final class DragonRig {
                 rig.draw(stage, pass);
     }
 
-    record PartQuads(BakedQuad[] quads, Matrix4f localTransform, float[] planes, float[] silk, float[] vertices, float[] areas) {
+    record PartQuads(BakedQuad[] quads, Matrix4f localTransform, float[] planes, SilkMesh silk, float[] areas) {
         PartQuads(int part, BakedQuad[] quads, Matrix4f transform) {
             this(quads, transform, new float[quads.length * 4],
-                    part >= 3 && part <= 6 ? bindSilk(part, quads, transform) : null,
-                    new float[quads.length * 20], part >= 0 && part < Flight.PARTS
+                    part >= 3 && part <= 6 ? SilkMesh.bake(part, quads, transform) : null,
+                    part >= 0 && part < Flight.PARTS
                             && Flight.segment[Flight.attach[part]] == part && part != Flight.HEAD
                             ? new float[quads.length] : null);
             var u = new org.joml.Vector3f();
             var v = new org.joml.Vector3f();
             for (int i = 0; i < quads.length; i++) {
                 BakedQuad q = quads[i];
-                // XYZ + UV in submission order. Keep seams and the Iris quad boundary intact.
-                for (int j = 0, k = i * 20; j < 4; j++) {
-                    var point = q.position(j);
-                    long uv = q.packedUV(j);
-                    vertices[k++] = point.x();
-                    vertices[k++] = point.y();
-                    vertices[k++] = point.z();
-                    vertices[k++] = UVPair.unpackU(uv);
-                    vertices[k++] = UVPair.unpackV(uv);
-                }
                 var a = q.position0();
                 u.set(q.position1()).sub(a).cross(v.set(q.position3()).sub(a));
                 if (u.lengthSquared() < 1e-16f)
@@ -296,41 +333,21 @@ public final class DragonRig {
             }
         }
 
-        // Bake bind coordinates and material weights only once per resource reload.
-        private static float[] bindSilk(int part, BakedQuad[] quads, Matrix4f transform) {
-            float[] bind = new float[16 * quads.length];
-            var point = new org.joml.Vector3f();
-            int k = 0;
-            for (BakedQuad quad : quads) {
-                for (int j = 0; j < 4; j++) {
-                    point.set(quad.position(j));
-                    if (transform != null)
-                        transform.transformPosition(point);
-                    point.mul(Flight.ITEM_SCALE);
-                    bind[k++] = point.x;
-                    bind[k++] = point.y;
-                    bind[k++] = point.z;
-                    bind[k++] = SilkFlow.weight(part, point);
-                }
-            }
-            return bind;
-        }
-
         // Bend in the same batch. Recompute the normal and culling plane
         // from the actual corners so the silhouette also works under Iris.
         void emitSilk(int part, RenderPose shape, PoseStack.Pose pose, DragonVertices out,
-                QuadInstance instance, Matrix4f inverse, org.joml.Vector3f[] scratch) {
-            var normal = scratch[4];
-            var edge = scratch[5];
+                QuadInstance instance, Matrix4f inverse, SilkScratch work) {
+            work.bend(part, shape, silk.bind);
+            var normal = work.normal;
+            var edge = work.edge;
+            var scratch = work.points;
             if (inverse != null)
                 pose.pose().invertAffine(inverse);
             int k = 0;
             for (BakedQuad quad : quads) {
                 for (int j = 0; j < 4; j++) {
-                    var point = scratch[j];
-                    point.set(silk[k], silk[k+1], silk[k+2]);
-                    shape.bend(part, silk[k+3], point);
-                    k += 4;
+                    int index = silk.corners[k++];
+                    scratch[j].set(work.bent[index], work.bent[index+1], work.bent[index+2]);
                 }
                 normal.set(scratch[1]).sub(scratch[0]).cross(edge.set(scratch[3]).sub(scratch[0]));
                 if (normal.lengthSquared() < 1e-16f)
@@ -340,12 +357,10 @@ public final class DragonRig {
                     continue;
                 pose.transformNormal(normal, normal);
                 int light = instance.getLightCoordsWithEmission(0, quad.materialInfo().lightEmission());
-                for (int j = 0; j < 4; j++) {
-                    var point = pose.pose().transformPosition(scratch[j]);
-                    long uv = quad.packedUV(j);
-                    out.vertex(point, instance.getColor(), UVPair.unpackU(uv), UVPair.unpackV(uv),
-                            instance.overlayCoords(), light, normal);
-                }
+                for (int j = 0; j < 4; j++)
+                    pose.pose().transformPosition(scratch[j]);
+                out.quad(quad, scratch[0], scratch[1], scratch[2], scratch[3],
+                        instance.getColor(), instance.overlayCoords(), light, normal);
             }
         }
 
@@ -371,7 +386,7 @@ public final class DragonRig {
             int color = instance.getColor(), overlay = instance.overlayCoords();
             int baseLight = instance.getLightCoordsWithEmission(0, 0);
             int ready = 0;
-            var point = batch.point;
+            boolean bulk = out.batching();
             for (int i = 0, k = 0; i < quads.length; i++, k += 4) {
                 if (inverse != null) {
                     float facing = planes[k] * x + planes[k + 1] * y + planes[k + 2] * z - planes[k + 3];
@@ -379,22 +394,24 @@ public final class DragonRig {
                         continue;
                 }
                 BakedQuad q = quads[i];
-                int dir = q.direction().ordinal();
-                var normal = batch.normals[dir];
-                if (out.batching()) {
+                Vector3f normal;
+                if (bulk) {
                     // Iris' bulk serializer trusts the supplied face normal, including rotated voxel faces.
-                    normal.set(planes[k], planes[k + 1], planes[k + 2]);
-                    pose.transformNormal(normal, normal);
-                } else if ((ready & (1 << dir)) == 0) {
-                    pose.transformNormal(q.direction().getUnitVec3f(), normal);
-                    ready |= 1 << dir;
+                    normal = pose.transformNormal(planes[k], planes[k + 1], planes[k + 2], batch.normals[0]);
+                } else {
+                    int dir = q.direction().ordinal();
+                    normal = batch.normals[dir];
+                    if ((ready & (1 << dir)) == 0) {
+                        pose.transformNormal(q.direction().getUnitVec3f(), normal);
+                        ready |= 1 << dir;
+                    }
                 }
                 int emission = q.materialInfo().lightEmission();
                 int light = emission == 0 ? baseLight : instance.getLightCoordsWithEmission(0, emission);
-                for (int j = i * 20, end = j + 20; j < end; j += 5) {
-                    matrix.transformPosition(vertices[j], vertices[j+1], vertices[j+2], point);
-                    out.vertex(point, color, vertices[j+3], vertices[j+4], overlay, light, normal);
-                }
+                out.quad(q, matrix.transformPosition(q.position0(), batch.a),
+                        matrix.transformPosition(q.position1(), batch.b),
+                        matrix.transformPosition(q.position2(), batch.c),
+                        matrix.transformPosition(q.position3(), batch.d), color, overlay, light, normal);
             }
         }
     }
@@ -402,7 +419,7 @@ public final class DragonRig {
     // Scratch belongs to one deferred draw. Each rigid pose resets the direction mask.
     static final class RigidBatch {
         final DragonVertices upload = new DragonVertices();
-        final Vector3f point = new Vector3f();
+        final Vector3f a = new Vector3f(), b = new Vector3f(), c = new Vector3f(), d = new Vector3f();
         final Vector3f[] normals = new Vector3f[6];
 
         RigidBatch() {
@@ -473,10 +490,7 @@ public final class DragonRig {
                         if (normal.lengthSquared() < 1e-12f)
                             continue;
                         normal.normalize();
-                        vertex(out, a, material.packedUV(0), frame);
-                        vertex(out, b, material.packedUV(1), frame);
-                        vertex(out, c, material.packedUV(2), frame);
-                        vertex(out, d, material.packedUV(3), frame);
+                        out.quad(material, a, b, c, d, -1, frame.overlay, frame.bodyLight, normal);
                     }
                 }
                 from = to;
@@ -484,9 +498,6 @@ public final class DragonRig {
             }
         }
 
-        private void vertex(DragonVertices out, Vector3f v, long uv, DragonFrame f) {
-            out.vertex(v, -1, UVPair.unpackU(uv), UVPair.unpackV(uv), f.overlay, f.bodyLight, normal);
-        }
     }
 
     record BakedLayer(RenderType type, PartQuads[] parts, int[] main, int[] shadow) {

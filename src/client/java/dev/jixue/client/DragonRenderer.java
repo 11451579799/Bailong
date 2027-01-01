@@ -75,8 +75,14 @@ final class DragonRenderer<T extends Entity> extends EntityRenderer<T, DragonFra
         DragonRig.current = new java.lang.ref.WeakReference<>(this);
     }
 
+    private int lastPreparation = -1;
+
     void resolveParts(Entity context, int budget) {
-        meshes.resolveParts(items, context, budget);
+        // Multiple altars and high frame rates still share one per-tick bake budget.
+        if (lastPreparation != context.tickCount) {
+            lastPreparation = context.tickCount;
+            meshes.resolveParts(items, context, budget);
+        }
     }
 
     @Override
@@ -269,7 +275,7 @@ final class DragonRenderer<T extends Entity> extends EntityRenderer<T, DragonFra
                         DragonRig.RigidBatch batch = scratch.batch;
                         QuadInstance qi = scratch.qi;
                         qi.setOverlayCoords(overlay);
-                        org.joml.Vector3f[] silkScratch = scratch.silk;
+                        var silkScratch = scratch.silk;
                         DragonVertices stream = scratch.stream;
                         stream.begin(out, bulk);
                         for (int i : indices) {

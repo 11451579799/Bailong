@@ -31,6 +31,10 @@ final class VoxelDraw {
         return (r << 16) | (g << 8) | b;
     }
 
+    private static int shaded(int argb, float factor) {
+        return (argb & 0xff000000) | shadeRgb(argb, factor);
+    }
+
     static int packArgb(int rgb, double alpha) {
         int a = (int) Math.round(Math.clamp(alpha, 0.0, 1.0) * 255.0);
         return (rgb & 0xFFFFFF) | (a << 24);
@@ -77,9 +81,9 @@ final class VoxelDraw {
         int aTop = packArgb(rgb, alpha);
         if ((aTop >>> 24) == 0 || hx <= 1e-4f || hy <= 1e-4f || hz <= 1e-4f)
             return;
-        int aNS = packArgb(shadeRgb(rgb, 0.86f), alpha);
-        int aEW = packArgb(shadeRgb(rgb, 0.74f), alpha);
-        int aBot = packArgb(shadeRgb(rgb, 0.60f), alpha);
+        int aNS = shaded(aTop, 0.86f);
+        int aEW = shaded(aTop, 0.74f);
+        int aBot = shaded(aTop, 0.60f);
         float x0 = cx - hx, x1 = cx + hx;
         float y0 = cy - hy, y1 = cy + hy;
         float z0 = cz - hz, z1 = cz + hz;
@@ -102,9 +106,9 @@ final class VoxelDraw {
         int aTop = packArgb(rgb, alpha);
         if ((aTop >>> 24) == 0 || hx <= 1e-4f || hy <= 1e-4f || hz <= 1e-4f)
             return;
-        int aSide1 = packArgb(shadeRgb(rgb, 0.85f), alpha);
-        int aSide2 = packArgb(shadeRgb(rgb, 0.72f), alpha);
-        int aBot = packArgb(shadeRgb(rgb, 0.60f), alpha);
+        int aSide1 = shaded(aTop, 0.85f);
+        int aSide2 = shaded(aTop, 0.72f);
+        int aBot = shaded(aTop, 0.60f);
         float vx = axx * hx, vy = axy * hx, vz = axz * hx;
         float ux = ayx * hy, uy = ayy * hy, uz = ayz * hy;
         float wx = azx * hz, wy = azy * hz, wz = azz * hz;

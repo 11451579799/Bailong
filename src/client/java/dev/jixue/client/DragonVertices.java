@@ -8,6 +8,8 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.nio.ByteBuffer;
+import net.minecraft.client.model.geom.builders.UVPair;
+import net.minecraft.client.resources.model.geometry.BakedQuad;
 import net.minecraft.util.ARGB;
 import org.joml.Vector3f;
 import org.lwjgl.system.MemoryStack;
@@ -73,20 +75,39 @@ final class DragonVertices {
         return writer != null;
     }
 
-    void vertex(Vector3f v, int color, float u, float texV, int overlay, int light, Vector3f n) {
+    // All four corners share one face normal, even for the curved silk and shadow strips.
+    void quad(BakedQuad q, Vector3f a, Vector3f b, Vector3f c, Vector3f d,
+            int color, int overlay, int light, Vector3f normal) {
         if (writer == null) {
-            consumer.addVertex(v.x, v.y, v.z, color, u, texV, overlay, light, n.x, n.y, n.z);
+            vertex(a, q.packedUV0(), color, overlay, light, normal);
+            vertex(b, q.packedUV1(), color, overlay, light, normal);
+            vertex(c, q.packedUV2(), color, overlay, light, normal);
+            vertex(d, q.packedUV3(), color, overlay, light, normal);
             return;
         }
         try {
-            int normal = (int) API.pack.invokeExact(n.x, n.y, n.z);
-            API.write.invokeExact(MemoryUtil.memAddress(buffer) + (long) count * STRIDE,
-                    v.x, v.y, v.z, ARGB.toABGR(color), u, texV, overlay, light, normal);
+            int packed = (int) API.pack.invokeExact(normal.x, normal.y, normal.z);
+            int abgr = ARGB.toABGR(color);
+            long ptr = MemoryUtil.memAddress(buffer) + (long) count * STRIDE;
+            write(ptr, a, q.packedUV0(), abgr, overlay, light, packed);
+            write(ptr + STRIDE, b, q.packedUV1(), abgr, overlay, light, packed);
+            write(ptr + 2L * STRIDE, c, q.packedUV2(), abgr, overlay, light, packed);
+            write(ptr + 3L * STRIDE, d, q.packedUV3(), abgr, overlay, light, packed);
         } catch (Throwable ex) {
-            throw new IllegalStateException("Writing dragon vertex", ex);
+            throw new IllegalStateException("Writing dragon quad", ex);
         }
-        if (++count == CAPACITY)
+        count += 4;
+        if (count == CAPACITY)
             flush();
+    }
+
+    private void vertex(Vector3f v, long uv, int color, int overlay, int light, Vector3f n) {
+        consumer.addVertex(v.x, v.y, v.z, color, UVPair.unpackU(uv), UVPair.unpackV(uv), overlay, light, n.x, n.y, n.z);
+    }
+
+    private static void write(long ptr, Vector3f v, long uv, int color, int overlay, int light, int normal)
+            throws Throwable {
+        API.write.invokeExact(ptr, v.x, v.y, v.z, color, UVPair.unpackU(uv), UVPair.unpackV(uv), overlay, light, normal);
     }
 
     void flush() {
