@@ -34,7 +34,7 @@ public final class StormEye extends Entity {
     @Override public void tick() {
         super.tick();
         if (!level().isClientSide() && (dragon == null || !dragon.isAlive() || dragon.level() != level()
-                || dragon.casting() != Battle.Move.ECLIPSE.ordinal() + 1 || !Battle.eyeOpen(dragon.clock())))
+                || dragon.casting() != Battle.Move.ECLIPSE.id || !Battle.eyeOpen(dragon.clock())))
             discard();
     }
 

@@ -13,7 +13,7 @@ import net.minecraft.world.phys.shapes.VoxelShape;
 
 /** Terrain checks shared by court attacks and the post-battle glide. */
 enum CourtLanding {
-    FALL, CLAW, RETURN;
+    FALL, APPROACH, CLAW, RETURN;
 
     Vec3 choose(Vec3 projected, Vec3 center, Vec3 foe, float scale,
             java.util.function.BiPredicate<Vec3, Integer> supported) {
@@ -65,31 +65,40 @@ enum CourtLanding {
             return null;
         Vec3 center = Vec3.atBottomCenterOf(altarPos).with(Direction.Axis.Y, height);
         var size = dragon.getDimensions(dragon.getPose());
-        if (this == FALL) {
+        if (this == FALL || this == APPROACH) {
             // Towers and gate roofs can catch the head ten blocks above an otherwise open floor.
             // Search the inner ring through the full descent, allowing the low steps around the dais.
             Vec3 best = null;
             double cost = Double.POSITIVE_INFINITY;
-            for (int i = 0; i < 25; i++) {
+            // Leave a short approach to the cheek, even before the player starts chasing.
+            boolean low = this == APPROACH;
+            double flank = low ? 2.9 : 3.6 * dragon.bodyScale();
+            for (int i = low ? -1 : 0; i < 25; i++) {
                 double a = i * Math.PI / 6;
                 double radius = i == 24 ? 0 : i < 12 ? 7 : 4;
-                Vec3 spot = center.add(radius * Math.cos(a), 0, radius * Math.sin(a));
+                Vec3 spot = i < 0 ? projected.with(Direction.Axis.Y, height)
+                        : center.add(radius * Math.cos(a), 0, radius * Math.sin(a));
                 double distance = spot.subtract(foe).horizontalDistance();
-                double score = Math.abs(distance - 4.6 * dragon.bodyScale()) * 2
+                // A few steps along the paving beat a perch above the gate.
+                if (low && distance > 8)
+                    continue;
+                double score = Math.abs(distance - flank) * 2
                         + projected.subtract(spot).horizontalDistance() * .48;
                 if (score >= cost)
                     continue;
-                AABB column = size.makeBoundingBox(spot.add(0, 2.5, 0)).inflate(.3, 0, .3)
+                AABB column = size.makeBoundingBox(low ? spot : spot.add(0, 2.5, 0)).inflate(.3, 0, .3)
                         .expandTowards(0, Math.clamp(dragon.getY() - height, 8, 32), 0);
                 if (!DragonTerrain.loaded(s, Mth.floor(column.minX), Mth.floor(column.minZ),
                         Mth.floor(column.maxX), Mth.floor(column.maxZ)) || !s.noBlockCollision(dragon, column))
                     continue;
                 if (!s.getBlockCollisions(dragon, size.makeBoundingBox(spot).move(0, -4, 0)).iterator().hasNext())
                     continue;
+                if (i < 0)
+                    return spot;
                 cost = score;
                 best = spot;
             }
-            if (best != null)
+            if (low || best != null)
                 return best;
         }
         java.util.function.BiPredicate<Vec3, Integer> supported = (spot, dy) -> {

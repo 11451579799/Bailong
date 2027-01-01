@@ -99,7 +99,7 @@ public final class StrikeEffects {
         s.sendParticles(ParticleTypes.ELECTRIC_SPARK, head.x, start.y + 0.6, head.z, 6, .6, .3, .6, .05);
         if (age % 3 == 0)
             s.sendParticles(ParticleTypes.SMALL_GUST, head.x, head.y + 0.8, head.z, 1, .3, .2, .3, .02);
-        if (age == 10) {
+        if (age == Battle.DASH_WAKE) {
             if (!dragon.lastStand() && zone.rush().length() >= 5)
                 exchanges.spawnUpdraft(start.x + axis.x * 5.0, start.y, start.z + axis.z * 5.0);
             double size = zone.rush().length();
@@ -115,12 +115,12 @@ public final class StrikeEffects {
         Vec3 head = zone.head();
         int age = zone.age();
         List<Vec3> marks = zone.marks();
-        if (age < 14 || age >= Battle.RETURN_BITE) {
+        if (Battle.biting(age)) {
             s.sendParticles(ParticleTypes.ELECTRIC_SPARK, head.x, dragon.getEyeY() - 0.2, head.z, 5, .6, .35, .6, .05);
             if (age % 3 == 0)
                 s.sendParticles(ParticleTypes.SMALL_GUST, head.x, head.y + 0.6, head.z, 1, .25, .15, .25, .02);
         }
-        if (age == 12 || age == 28)
+        if (age == Battle.FIRST_WAKE || age == Battle.RETURN_WAKE)
             for (int i = 0; i < marks.size(); i++) {
                 if (Battle.lanceWakeTick(i) != age)
                     continue;
@@ -141,7 +141,7 @@ public final class StrikeEffects {
         stormBolt(s, marks.getFirst());
         for (Vec3 v : marks) {
             chargeNearbyPylons(s, v, 6.5);
-            if (age == 30)
+            if (age == Battle.BOLT_INTERVAL * 2)
                 dragon.conductStorm(s, v);
             s.sendParticles(ParticleTypes.ELECTRIC_SPARK, v.x, v.y + .8, v.z, 6, .62, .95, .62, .15);
             s.sendParticles(BLUE_ICE_SHARD, v.x, v.y + .3, v.z, 10, .95, .45, .95, .16);
@@ -172,7 +172,7 @@ public final class StrikeEffects {
     }
 
     private void ring(ServerLevel s, int age, Vec3 start) {
-        if (age == 10 && !dragon.lastStand())
+        if (age == Battle.VORTEX_REPEAT && !dragon.lastStand())
             exchanges.spawnUpdraft(start.x, start.y, start.z);
         FrostPattern.emit(s, Shape.VORTEX, start, 12);
         s.sendParticles(ParticleTypes.END_ROD, start.x, start.y + 1.2, start.z, 12, 4.0, 0.8, 4.0, .05);
@@ -234,7 +234,7 @@ public final class StrikeEffects {
             chargeNearbyPylons(s, center, 7.0);
             s.sendParticles(BLUE_ICE_SHARD, center.x, center.y + 0.4, center.z, 14, 1.5, .5, 1.5, .16);
             s.sendParticles(ParticleTypes.SMALL_GUST, center.x, center.y + 0.8, center.z, 2, .5, .2, .5, .04);
-        } else if (age == 24) {
+        } else if (age == Battle.SECOND_BLOOM) {
             for (int i = 0; i < 4; i++) {
                 double a = i * Math.PI / 2;
                 Vec3 bp = center.add(7.5 * Math.cos(a), 0, 7.5 * Math.sin(a));
@@ -279,8 +279,8 @@ public final class StrikeEffects {
                 dragon.playSound(age == 0 ? DragonVoice.FANG : DragonVoice.RETURN, .94F, 1F);
             else {
                 Vec3 wake = cast == Move.DASH ? launch.lerp(marks.getFirst(), .65)
-                        : age == 28 ? marks.getLast() : marks.getFirst();
-                dragon.soundAt(s, wake, SoundEvents.LIGHTNING_BOLT_IMPACT, age == 12 ? .48F : .85F, 1.12F);
+                        : age == Battle.RETURN_WAKE ? marks.getLast() : marks.getFirst();
+                dragon.soundAt(s, wake, SoundEvents.LIGHTNING_BOLT_IMPACT, age == Battle.FIRST_WAKE ? .48F : .85F, 1.12F);
             }
         }
         case TAIL -> dragon.playSound(SoundEvents.PLAYER_ATTACK_SWEEP, 1.62F, .56F);
@@ -293,8 +293,8 @@ public final class StrikeEffects {
         case RING -> dragon.playSound(SoundEvents.BREEZE_SLIDE, 1.42F, age == 0 ? .67F : 1.04F);
         case STAR -> dragon.playSound(SoundEvents.CONDUIT_ATTACK_TARGET, 1.6F, age == 0 ? .76F : 1.11F);
         case HAIL -> dragon.soundAt(s, marks.getFirst(), WhiteDragon.ICE_CRACK, 1.2F, age == 0 ? .71F : .95F);
-        case THUNDER -> dragon.soundAt(s, marks.getFirst(), age == 30 ? SoundEvents.LIGHTNING_BOLT_THUNDER
-                : SoundEvents.LIGHTNING_BOLT_IMPACT, 1.22F, age == 15 ? 1.14F : .84F);
+        case THUNDER -> dragon.soundAt(s, marks.getFirst(), age == Battle.BOLT_INTERVAL * 2 ? SoundEvents.LIGHTNING_BOLT_THUNDER
+                : SoundEvents.LIGHTNING_BOLT_IMPACT, 1.22F, age == Battle.BOLT_INTERVAL ? 1.14F : .84F);
         case PETAL, ECLIPSE -> {
             if (age == Battle.SLAM) {
                 dragon.soundAt(s, launch, DragonVoice.SLAM, 1F, 1F);
@@ -311,7 +311,7 @@ public final class StrikeEffects {
 
     void warning(ServerLevel s, AttackCycle attack, Vec3 launch, Vec3 axis, Vec3 goal, List<Vec3> marks) {
         Move cast = attack.move();
-        if (attack.remaining() > Presentation.warningLead(cast))
+        if (attack.remaining() > cast.lead)
             return;
         Vec3 start = dragon.castOrigin();
         boolean electric = attack.remaining() < 11;
@@ -319,7 +319,7 @@ public final class StrikeEffects {
         s.sendParticles(ParticleTypes.ENCHANT, dragon.getX(), dragon.getEyeY() + 0.4, dragon.getZ(), 5, .8, .5, .8, .15);
         if (cast == Move.CYCLONE || cast == Move.REBOUND)
             return;
-        switch (cast.spec.warning) {
+        switch (cast.warning) {
         case LANE -> new FrostPattern(Shape.LANE, start, Battle.rushWidth(cast, dragon.bodyScale()), electric,
                 axis, goal.subtract(launch).horizontalDistance()).send(s);
         case BREATH -> new FrostPattern(Shape.BREATH, start, Battle.FROST_REACH, electric, axis, 0).send(s);

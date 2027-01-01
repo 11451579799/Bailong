@@ -14,6 +14,7 @@ import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.minecraft.world.phys.shapes.Shapes;
 import net.minecraft.world.phys.shapes.VoxelShape;
 
 /** Per-dragon momentum and terrain probes. Only travel() moves the live entity. */
@@ -35,6 +36,34 @@ final class DragonSteering {
 
     void drive(Vec3 desired, double thrust, double response, double drag) {
         integrate(desired, thrust, response, drag, true, 0);
+    }
+
+    // A clear landing column does not guarantee that the broad skull
+    // can cross the gate leading into it. Check only the swept underside.
+    void descend(ServerLevel level, Vec3 remaining, boolean airborne) {
+        velocity = PursuitPath.fallStep(velocity, remaining, airborne);
+        accel = Vec3.ZERO;
+        if (!airborne || dragon.altarPos == null)
+            return;
+        AABB path = descentPath(dragon.getBoundingBox(), velocity, remaining);
+        if (path == null || !DragonTerrain.loaded(level, Mth.floor(path.minX), Mth.floor(path.minZ),
+                Mth.floor(path.maxX), Mth.floor(path.maxZ)))
+            return;
+        double drop = Shapes.collide(Direction.Axis.Y, path,
+                level.getBlockCollisions(dragon, path.expandTowards(0, velocity.y, 0)), velocity.y);
+        if (drop > velocity.y)
+            velocity = velocity.with(Direction.Axis.Y, drop);
+    }
+
+    static AABB descentPath(AABB box, Vec3 step, Vec3 remaining) {
+        double height = -remaining.y;
+        if (step.y >= 0 || height <= 1.8 || height > 16 || step.horizontalDistanceSqr() < .04)
+            return null;
+        // The head can drop below the lintel while still turning. Probe along
+        // the fixed landing bearing for up to eight ticks of full-speed glide.
+        double reach = Math.min(1, 8 * 1.8 / remaining.horizontalDistance());
+        return new AABB(box.minX, box.minY, box.minZ, box.maxX, box.minY + .05, box.maxZ)
+                .expandTowards(remaining.x * reach, 0, remaining.z * reach);
     }
 
     void pushOff(int remaining) {
@@ -298,7 +327,8 @@ final class DragonSteering {
         boolean slam = move == Move.WAVE || move == Move.ECLIPSE && dragon.clock() <= Battle.SLAM + 1;
         boolean contact = dragon.staggered() || slam || heavyFrame;
         double minimum = dragon.staggered() ? .48 : slam ? (move == Move.ECLIPSE ? 1.1 : .38) : heavyFrame ? .64
-                : dragon.lastStand() || dragon.answeringLowPass() && attack.resting() && !attack.lastHit() ? .58
+                : dragon.lastStand() || attack.closeRecovery()
+                        || dragon.answeringLowPass() && attack.resting() && !attack.lastHit() ? .58
                 : attack.resting() || move == Move.TAIL ? 1.65 : 3.35;
         double vy = PursuitPath.vertical(velocity.y, dragon.getY() - support, minimum, contact);
         if (vy > velocity.y) {

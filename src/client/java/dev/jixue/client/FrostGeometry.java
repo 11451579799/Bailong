@@ -5,10 +5,8 @@ import com.mojang.blaze3d.vertex.*;
 import dev.jixue.client.FrostArt.*;
 import dev.jixue.combat.Battle.Move;
 import dev.jixue.combat.Battle;
-import dev.jixue.combat.Presentation;
 import dev.jixue.combat.Telegraph;
 import dev.jixue.flight.Flight;
-import java.util.*;
 import net.minecraft.world.phys.Vec3;
 import org.joml.Quaternionf;
 import static java.lang.Math.*;
@@ -53,11 +51,6 @@ public abstract class FrostGeometry {
 
     static double sat(double value) {
         return clamp(value, 0., 1.);
-    }
-
-    static double easeIn(double x) {
-        x = sat(x);
-        return x * x;
     }
 
     static double easeOut(double x) {
@@ -146,19 +139,11 @@ public abstract class FrostGeometry {
             float cax = ax + ox0, cay = ay + oy0, caz = az + oz0;
             float cbx = bx + ox0 * 0.86f, cby = by + oy0 * 0.86f, cbz = bz + oz0 * 0.86f;
             for (int k = 1; k <= 4; k++) {
-                float ox, oy, oz;
-                if (k == 4) {
-                    ox = ox0;
-                    oy = oy0;
-                    oz = oz0;
-                } else {
-                    float ca = -sn, sa = cs;
-                    cs = ca;
-                    sn = sa;
-                    ox = ux * ca + zx * sa;
-                    oy = uy * ca + zy * sa;
-                    oz = uz * ca + zz * sa;
-                }
+                // Four exact quarter turns close the square without trigonometric drift.
+                float prevCos = cs;
+                cs = -sn;
+                sn = prevCos;
+                float ox = ux * cs + zx * sn, oy = uy * cs + zy * sn, oz = uz * cs + zz * sn;
                 float nax = ax + ox, nay = ay + oy, naz = az + oz;
                 float nbx = bx + ox * 0.86f, nby = by + oy * 0.86f, nbz = bz + oz * 0.86f;
                 boolean even = (k & 1) == 0;
@@ -180,6 +165,13 @@ public abstract class FrostGeometry {
             VoxelDraw.orientedBox(pose, out, ax + dx * frac, ay + dy * frac, az + dz * frac,
                     ux, uy, uz, vx, vy, vz, zx, zy, zz, hs, hy, hs, WHITE, collarAlpha);
         }
+    }
+
+    // Bolts and rings use X near vertical. Beams use VoxelDraw's Z reference instead.
+    private void transverse(float vx, float vy, float vz) {
+        boolean vertical = abs(vy) > .9f;
+        float x = vertical ? 0f : -vz, y = vertical ? vz : 0f, z = vertical ? -vy : vx;
+        scratchVec.set(x, y, z).mul(1f / (float) sqrt(x * x + y * y + z * z));
     }
 
     void stepBolt(Vec3 a, Vec3 b, double w, int col, double alpha, int segs, double seed) {
@@ -204,21 +196,8 @@ public abstract class FrostGeometry {
             return;
         float len = (float) sqrt(lenSq);
         float vx = dx / len, vy = dy / len, vz = dz / len;
-        // perp = normalize(v x ref) where ref = X if |vy| > 0.9 else Y
-        float p1x, p1y, p1z;
-        if (abs(vy) > 0.9f) {
-            p1x = 0f;
-            p1y = vz;
-            p1z = -vy;
-        } else {
-            p1x = -vz;
-            p1y = 0f;
-            p1z = vx;
-        }
-        float p1Inv = 1f / (float) sqrt(p1x * p1x + p1y * p1y + p1z * p1z);
-        p1x *= p1Inv;
-        p1y *= p1Inv;
-        p1z *= p1Inv;
+        transverse(vx, vy, vz);
+        float p1x = scratchVec.x, p1y = scratchVec.y, p1z = scratchVec.z;
         float p2x = vy * p1z - vz * p1y, p2y = vz * p1x - vx * p1z, p2z = vx * p1y - vy * p1x;
         float prevX = ax, prevY = ay, prevZ = az;
         float stepUnit = min(1.32f, len * .068f);
@@ -305,20 +284,8 @@ public abstract class FrostGeometry {
             ny = 1f;
             nz = 0f;
         }
-        float ux, uy, uz;
-        if (abs(ny) > 0.9f) {
-            ux = 0f;
-            uy = nz;
-            uz = -ny;
-        } else {
-            ux = -nz;
-            uy = 0f;
-            uz = nx;
-        }
-        float uInv = 1f / (float) sqrt(ux * ux + uy * uy + uz * uz);
-        ux *= uInv;
-        uy *= uInv;
-        uz *= uInv;
+        transverse(nx, ny, nz);
+        float ux = scratchVec.x, uy = scratchVec.y, uz = scratchVec.z;
         float vx = ny * uz - nz * uy, vy = nz * ux - nx * uz, vz = nx * uy - ny * ux;
         double spin = floor(age * 0.5) * 0.08;
         int nBlocks = max(6, min(farLod ? 8 : 16, count));
@@ -381,27 +348,18 @@ public abstract class FrostGeometry {
         }
     }
 
-    /** Stepped 3-tier Minecraft voxel crystal obelisk (zero allocations). */
-    void crystal(Vec3 c, double radius, double height, double rot, int tone, double alpha) {
-        double effAlpha = alpha * opacity;
-        if (effAlpha * 255 < 1 || height <= 0.05)
-            return;
-        float cx = (float) c.x, cy = (float) c.y, cz = (float) c.z;
-        float r1 = (float) max(0.08, radius * 0.92);
-        float r2 = r1 * 0.66f, r3 = r1 * 0.38f;
-        float h1 = (float) (height * 0.38), h2 = (float) (height * 0.36), h3 = (float) (height * 0.26);
-        VoxelDraw.box(pose, out, cx, cy + h1 * 0.5f, cz, r1, h1 * 0.5f, r1, tone, effAlpha * 0.82);
-        VoxelDraw.box(pose, out, cx, cy + h1 + h2 * 0.5f, cz, r2, h2 * 0.5f, r2, light, effAlpha * 0.88);
-        VoxelDraw.box(pose, out, cx, cy + h1 + h2 + h3 * 0.5f, cz, r3, h3 * 0.5f, r3, WHITE, effAlpha * 0.95);
+    public static double hailPulse(double clock) {
+        return clock < Battle.HAIL_LOCK ? clock : clock - Battle.HAIL_REPEAT;
     }
 
-    public static double hailPulse(double clock) {
-        return clock < 1 ? clock : clock - Battle.HAIL_REPEAT;
+    // Only the first phase keeps the original marks through both volleys.
+    public static double hailImpactAge(double clock, int tier) {
+        return tier == 1 && clock < Battle.HAIL_REPEAT ? clock : hailPulse(clock);
     }
 
     public static double hailHeight(double clock, int tier, boolean ascended) {
-        double duration = clock < 1 ? min(Presentation.warningLead(Move.HAIL), Battle.windupTicks(Move.HAIL, tier, ascended))
-                : Battle.HAIL_REPEAT - 1;
+        double duration = clock < Battle.HAIL_LOCK ? min(Move.HAIL.lead, Move.HAIL.windup(tier, ascended))
+                : Battle.HAIL_LEAD;
         double fall = sat(1 + hailPulse(clock) / (duration * .62));
         return 14.7 * (1 - fall * fall);
     }
@@ -413,7 +371,7 @@ public abstract class FrostGeometry {
     public static double windupHaloAlpha(Move m, double clock, int tier, boolean ascended) {
         if (m == null)
             return 0.;
-        double windDur = Battle.windupTicks(m, tier, ascended);
+        double windDur = m.windup(tier, ascended);
         if (clock < -windDur - 2. || clock > 5.5)
             return 0.;
         double prog = sat(1. + clock / windDur);
@@ -436,10 +394,14 @@ public abstract class FrostGeometry {
         return move != null && (!iceMove(move) || move == Move.HAIL);
     }
 
+    Vec3 relative(org.joml.Vector3f p) {
+        return new Vec3(p.x + q.frame().ox(), p.y + q.frame().oy() + Flight.RENDER_Y_OFFSET * q.bodyScale(), p.z + q.frame().oz());
+    }
+
     Vec3 anchor(int part, org.joml.Vector3f local) {
         q.headPose().rig().bend(part, scratchVec.set(local)).mul(q.headPose().rig().meshScale(part)).rotate(q.headPose().rig().rotation(part, scratchRotation))
                 .add(q.headPose().rig().x(part), q.headPose().rig().y(part), q.headPose().rig().z(part));
-        return new Vec3(scratchVec.x + q.frame().ox(), scratchVec.y + q.frame().oy() + Flight.RENDER_Y_OFFSET * q.bodyScale(), scratchVec.z + q.frame().oz());
+        return relative(scratchVec);
     }
 
     Vec3 axis(int part, org.joml.Vector3f local) {
@@ -460,10 +422,8 @@ public abstract class FrostGeometry {
     }
 
     Vec3 mouth() {
-        if (q.headPose().rig() != null) {
-            var p = Flight.breathOrigin(q.headPose().rig());
-            return new Vec3(p.x + q.frame().ox(), p.y + q.frame().oy() + Flight.RENDER_Y_OFFSET * q.bodyScale(), p.z + q.frame().oz());
-        }
+        if (q.headPose().rig() != null)
+            return relative(Flight.breathOrigin(q.headPose().rig()));
         double size = Flight.HEAD_SIZE * q.bodyScale() * Flight.HEAD_FACTOR;
         return q.headPose().headOrigin().add(q.headPose().headFwd().scale(1.92 * size)).subtract(q.headPose().headUp().scale(.48 * size));
     }

@@ -2,7 +2,7 @@ package dev.jixue.combat;
 
 import dev.jixue.math.Easing;
 import dev.jixue.combat.Battle.Move;
-import dev.jixue.combat.MoveSpec.Threat;
+import dev.jixue.combat.Battle.Move.Threat;
 
 /** One combat palette independent of the dragon skin, lighting and difficulty. */
 public enum Telegraph {
@@ -19,7 +19,7 @@ public enum Telegraph {
     }
 
     public static Telegraph of(Move move, int phase, boolean ascended, double t, boolean safe) {
-        Threat threat = move.spec.threat(phase, ascended, safe);
+        Threat threat = move.threat(phase, ascended, safe);
         if (threat == Threat.JADE)
             return JADE;
         if (move == Move.LANCE && t >= Battle.RETURN_LOCK)
@@ -29,17 +29,17 @@ public enum Telegraph {
 
     // Reset only when the next footprint is revealed. Every hit ends at exactly 1.
     public static double progress(Move move, double t) {
-        int lead = Presentation.warningLead(move);
+        int lead = move.lead;
         if (t < 0)
             return charge(t, lead);
         return switch (move) {
             case LANCE -> t < Battle.RETURN_LOCK ? 1 :
                     charge(t - Battle.RETURN_BITE, Battle.RETURN_BITE - Battle.RETURN_LOCK);
             case STAR, PETAL, ECLIPSE -> Presentation.nextBloom(move, t) ? charge(t - Battle.SECOND_BLOOM, lead) : 1;
-            case RING -> t < 5 ? 1 : charge(t - 10, 5);
-            case HAIL -> t < 3 ? 1 : charge(t - Battle.HAIL_REPEAT, Battle.HAIL_REPEAT - 3);
+            case RING -> t < 5 ? 1 : charge(t - Battle.VORTEX_REPEAT, Battle.VORTEX_REPEAT - 5);
+            case HAIL -> t < Battle.HAIL_LOCK ? 1 : charge(t - Battle.HAIL_REPEAT, Battle.HAIL_LEAD);
             case THUNDER -> charge(Presentation.thunderBeat(t), 14);
-            case DASH -> t < 1 ? 1 : charge(t - 10, 9);
+            case DASH -> t < 1 ? 1 : charge(t - Battle.DASH_WAKE, Battle.DASH_WAKE - 1);
             default -> 1;
         };
     }

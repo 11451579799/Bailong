@@ -143,13 +143,15 @@ public final class BalancePlayer {
             lastHead = head;
             lastSeen = tick;
         } else {
-            head = tick - lastSeen < 10 ? lastHead : null;
+            // A fallen target can disappear behind a low parapet. Remember only
+            // the last visible point, never the live position behind cover.
+            head = tick - lastSeen < (d.staggerTicks() > 0 ? 30 : 10) ? lastHead : null;
             velocity = velocity.scale(.7);
         }
         // Same warning and wave presentation as BossHud. Do not reveal an unannounced cast.
         var move = Battle.Move.fromCast(d.casting());
         int clock = d.clock();
-        if (move != null && clock < -Presentation.warningLead(move)
+        if (move != null && clock < -move.lead
                 && !(move == Battle.Move.ECLIPSE && Battle.eyeOpen(clock)))
             move = null;
         Vec3 mark = move == null ? null : d.castOrigin();
@@ -157,6 +159,12 @@ public final class BalancePlayer {
         if (move == Battle.Move.WAVE) {
             Vec3 v = p.position().subtract(mark);
             jump = Presentation.clawResponse(clock, v.horizontalDistance(), v.y) == Presentation.Response.JUMP;
+        } else if (move == Battle.Move.TAIL || move == Battle.Move.SKYFALL) {
+            Vec3 v = p.position().subtract(mark);
+            var cue = move == Battle.Move.TAIL
+                    ? Presentation.tailResponse(clock, v.horizontalDistance(), v.yRot((float) Math.toRadians(d.aim())).z, v.y)
+                    : Presentation.skyfallResponse(clock, v.horizontalDistance(), v.y);
+            jump = cue == Presentation.Response.JUMP;
         } else if (move == Battle.Move.ECLIPSE) {
             Vec3 v = p.position().subtract(mark);
             jump = Presentation.eclipseResponse(clock, v.x, v.y, v.z, d.cutChannels()) == Presentation.Response.JUMP;
@@ -243,14 +251,17 @@ public final class BalancePlayer {
         boolean bow = style.equals("bow");
         boolean eyeOpen = v.move == Battle.Move.ECLIPSE && Battle.eyeOpen(v.clock);
         wardTicks = v.ward ? wardTicks + 1 : 0;
-        boolean supplement = wardTicks > 300 && !bow && !mixed && !strict;
+        boolean supplement = wardTicks > 300 && !bow && !mixed && !strict
+                && !style.equals("melee") && !style.equals("guard");
         boolean shootEye = eyeOpen && (supplement || mixed || bow);
         Vec3 head = v.head;
         double range = head == null ? 200 : head.distanceTo(eye);
         // Matched variants differ only in the choice at a reachable fallen head.
         boolean takeEye = (style.equals("mixed") || style.equals("orbitguard")) && v.down && !v.ward
                 && range <= 8.5 && head.y < eye.y + 4.5;
-        boolean vault = !takeEye && v.mount && v.charged && !v.duel && v.pylon != null
+        // Activating a charged pylon during a mount window can also board
+        // the dragon. A wire trial must still rely on both connected seals.
+        boolean vault = rider && !takeEye && v.mount && v.charged && !v.duel && v.pylon != null
                 && v.pylon.closerToCenterThan(pos, 7) && (v.head == null || v.head.y > pos.y + 6);
         var part = mc.hitResult instanceof EntityHitResult hit && hit.getEntity() instanceof DragonPart target ? target : null;
         boolean dash = v.move == Battle.Move.DASH || v.move == Battle.Move.LANCE;
@@ -291,7 +302,9 @@ public final class BalancePlayer {
             }
             return;
         }
-        if (meal >= 0 && (!p.isUsingItem() && tick - eat > 7 || tick - eat > 40))
+        // Release ordinary food for a block or punish. Keep emergency healing.
+        if (meal == 5 && (defend || v.open && p.getHealth() >= 6)
+                || meal >= 0 && (!p.isUsingItem() && tick - eat > 7 || tick - eat > 40))
             meal = -1;
         if (meal < 0 && tick - eat > 55 && !defend && !shootEye && (!v.open && !v.mount || p.getHealth() < 6)) {
             if (p.getHealth() < 12 && !p.getInventory().getItem(4).isEmpty())
@@ -389,7 +402,7 @@ public final class BalancePlayer {
                     use = tick;
                 }
             }
-        } else if (v.pylon != null && !v.duel && !v.dome && !v.open && !v.linked
+        } else if (v.pylon != null && !v.duel && !v.dome && !v.open && !v.linked && !(wardWire && v.mount)
                 && (v.call && !v.charged || v.charged && eyeOpen) && !shootEye
                 && tick >= fleeUntil
                 && (style.equals("pylon") || v.pylon.closerToCenterThan(pos, 6))) {
@@ -434,14 +447,19 @@ public final class BalancePlayer {
             action = orbit ? "orbit" : "seek";
             Vec3 aim = !orbit && !bow && !takeEye && v.close != null && !v.mount && range > 4 ? v.close : head;
             look(p, aim);
+            // Hold the counter lane until the head descends. Orbit probes keep circling.
+            if (!orbit && !bow && v.open && aim != null && radius < 15)
+                run = Vec3.ZERO;
             if ((!orbit || v.open) && !bow && (v.open || !dash && range < 15 || v.close != null) && aim != null
                     && aim.y < eye.y + 5 && radius < 15 && (v.open || tick >= fleeUntil)) {
                 Vec3 gap = aim.subtract(eye);
-                run = gap.horizontalDistance() > 2.1 ? gap.horizontal().normalize() : Vec3.ZERO;
+                run = !orbit && v.down && p.horizontalCollision && gap.horizontalDistance() > 4
+                        ? route(p, aim) : gap.horizontalDistance() > 2.1 ? gap.horizontal().normalize() : Vec3.ZERO;
                 if (p.onGround() && gap.horizontalDistance() < 4 && gap.y > 2.4)
                     next.add(o.keyJump);
             }
-            if (slot(mc, 2) && part != null && !bow && (!orbit || v.open && part.slot() <= 1)
+            if (slot(mc, 2) && part != null && !bow && !(strict && v.ward)
+                    && (!orbit || v.open && part.slot() <= 1)
                     && tick - swing >= 12 && p.getAttackStrengthScale(0) >= .94) {
                 click = o.keyAttack;
                 action = "swing";
@@ -460,7 +478,7 @@ public final class BalancePlayer {
         }
         walk(o, p, run);
         if (p.onGround() && (p.horizontalCollision && run.lengthSqr() > 0
-                || !orbit && (v.jump || v.move == Battle.Move.TAIL && v.clock == -4)))
+                || !orbit && v.jump))
             next.add(o.keyJump);
     }
 

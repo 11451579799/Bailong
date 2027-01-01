@@ -151,8 +151,8 @@ final class SpectacleTest {
     void telegraphsAndCameraEffects() {
         for (Move move : Move.values()) {
             assertTrue(Telegraph.of(move, 3, true, 0, true) == Telegraph.JADE);
-            assertTrue(Telegraph.progress(move, -move.spec.lead) == 0 && Telegraph.progress(move, 0) == 1);
-            assertTrue(Telegraph.progress(move, -move.spec.lead * .5) == .5);
+            assertTrue(Telegraph.progress(move, -move.lead) == 0 && Telegraph.progress(move, 0) == 1);
+            assertTrue(Telegraph.progress(move, -move.lead * .5) == .5);
         }
         assertTrue(Telegraph.of(Move.FROST, 3, true, -4, false) == Telegraph.ICE);
         assertTrue(Telegraph.of(Move.LANCE, 2, false, Battle.RETURN_LOCK, false) == Telegraph.SOLAR_GOLD);

@@ -39,7 +39,7 @@ public final class CombatMechanics {
     }
 
     public static boolean missingBolt(int severed, Move move, int age) {
-        return move == Move.THUNDER && (severed & TEMPEST) != 0 && age >= 1 && age <= 15;
+        return move == Move.THUNDER && (severed & TEMPEST) != 0 && age >= 1 && age <= Battle.BOLT_INTERVAL;
     }
 
     public static float armorMultiplier(int phase, boolean head, boolean eye) {
@@ -162,6 +162,16 @@ public final class CombatMechanics {
         return 4 + 2 * Math.max(0, phase - 1) + (ascended ? 3 : 0);
     }
 
+    // Later chains include longer flights. Only a direct head strike can
+    // renew this grace period. Decay resumes in reach or when disengaged.
+    public static int meleePressureTicks(int phase) {
+        return 240 + 60 * (phase - 1);
+    }
+
+    public static boolean keepMeleePressure(int remaining, double rangeSq, boolean passive, boolean headInReach) {
+        return remaining > 0 && !passive && rangeSq <= 24 * 24 && !headInReach;
+    }
+
     public static int applyPostureDecay(int stance, int ticksSincePressure, int phase, boolean ascended,
             boolean resting, boolean exposed) {
         // A short disengagement is free. Longer retreats cost balance in small, visible steps.
@@ -176,7 +186,7 @@ public final class CombatMechanics {
 
     /** Heavy slams and storms shatter a passively held shield (Perfect Deflect & Reversal remain completely safe). */
     public static boolean breaksPassiveShield(Move move, int phase, boolean ascended) {
-        return move != null && move.spec.breaksGuard(phase, ascended);
+        return move != null && move.breaksGuard(phase, ascended);
     }
 
     public static int guardBreakCooldownTicks(Move move, int phase, boolean ascended) {
@@ -388,6 +398,19 @@ public final class CombatMechanics {
             adaptation.clear();
         }
 
+        // Direct hits and successful counters take priority over incidental motion.
+        // Never suppress damage or the next telegraphed attack with this timer.
+        private static final int CONTROL_RECOVERY = 8;
+        private final Object2IntOpenHashMap<UUID> protectedUntil = new Object2IntOpenHashMap<>();
+
+        public boolean movementProtected(UUID target, int tick) {
+            return tick < protectedUntil.getInt(target);
+        }
+
+        public void protectMovement(UUID target, int tick) {
+            protectedUntil.put(target, tick + CONTROL_RECOVERY);
+        }
+
         private final Object2IntOpenHashMap<UUID> lastStrike = new Object2IntOpenHashMap<>();
         private final Object2IntOpenHashMap<UUID> lastParryTick = new Object2IntOpenHashMap<>();
         private final Object2IntOpenHashMap<UUID> parryStreak = new Object2IntOpenHashMap<>();
@@ -397,6 +420,7 @@ public final class CombatMechanics {
         private final List<UpdraftColumn> updrafts = new ArrayList<>();
 
         public void clear() {
+            protectedUntil.clear();
             lastStrike.clear();
             lastParryTick.clear();
             parryStreak.clear();
@@ -415,6 +439,7 @@ public final class CombatMechanics {
         }
 
         public void prune(int nowTick) {
+            protectedUntil.values().removeIf((int until) -> nowTick >= until);
             lastStrike.values().removeIf((int t) -> nowTick - t > PRESSURE_TICKS);
             lastParryTick.values().removeIf((int t) -> nowTick - t > PARRY_CHAIN_WINDOW_TICKS * 2);
             parryStreak.keySet().retainAll(lastParryTick.keySet());
@@ -555,7 +580,7 @@ public final class CombatMechanics {
 
     // The seal can catch a committed run, including the turn before the second bite.
     public static boolean sealWindow(Move move) {
-        return move == Move.DASH || move == Move.LANCE;
+        return Battle.isRush(move);
     }
 
     public static boolean validTetherSpan(double dx, double dz) {

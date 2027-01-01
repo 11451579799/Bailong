@@ -12,6 +12,9 @@ import net.minecraft.tags.DamageTypeTags;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.player.Player;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.phys.AABB;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import static dev.jixue.entity.StrikeEffects.BLUE_ICE_SHARD;
 import static dev.jixue.entity.StrikeEffects.FROST_SPARK;
@@ -38,6 +41,26 @@ record DragonDamage(Vec3 eye, boolean projectile, boolean plungeCrit, float armo
             impactDamage *= CombatMechanics.PLUNGE_DAMAGE_MULTIPLIER;
         boolean first = eye != null && !projectile && broken > 0 && !meleeEyeHit && !braced;
         return new DragonDamage(eye, projectile, plungeCrit, armor, impactDamage * part.spec().damageScale() * armor, first);
+    }
+
+    static boolean directMelee(DamageSource source, Entity attacker) {
+        return attacker instanceof ServerPlayer && source.getDirectEntity() == attacker
+                && (source.is(DamageTypeTags.IS_PLAYER_ATTACK) || source.is(DamageTypeTags.IS_MACE_SMASH))
+                && !source.is(DamageTypeTags.IS_PROJECTILE) && !source.is(DamageTypeTags.IS_EXPLOSION);
+    }
+
+    // Check the struck part, not the dragon's distant root or the centre
+    // of a box that may extend behind a wall.
+    static boolean aimedAt(ServerLevel world, ServerPlayer player, DragonPart part) {
+        Vec3 eye = player.getEyePosition();
+        Vec3 end = eye.add(player.getLookAngle().scale(player.entityInteractionRange()));
+        Vec3 contact = contact(part.getBoundingBox(), eye, end);
+        return contact != null && (contact == eye || world.clip(new ClipContext(eye, contact,
+                ClipContext.Block.COLLIDER, ClipContext.Fluid.NONE, player)).getType() == HitResult.Type.MISS);
+    }
+
+    static Vec3 contact(AABB box, Vec3 start, Vec3 end) {
+        return box.contains(start) ? start : box.clip(start, end).orElse(null);
     }
 
     private static Vec3 struckEye(Flight serverFlight, WhiteDragon dragon, DamageSource source, boolean broken) {

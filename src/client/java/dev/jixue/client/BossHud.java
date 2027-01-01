@@ -1,5 +1,7 @@
 package dev.jixue.client;
 
+import static dev.jixue.client.VoxelDraw.packArgb;
+
 import dev.jixue.math.Easing;
 import dev.jixue.combat.Battle;
 import dev.jixue.combat.Presentation;
@@ -216,11 +218,19 @@ public final class BossHud {
             if (activeClock < 24 && !nearest.sigils(0).isEmpty())
                 delta = delta.subtract(nearest.sigils(0).getFirst());
             response = Presentation.eclipseResponse(activeClock, delta.x, delta.y, delta.z, nearest.cutChannels());
-        } else if (activeMove == Battle.Move.WAVE) {
+        } else if (activeMove == Battle.Move.WAVE || activeMove == Battle.Move.TAIL || activeMove == Battle.Move.SKYFALL) {
             Vec3 delta = mc.player.position().subtract(nearest.castOrigin());
-            response = Presentation.clawResponse(activeClock, delta.horizontalDistance(), delta.y);
+            double radius = delta.horizontalDistance();
+            if (activeMove == Battle.Move.TAIL)
+                response = Presentation.tailResponse(activeClock, radius, delta.yRot((float) Math.toRadians(nearest.aim())).z, delta.y);
+            else if (activeMove == Battle.Move.SKYFALL)
+                response = Presentation.skyfallResponse(activeClock, radius, delta.y);
+            else
+                response = Presentation.clawResponse(activeClock, radius, delta.y);
         }
         warningTicks = Presentation.warningTicks(activeMove, activeClock, nearest.severedHorns());
+        if (activeMove == Battle.Move.TAIL || activeMove == Battle.Move.SKYFALL)
+            warningTicks = 0;
         if (activeMove == Battle.Move.THUNDER && StormBanks.quiet(nearest.cloudState(), activeClock))
             warningTicks = 0;
         // The player often looks up at the dragon. Only direct them across a boundary
@@ -257,18 +267,12 @@ public final class BossHud {
         // Close high-speed aerial dive / swoop aerodynamic camera buffeting
         Battle.Move move = activeMove;
         if (bossVisible && whooshCooldown == 0 && bestD2 < 14.5 * 14.5
-                && (move == Battle.Move.DASH || move == Battle.Move.LANCE || move == Battle.Move.TAIL
-                        || move == Battle.Move.WAVE || move == Battle.Move.ECLIPSE)
+                && (move != null && (move.lowPass() || move == Battle.Move.ECLIPSE))
                 && activeClock >= 0 && activeClock <= 16) {
             whooshCooldown = 14;
             double fall = Presentation.distanceFalloff(distance, 15.5);
             CameraImpulse.addDirect(0.78 * fall, 12.0, 5.6, 1.15 * fall, 1.05);
         }
-    }
-
-    private static int argb(int rgb, double alpha) {
-        int a = (int) Math.round(Math.clamp(alpha, 0., 1.) * 255.);
-        return (a << 24) | (rgb & 0xFFFFFF);
     }
 
     // Reserve the full silhouette for a live encounter or the last fall at
@@ -513,7 +517,7 @@ public final class BossHud {
         int cx = w / 2, cy = h / 2;
         int gap = MODEL.hitConfirmMajor ? 6 : 5;
         int len = MODEL.hitConfirmMajor ? 4 : 3;
-        int col = argb(MODEL.hitConfirmRgb, alpha * 0.92);
+        int col = packArgb(MODEL.hitConfirmRgb, alpha * 0.92);
         for (int sx = -1; sx <= 1; sx += 2) {
             for (int sy = -1; sy <= 1; sy += 2) {
                 int x0 = cx + sx * gap, y0 = cy + sy * gap;
@@ -527,7 +531,7 @@ public final class BossHud {
     private static void drawOffscreenThreat(GuiGraphicsExtractor g, Minecraft mc, int w, int h, double sec) {
         Battle.Move move = activeMove;
         if (move == null || activeClock >= move.duration()
-                || move != Battle.Move.ECLIPSE && activeClock < -Presentation.warningLead(move))
+                || move != Battle.Move.ECLIPSE && activeClock < -move.lead)
             return;
         Camera cam = mc.gameRenderer.mainCamera();
         if (cam == null || !cam.isInitialized())
@@ -536,7 +540,7 @@ public final class BossHud {
         var left = cam.leftVector();
         var up = cam.upVector();
         Vec3 to = activeBossPos.subtract(cam.position());
-        boolean urgent = move == Battle.Move.DASH || move == Battle.Move.LANCE || move == Battle.Move.TAIL
+        boolean urgent = Battle.isRush(move) || move == Battle.Move.TAIL
                 || move == Battle.Move.SKYFALL || move == Battle.Move.REBOUND || move == Battle.Move.ECLIPSE;
         var arrow = Presentation.offscreenThreat(fwd.x(), fwd.y(), fwd.z(), -left.x(), -left.y(), -left.z(),
                 up.x(), up.y(), up.z(), to.x, to.y, to.z, urgent);
@@ -547,8 +551,8 @@ public final class BossHud {
         int py = (int) Math.round(h * 0.5 + arrow.sy() * rad);
         double pulse = urgent ? 0.62 + 0.38 * Math.sin(sec * 14.0) : 0.68;
         int rgb = urgent ? 0xFFCE63 : 0x7CEBFF;
-        int col = argb(rgb, pulse * 0.90);
-        int core = argb(0xFFFFFF, pulse * 0.95);
+        int col = packArgb(rgb, pulse * 0.90);
+        int core = packArgb(0xFFFFFF, pulse * 0.95);
         // Clean oriented 3-dot diamond chevron pointing toward the off-screen dragon
         int tipX = (int) Math.round(px + arrow.sx() * 4.0);
         int tipY = (int) Math.round(py + arrow.sy() * 4.0);
@@ -565,12 +569,12 @@ public final class BossHud {
 
     private static void drawAtmosphere(GuiGraphicsExtractor g, int w, int h, double scale, double sec) {
         if (CameraImpulse.edge > .01) {
-            int bright = argb(CameraImpulse.edgeColor, CameraImpulse.edge);
-            int fade = argb(CameraImpulse.edgeColor, 0);
+            int bright = packArgb(CameraImpulse.edgeColor, CameraImpulse.edge);
+            int fade = packArgb(CameraImpulse.edgeColor, 0);
             g.fillGradient(0, 0, w, h / 7, bright, fade);
             g.fillGradient(0, h - h / 7, w, h, fade, bright);
             for (int i = 0; i < 7; i++) {
-                int ink = argb(CameraImpulse.edgeColor, CameraImpulse.edge * (7 - i) / 10);
+                int ink = packArgb(CameraImpulse.edgeColor, CameraImpulse.edge * (7 - i) / 10);
                 g.fill(i * 2, 0, i * 2 + 2, h, ink);
                 g.fill(w - i * 2 - 2, 0, w - i * 2, h, ink);
             }
@@ -579,22 +583,22 @@ public final class BossHud {
         if (vig > 0.005) {
             double breath = 0.86 + 0.14 * Math.sin(sec * (activePosture == Flight.ROARING ? 6.0 : 2.1));
             int rgb = activePhase == 3 ? 0x1D1136 : activePhase == 2 ? 0x0C2338 : 0x102C34;
-            int edge = argb(rgb, vig * breath * 0.72);
-            int clear = argb(rgb, 0.);
+            int edge = packArgb(rgb, vig * breath * 0.72);
+            int clear = packArgb(rgb, 0.);
             int band = Math.max(22, h / 11);
             g.fillGradient(0, 0, w, band, edge, clear);
             g.fillGradient(0, h - band, w, h, clear, edge);
         }
         double flash = MODEL.currentFlashAlpha() * scale;
         if (flash > 0.005) {
-            int edge = argb(MODEL.flashRgb, flash * 0.85);
-            int clear = argb(MODEL.flashRgb, 0.);
+            int edge = packArgb(MODEL.flashRgb, flash * 0.85);
+            int clear = packArgb(MODEL.flashRgb, 0.);
             int band = Math.max(28, h / 9);
             g.fillGradient(0, 0, w, band, edge, clear);
             g.fillGradient(0, h - band, w, h, clear, edge);
             // Crisp slim side rim highlights
             int sideW = Math.max(10, w / 42);
-            int sideCol = argb(MODEL.flashRgb, flash * 0.48);
+            int sideCol = packArgb(MODEL.flashRgb, flash * 0.48);
             g.fill(0, 0, sideW, h, sideCol);
             g.fill(w - sideW, 0, w, h, sideCol);
         }
@@ -662,7 +666,8 @@ public final class BossHud {
 
         // Title & Phase Header (drawn cleanly in separate color segments so accent stays vivid)
         boolean duel = tracked != null && tracked.lastStand();
-        String phaseTitle = local(duel ? "hud.jixue.duel" : tracked != null && tracked.warded()
+        boolean ward = tracked != null && tracked.warded();
+        String phaseTitle = local(duel ? "hud.jixue.duel" : ward
                 ? "hud.jixue.ward" : WhiteDragon.phaseTitle(activePhase));
         int accent = duel ? 0xFFFFDB87 : activeAscended ? 0xFFE6A4FF
                 : activePhase == 3 ? 0xFFD8AEFF : activePhase == 2 ? 0xFF7CE0FF : activeJade ? 0xFF8EF7E6 : 0xFFC5B3FF;
@@ -677,15 +682,15 @@ public final class BossHud {
         if (tracked != null && tracked.canMount()) {
             if (!tracked.canMount(Minecraft.getInstance().player))
                 badge = local("hud.jixue.priority");
-            else if (tracked.warded() && tracked.reverseScale())
-                badge = local("hud.jixue.mount_scale");
+            else if (ward)
+                badge = local(tracked.reverseScale() ? "hud.jixue.mount_scale" : "hud.jixue.ward_mount");
             else
                 badge = local(activeStagger > 0 ? "hud.jixue.mount_break" : "hud.jixue.mount");
         } else if (activeStagger > 0) {
             badge = tracked != null && tracked.bracingForDuel() ? local("hud.jixue.brace") : local("hud.jixue.stagger");
             badgeColor = 0xFFFFE98A;
         } else if (activePosture == 1) {
-            badge = local("hud.jixue.pursue");
+            badge = local(ward && !tracked.carryingRider() ? "hud.jixue.ward_strike" : "hud.jixue.pursue");
             badgeColor = 0xFF8CF6D8;
         } else if (duel && move == Battle.Move.DASH && activeClock <= 5 && (activeClock >= 0 || warning != null)) {
             badge = activeClock < -1 ? local("hud.jixue.talon") : local("hud.jixue.parry");
@@ -693,9 +698,10 @@ public final class BossHud {
         } else if (Battle.exposed(move, activeClock)) {
             double pulse = 0.65 + 0.35 * Math.sin(sec * 16.0);
             badge = local("hud.jixue.weak");
-            badgeColor = argb(Telegraph.JADE.edge, Math.max(.78, pulse));
+            badgeColor = packArgb(Telegraph.JADE.edge, Math.max(.78, pulse));
         } else if (response != Presentation.Response.NONE) {
-            badge = local(response.text);
+            badge = move == Battle.Move.TAIL && response == Presentation.Response.JUMP
+                    ? local("hud.jixue.jump") : local(response.text);
             badgeColor = response.color;
         } else if (move == Battle.Move.WAVE && activeClock < 0 && warning != null) {
             badge = local("hud.jixue.wave");
@@ -729,7 +735,7 @@ public final class BossHud {
         // Frame & Obsidian Backing (crimson-gold heartbeat during the final stand)
         boolean desperate = duel && activeStagger == 0;
         int frameCol = activeStagger > 0 ? 0xFFF3D57C
-                : desperate ? argb(0xFFCA70, 0.80 + 0.20 * Math.sin(sec * 6.0))
+                : desperate ? packArgb(0xFFCA70, 0.80 + 0.20 * Math.sin(sec * 6.0))
                         : activePhase == 3 ? 0xCC9D7BE0 : 0xCCA8BFC8;
         g.fill(x - 2, y - 2, x + barW + 2, y + barH + 2, 0xC8091018);
         g.outline(x - 1, y - 1, barW + 2, barH + 2, frameCol);
@@ -779,7 +785,7 @@ public final class BossHud {
         if (MODEL.comboDamage >= 1.0 && MODEL.comboTimerSec > 0.) {
             double fade = Easing.smooth(MODEL.comboTimerSec / 0.45);
             String dmg = "-" + Math.round(MODEL.comboDamage);
-            g.text(font, dmg, x + barW + 7, y - 1, argb(0xFCE49A, fade), true);
+            g.text(font, dmg, x + barW + 7, y - 1, packArgb(0xFCE49A, fade), true);
         }
 
         // Symmetrical Stance / Posture Gauge (Sekiro / Black Myth style)
@@ -792,9 +798,9 @@ public final class BossHud {
         if (fillHalf > 0) {
             boolean high = activeStagger > 0 || activeStance >= 75;
             double glow = high ? 0.80 + 0.20 * Math.sin(sec * 12.0) : 1.0;
-            int stCol = activeStagger > 0 ? argb(0xFFF3A1, glow)
+            int stCol = activeStagger > 0 ? packArgb(0xFFF3A1, glow)
                     : MODEL.stanceFlashSec > 0. ? 0xFFFFF4BC
-                            : activeStance >= 75 ? argb(0xFFDA68, glow) : 0xFFE2A84B;
+                            : activeStance >= 75 ? packArgb(0xFFDA68, glow) : 0xFFE2A84B;
             g.fill(mid - fillHalf, sy, mid + fillHalf, sy + 2, stCol);
         }
         // Center diamond tick on stance gauge
@@ -809,8 +815,8 @@ public final class BossHud {
 
         if (MODEL.bannerVictory) {
             int bandH = 44;
-            int bg = argb(0x05080F, alpha * 0.62);
-            int clear = argb(0x05080F, 0.);
+            int bg = packArgb(0x05080F, alpha * 0.62);
+            int clear = packArgb(0x05080F, 0.);
             g.fillGradient(0, cy - bandH, screenW, cy - 14, clear, bg);
             g.fill(0, cy - 14, screenW, cy + 20, bg);
             g.fillGradient(0, cy + 20, screenW, cy + bandH, bg, clear);
@@ -820,8 +826,8 @@ public final class BossHud {
         int maxHalf = MODEL.bannerVictory ? Math.min(180, screenW / 3) : Math.min(128, screenW / 4);
         int half = (int) Math.round(maxHalf * expand);
         double lineAlpha = alpha * Easing.smooth((alpha - 0.04) / 0.14);
-        int lineCol = argb(MODEL.bannerAccent, lineAlpha * 0.82);
-        int tipCol = argb(0xFFFFFF, lineAlpha * 0.90);
+        int lineCol = packArgb(MODEL.bannerAccent, lineAlpha * 0.82);
+        int tipCol = packArgb(0xFFFFFF, lineAlpha * 0.90);
         if (half > 2 && lineAlpha > 0.02) {
             g.fill(cx - half, cy - 12, cx + half, cy - 11, lineCol);
             g.fill(cx - half, cy + 12, cx + half, cy + 13, lineCol);
@@ -833,7 +839,7 @@ public final class BossHud {
         // Scaled Title
         int tw = font.width(local(MODEL.bannerTitle));
         float scale = Math.min(MODEL.bannerVictory ? 1.55f : 1.25f, (screenW - 12f) / Math.max(1, tw));
-        int titleCol = argb(MODEL.bannerVictory ? 0xF8DC88 : 0xF4FAFF, alpha);
+        int titleCol = packArgb(MODEL.bannerVictory ? 0xF8DC88 : 0xF4FAFF, alpha);
         var pose = g.pose();
         pose.pushMatrix();
         pose.translate(cx, cy - 4);
@@ -843,7 +849,7 @@ public final class BossHud {
 
         // Poetic Subtitle
         if (MODEL.bannerSub != null && !MODEL.bannerSub.isEmpty()) {
-            int subCol = argb(MODEL.bannerAccent, alpha * 0.92);
+            int subCol = packArgb(MODEL.bannerAccent, alpha * 0.92);
             g.centeredText(font, local(MODEL.bannerSub), cx, cy + 17, subCol);
         }
     }

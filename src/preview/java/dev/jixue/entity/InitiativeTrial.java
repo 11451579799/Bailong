@@ -484,7 +484,7 @@ public final class InitiativeTrial {
             }
             return;
         }
-        if (eclipse > 0 && d.casting() == Battle.Move.ECLIPSE.ordinal() + 1) {
+        if (eclipse > 0 && d.casting() == Battle.Move.ECLIPSE.id) {
             look(mc, d.castOrigin().add(0, Battle.EYE_HEIGHT, 0));
             double range = mc.player.position().subtract(d.castOrigin()).horizontalDistance();
             mc.options.keyDown.setDown(d.clock() < 0 && range < 4.55);

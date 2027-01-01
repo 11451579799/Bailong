@@ -1,40 +1,150 @@
 package dev.jixue.combat;
 
+import static dev.jixue.combat.Battle.Move.Guard.*;
+import static java.lang.Integer.MAX_VALUE;
+
 public final class Battle {
-    public static final int HAIL_REPEAT = 12;
+    // At age one the second volley locks a new footprint. Reserve a full warning after that lock.
+    public static final int HAIL_LOCK = 1, HAIL_LEAD = 16, HAIL_REPEAT = HAIL_LOCK + HAIL_LEAD;
+    public static final int DASH_WAKE = 10, VORTEX_REPEAT = 10, BOLT_INTERVAL = 15;
+    public static final int INTERCEPT_WINDUP = 26;
+    public static final int FIRST_WAKE = 12, FIRST_PASS = 14, RETURN_WAKE = 28;
 
     public enum Move {
-        TAIL, FROST, DASH, HAIL, RING, WAVE, STAR, LANCE, THUNDER, PETAL, ECLIPSE, SKYFALL, CYCLONE, REBOUND;
+        // Wire ID, tier, windup, damage, duration, range, low pass, warning, lead, guard, pulse ticks in order.
+        TAIL     ( 1, 1, 45, 11, 19, 3,        15,  true, Warning.SWEEP,     12, LATE, TAIL_IMPACT),
+        FROST    ( 2, 1, 30,  9, 18, 0,        22, false, Warning.BREATH,    14, NONE, 0),
+        DASH     ( 3, 1, 32, 12, 14, 4,        24,  true, Warning.LANE,      14, ASCENDED, 0, DASH_WAKE),
+        HAIL     ( 4, 1, 36, 10, HAIL_REPEAT + 4, 0, MAX_VALUE, false, Warning.MARKS, HAIL_LEAD, NONE, 0, HAIL_REPEAT),
+        RING     ( 5, 1, 34, 11, 20, 3,        23, false, Warning.VORTEX,    24, NONE, 0, VORTEX_REPEAT),
+        WAVE     ( 6, 1, 34,  8, 45, 0,        22,  true, Warning.SHOCKWAVE, 12, ALWAYS, 0, SECOND_CLAW),
+        STAR     ( 7, 2, 38,  9, 28, 0,        22, false, Warning.RAYS,      16, LATE, 0, SECOND_BLOOM),
+        LANCE    ( 8, 2, 30, 11, 32, 5,        20,  true, Warning.LANE,      14, ASCENDED, 0, FIRST_WAKE, RETURN_BITE, RETURN_WAKE),
+        THUNDER  ( 9, 2, 34,  8, 33, 0, MAX_VALUE, false, Warning.MARKS,     16, ALWAYS, 0, BOLT_INTERVAL, BOLT_INTERVAL * 2),
+        PETAL    (10, 3, 40, 10, 28, 0, MAX_VALUE, false, Warning.BLOOM,     20, LATE, 0, SECOND_BLOOM),
+        ECLIPSE  (11, 3, 46, 11, 82, 0, MAX_VALUE, false, Warning.STORM,     20, ALWAYS, 0, SECOND_BLOOM, SLAM, AFTERSHOCK),
+        SKYFALL  (12, 2, 56, 16, 37, 0, MAX_VALUE, false, Warning.SHOCKWAVE, 56, ALWAYS, 0, SKY_IMPACT),
+        CYCLONE  (13, 1, 24, 10,  8, 0, MAX_VALUE, false, Warning.VORTEX,    24, ALWAYS, 0),
+        REBOUND  (14, 2, 28, 13,  8, 0, MAX_VALUE, false, Warning.MARKS,     28, ALWAYS, 0);
 
-        public final MoveSpec spec = MoveSpec.valueOf(name());
+        public enum Warning { SWEEP, BREATH, LANE, MARKS, VORTEX, SHOCKWAVE, RAYS, BLOOM, STORM }
+        public enum Threat { ICE, SOLAR_GOLD, JADE }
+        enum Guard { NONE, LATE, ASCENDED, ALWAYS }
+
+        public final int id, wind, damage, lead;
+        private final boolean lowPass;
+        public final Warning warning;
+        private final int tier, duration, minRange, maxRange;
+        private final Guard guard;
+        private final int[] pulses;
+
+        Move(int id, int tier, int wind, int damage, int duration, int minRange, int maxRange, boolean lowPass,
+                Warning warning, int lead, Guard guard, int... pulses) {
+            this.id = id;
+            this.tier = tier;
+            this.wind = wind;
+            this.damage = damage;
+            this.duration = duration;
+            this.minRange = minRange;
+            this.maxRange = maxRange;
+            this.lowPass = lowPass;
+            this.warning = warning;
+            this.lead = lead;
+            this.guard = guard;
+            this.pulses = pulses;
+        }
+
         public final String title = "move.jixue." + name().toLowerCase(java.util.Locale.ROOT);
-        public final int wind = spec.wind, damage = spec.damage;
+        public boolean lowPass() { return lowPass; }
+        public int duration() { return duration; }
+        int tier() { return tier; }
 
-        public boolean lowPass() { return spec.lowPass; }
-        public int duration() { return spec.duration; }
-        int tier() { return spec.tier; }
-        public boolean pulse(int age) { return spec.pulse(age); }
+        public boolean inRange(int range) {
+            return range >= minRange && range <= maxRange;
+        }
 
-        private static final Move[] BY_ID = values();
+        public boolean heavy(int age) {
+            return switch (this) {
+            case DASH -> true;
+            case LANCE -> biting(age);
+            case TAIL -> age <= 12;
+            case WAVE -> age <= 3 || age >= SECOND_CLAW - 5 && age <= SECOND_CLAW + 2;
+            case SKYFALL -> age <= SKY_IMPACT;
+            case ECLIPSE -> age >= 36 && age <= SLAM + 1;
+            default -> false;
+            };
+        }
+
+        public boolean impact(int age) {
+            return this == SKYFALL && age == SKY_IMPACT
+                    || this == WAVE && pulse(age) || this == ECLIPSE && age == SLAM;
+        }
+
+        public boolean pulse(int age) {
+            for (int tick : pulses)
+                if (tick == age)
+                    return true;
+            return false;
+        }
+
+        int warningTicks(int clock, int severed) {
+            for (int tick : pulses)
+                if (tick > clock && tick - clock <= (this == HAIL ? HAIL_LEAD : 12) && !CombatMechanics.missingBolt(severed, this, tick))
+                    return tick - clock;
+            return 0;
+        }
+
+        public int windup(int phase, boolean ascended) {
+            if (this == SKYFALL || this == CYCLONE || this == REBOUND)
+                return wind;
+            if (this == ECLIPSE)
+                return ascended ? 72 : 76;
+            int base = this == TAIL ? Math.max(28, wind - 5 * (phase - 1))
+                    : Math.max(16, wind - 4 * (phase - 1));
+            return ascended ? Math.max(14, (int) Math.round(base * .85)) : base;
+        }
+
+        public boolean breaksGuard(int phase, boolean ascended) {
+            return guard == ALWAYS || guard == LATE && phase >= 2 || guard == ASCENDED && ascended;
+        }
+
+        public Threat threat(int phase, boolean ascended, boolean safe) {
+            return safe ? Threat.JADE : breaksGuard(phase, ascended) ? Threat.SOLAR_GOLD : Threat.ICE;
+        }
+
+        public static final int CAST_MASK = 15;
+        private static final Move[] BY_ID = new Move[CAST_MASK + 1];
+        static {
+            for (Move move : values()) {
+                int id = move.id;
+                if (id < 1 || id > CAST_MASK || BY_ID[id] != null)
+                    throw new IllegalStateException("Invalid cast ID " + id);
+                BY_ID[id] = move;
+            }
+        }
 
         public static Move fromCast(int id) {
-            return id > 0 && id <= BY_ID.length ? BY_ID[id - 1] : null;
+            return (id & ~CAST_MASK) == 0 ? BY_ID[id] : null;
         }
     }
 
+    public static boolean isRush(Move move) {
+        return move == Move.DASH || move == Move.LANCE;
+    }
+
     public static boolean needsFacing(Move m) {
-        return m == Move.FROST || m == Move.DASH || m == Move.LANCE || m == Move.TAIL;
+        return m == Move.FROST || isRush(m) || m == Move.TAIL;
+    }
+
+    public static boolean openLane(int phase, int range, int speed, boolean visible, boolean circling, boolean retreating) {
+        return visible && range <= 21 && !circling && (retreating || speed <= 10 + 5 * phase);
     }
 
     public record State(int phase, int bossHealth, int playerHealth, int range, int party, boolean blocking,
             int speed, int incoming, Move last, boolean lastHit) {
         // Only observed movement matters. A bow, a meal and an idle player look alike.
         public boolean openLane(boolean visible, boolean circling, boolean retreating) {
-            return visible && range <= 21 && !circling && (retreating || speed <= 10 + 5 * phase);
-        }
-
-        Move local(int turn) {
-            return new CombatDirector().choose(this, turn, false, false, false);
+            return Battle.openLane(phase, range, speed, visible, circling, retreating);
         }
 
         // A committed follow-up still resolves. After the whole pass, open a
@@ -44,7 +154,7 @@ public final class Battle {
         }
 
         boolean suitable(Move m) {
-            return m != null && m != last && m.tier() <= phase && m.spec.inRange(range);
+            return m != null && m != last && m.tier() <= phase && m.inRange(range);
         }
     }
 
@@ -153,10 +263,12 @@ public final class Battle {
     }
 
     // The first swoop lays two marks; only the new third mark fires on the return pass.
+    public static boolean biting(int age) { return age < FIRST_PASS || age >= RETURN_BITE; }
+
     public static int lanceWakeTick(int mark) {
         return switch (mark) {
-        case 0, 1 -> 12;
-        case 2 -> 28;
+        case 0, 1 -> FIRST_WAKE;
+        case 2 -> RETURN_WAKE;
         default -> Integer.MAX_VALUE;
         };
     }
@@ -174,6 +286,7 @@ public final class Battle {
     public static final float WARD_FRACTION = .14F;
     public static final float DUEL_RESERVE = .04F;
 
+    public static final double SKY_CORE = 4, SKY_WAVE_HALF = 1.15;
     public static final int SKY_IMPACT = 16, DOME_WIND = 150, DOME_RAIN = 70;
     public static final int DOME_TICKS = DOME_WIND + DOME_RAIN;
 
@@ -189,11 +302,6 @@ public final class Battle {
 
     public static boolean lastStand(float ratio) {
         return ratio > 0 && ratio <= WARD_FRACTION;
-    }
-
-    /** Phase- and difficulty-scaled telegraph windup duration (crisper in P2/P3 and Ascended mode). */
-    public static int windupTicks(Move move, int phase, boolean ascended) {
-        return move.spec.windup(phase, ascended);
     }
 
     public enum Opening {
@@ -234,6 +342,8 @@ public final class Battle {
         }
 
         boolean pending() { return queued != Link.OPEN; }
+        boolean canRecover() { return current != null && !pending(); }
+        boolean spentCombo() { return respite && !director.passiveOrbit(); }
         public Link step() { return step; }
         public Opening opening() { return opening; }
         public boolean taughtLure() { return taughtLure; }
@@ -355,7 +465,7 @@ public final class Battle {
         }
 
         int rest(boolean ascended) {
-            if (current == null || pending())
+            if (!canRecover())
                 return 0;
             if (opening == Opening.MAJOR)
                 return step == Link.LURE ? 48 : ascended ? 40 : 44;
@@ -383,18 +493,19 @@ public final class Battle {
         }
 
         public int windup(boolean ascended) {
-            int base = windupTicks(current, phase, ascended);
+            int base = current.windup(phase, ascended);
             return switch (step) {
             case OPEN, STORM -> base;
             case LURE -> 38;
             // The sweep needs time to carry the hips around before the tip releases.
             case DUEL -> current == Move.DASH ? 32 : current == Move.TAIL ? 30 : Math.clamp(base, 18, 23);
             case PRESS -> Math.min(base, 24 - phase - (ascended ? 2 : 0));
-            case FENCE, STRIKE -> Math.min(base, ascended ? 13 : 16);
+            case FENCE -> Math.min(base, ascended ? HAIL_LEAD : HAIL_LEAD + 2);
+            case STRIKE -> Math.min(base, ascended ? 13 : 16);
             case FUNNEL -> Math.min(base, 19);
             case LANDING -> 16;
             case HEAVY -> Math.max(base, ascended ? 26 : 30);
-            case INTERCEPT -> ascended ? 23 : 26;
+            case INTERCEPT -> ascended ? 23 : INTERCEPT_WINDUP;
             default -> Math.min(base, current == Move.TAIL ? 25 : 20);
             };
         }
@@ -466,7 +577,7 @@ public final class Battle {
                     pick = phase == 2 ? Move.SKYFALL : Move.STAR;
                 else if (s.suitable(suggestion) && suggestion != Move.ECLIPSE && !(s.needsSky() && suggestion.lowPass())) {
                     pick = suggestion;
-                } else if (phase >= 2 && !shielding && Move.DASH.spec.inRange(s.range) && s.suitable(Move.HAIL)
+                } else if (phase >= 2 && !shielding && Move.DASH.inRange(s.range) && s.suitable(Move.HAIL)
                         && director.canIntercept()) {
                     pick = Move.HAIL;
                 } else
@@ -494,10 +605,11 @@ public final class Battle {
     }
 
     public static final double SWEEP = Math.toRadians(74);
+    public static final double TAIL_HALF = 1.05, TAIL_SPEED = 2, SLAM_HALF = .94;
     public static final int TAIL_IMPACT = 4, TAIL_END = TAIL_IMPACT + 6;
 
     public static double tailFront(double age) {
-        return Math.clamp(3 + 2 * (age - TAIL_IMPACT), 3, 15);
+        return Math.clamp(3 + TAIL_SPEED * (age - TAIL_IMPACT), 3, 15);
     }
 
     static boolean tail(double r, double forward, double dy) {
@@ -506,7 +618,7 @@ public final class Battle {
 
     public static final int SECOND_CLAW = 22;
     static final double WAVE_SPEED = .77;
-    public static final double SLAM_EDGE = wave(19) + .94;
+    public static final double SLAM_EDGE = wave(19) + SLAM_HALF;
 
     public static double waveTick(double age) {
         return age >= SECOND_CLAW ? age - SECOND_CLAW : age;
@@ -542,10 +654,6 @@ public final class Battle {
                 return true;
         }
         return false;
-    }
-
-    static boolean cone(double radius, double cos) {
-        return radius <= 17 && (radius < 1.0 || cos >= Math.cos(Math.toRadians(25)));
     }
 
     public static double breathAngle(double age) {

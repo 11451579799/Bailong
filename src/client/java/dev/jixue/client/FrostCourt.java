@@ -178,8 +178,7 @@ final class FrostCourt extends FrostGeometry {
         double power = Easing.smooth((20 - untilHit) / 16) * Easing.smooth((untilHit + 4) / 4);
         if (power < .005)
             return;
-        var p = Flight.joint(q.headPose().rig(), Flight.PEARL, Flight.PEARL);
-        Vec3 pearl = new Vec3(p.x + q.frame().ox(), p.y + q.frame().oy() + Flight.RENDER_Y_OFFSET * q.bodyScale(), p.z + q.frame().oz());
+        Vec3 pearl = relative(Flight.joint(q.headPose().rig(), Flight.PEARL, Flight.PEARL));
         int tint = q.combat().ascended() ? GOLD : q.frame().jade() ? CYAN : 0xab91ff;
         for (int i = 0; i < 6; i++) {
             if (Battle.cutRay(q.storm().cut(), i))
@@ -241,8 +240,8 @@ final class FrostCourt extends FrostGeometry {
             }
         }
         if (q.cast().move() == Move.REBOUND && clock < 2) {
-            Vec3 a = anchor(Flight.HEAD, Flight.HORNS[0][Flight.HORNS[0].length - 1]);
-            Vec3 b = anchor(Flight.HEAD, Flight.HORNS[1][Flight.HORNS[1].length - 1]);
+            Vec3 a = hornTip(0);
+            Vec3 b = hornTip(1);
             Vec3 orb = a.lerp(b, .5);
             double radius = .28 + 1.76 * Easing.smooth(1 + clock / 28.);
             spinningCube(orb, radius * .55, age * .19, age * .24, GOLD, .98);
@@ -255,6 +254,53 @@ final class FrostCourt extends FrostGeometry {
         }
     }
 
+    private Vec3 forward() {
+        var head = q.headPose();
+        return head.headFwd().lengthSqr() > 1e-4 ? head.headFwd().normalize() : dir(head.bodyYaw());
+    }
+
+    private Vec3 hornTip(int side) {
+        var points = Flight.HORNS[side];
+        return anchor(Flight.HEAD, points[points.length - 1]);
+    }
+
+    // The standing crown has one square. Windup adds a counter-rotating inner square.
+    private void headHalo(int tint, double alpha, double wind) {
+        boolean charging = wind > 0;
+        var head = q.headPose();
+        Vec3 fwd = forward();
+        Vec3 upRef = head.headUp().lengthSqr() > 1e-4 ? head.headUp().normalize() : Y;
+        Vec3 right = upRef.cross(fwd);
+        if (charging && right.lengthSqr() < 1e-4)
+            right = Y.cross(fwd);
+        right = (right.lengthSqr() < 1e-4 ? X : right).normalize();
+        Vec3 up = fwd.cross(right).normalize();
+        double size = q.headSize();
+        Vec3 hub = head.headOrigin().add(fwd.scale((charging ? -1.25 : -1.60) * size))
+                .add(up.scale((charging ? .75 : .95) * size));
+        double spin = age * (!charging && q.combat().ascended() ? .036 : .022);
+        double radius = (charging ? 1.68 + .36 * wind : 1.42 + .18 * (q.combat().tier() - 2)) * size;
+        int trim = q.combat().ascended() ? GOLD : WHITE;
+        for (int layer = 0; layer < (charging ? 2 : 1); layer++) {
+            double rot = layer == 0 ? spin : -spin + PI / 4;
+            double r = layer == 0 ? radius : radius * .84;
+            for (int i = 0; i < 4; i++) {
+                double a = rot + i * PI / 2, b = a + PI / 2;
+                Vec3 p = hub.add(right.scale(r * cos(a))).add(up.scale(r * sin(a)));
+                Vec3 next = hub.add(right.scale(r * cos(b))).add(up.scale(r * sin(b)));
+                boolean even = (i & 1) == 0;
+                if (charging) {
+                    voxelBar(p.lerp(next, .14), p.lerp(next, .86), .046 * size, layer == 0 ? tint : accent, alpha, alpha);
+                    if (layer == 0)
+                        spinningCube(p, .18 * size, age * .12 + i, age * .08, even ? accent : WHITE, alpha * 1.1);
+                } else {
+                    voxelBar(p.lerp(next, .18), p.lerp(next, .82), .042 * size, even ? tint : trim, alpha, alpha);
+                    spinningCube(p, .14 * size, age * .10 + i, age * .07, even ? trim : tint, alpha * 1.15);
+                }
+            }
+        }
+    }
+
     private void bodyPresence() {
         if (q.headPose().rig() == null || q.aftermath().fade() > 0 || q.combat().broken())
             return;
@@ -262,8 +308,7 @@ final class FrostCourt extends FrostGeometry {
             stormScales();
         int tint = q.combat().tier() == 3 ? LILAC : q.combat().tier() == 2 ? 0x80dbff : WHITE;
         // 1. Floating Dragon Pearl orbiting 3D voxel pixel-cubes (+ golden square lock-frame when channeling)
-        var jp = Flight.joint(q.headPose().rig(), Flight.PEARL, Flight.PEARL);
-        Vec3 pearl = new Vec3(jp.x + q.frame().ox(), jp.y + q.frame().oy() + Flight.RENDER_Y_OFFSET * q.bodyScale(), jp.z + q.frame().oz());
+        Vec3 pearl = relative(Flight.joint(q.headPose().rig(), Flight.PEARL, Flight.PEARL));
         double pearlAlpha = (0.34 + 0.18 * (q.combat().tier() - 1)) * (q.combat().engaged() ? 1.25 : 0.78);
         int pearlCubes = farLod ? 0 : (q.combat().engaged() ? 6 : 4);
         double pearlRad = 0.86 + 0.10 * sin(age * (q.combat().engaged() ? 0.18 : 0.12));
@@ -280,57 +325,36 @@ final class FrostCourt extends FrostGeometry {
             starFlare(pearl, X, Y, 1.25 * pulse, 0.075, GOLD, 0.82 * pulse);
         }
         // 2. Engaged Sovereign Voxel Crown: rotating Conduit-style square voxel frame + orbiting cubes (P2+/Ascended)
-        if (q.combat().engaged() && !q.combat().duel()) {
+        if (q.combat().engaged()) {
             if (q.combat().tier() >= 2) {
-                Vec3 fwd = q.headPose().headFwd().lengthSqr() > 1e-4 ? q.headPose().headFwd().normalize() : dir(q.headPose().bodyYaw());
-                Vec3 upRef = q.headPose().headUp().lengthSqr() > 1e-4 ? q.headPose().headUp().normalize() : Y;
-                Vec3 right = upRef.cross(fwd);
-                if (right.lengthSqr() < 1e-4)
-                    right = X;
-                right = right.normalize();
-                Vec3 up = fwd.cross(right).normalize();
-                Vec3 hub = q.headPose().headOrigin().add(fwd.scale(-1.60 * q.headSize())).add(up.scale(0.95 * q.headSize()));
-                double spin = age * (q.combat().ascended() ? 0.036 : 0.022);
-                double rad = (1.42 + 0.18 * (q.combat().tier() - 2)) * q.headSize();
-                double haloA = q.combat().ascended() ? 0.72 : q.combat().tier() == 3 ? 0.56 : 0.38;
-                // 4 rotating blocky corner brackets + 4 orbiting voxel crystal cubes
-                for (int i = 0; i < 4; i++) {
-                    double a0 = spin + i * PI / 2, a1 = a0 + PI / 2;
-                    Vec3 p0 = hub.add(right.scale(rad * cos(a0))).add(up.scale(rad * sin(a0)));
-                    Vec3 p1 = hub.add(right.scale(rad * cos(a1))).add(up.scale(rad * sin(a1)));
-                    voxelBar(p0.lerp(p1, 0.18), p0.lerp(p1, 0.82), 0.042 * q.headSize(),
-                            (i & 1) == 0 ? tint : (q.combat().ascended() ? GOLD : WHITE), haloA, haloA);
-                    spinningCube(p0, 0.14 * q.headSize(), age * 0.10 + i, age * 0.07,
-                            (i & 1) == 0 ? (q.combat().ascended() ? GOLD : WHITE) : tint, haloA * 1.15);
-                }
+                double alpha = q.combat().ascended() ? 0.72 : q.combat().tier() == 3 ? 0.56 : 0.38;
+                headHalo(tint, alpha, 0);
             }
             // Horn-to-horn crown arc & horn-to-pearl blocky discharge
             double cycle = (age * (q.combat().tier() == 3 || q.combat().ascended() ? 0.28 : 0.18)) % 3.0;
             if (q.combat().tier() >= 2 && cycle < 1.15 && q.headPose().severed() != CombatMechanics.BOTH_HORNS) {
                 double burst = sin(PI * cycle / 1.15);
-                Vec3 leftTip = anchor(Flight.HEAD, Flight.HORNS[0][Flight.HORNS[0].length - 1]);
-                Vec3 rightTip = anchor(Flight.HEAD, Flight.HORNS[1][Flight.HORNS[1].length - 1]);
-                if (q.combat().tier() >= 2) {
-                    int s = ((int) floor(age * 0.09)) & 1;
-                    if (!q.hasHorn(s))
-                        s = 1 - s;
-                    stepBolt(s == 0 ? leftTip : rightTip, pearl, 0.062, tint,
-                            burst * (q.combat().tier() == 3 || q.combat().ascended() ? 0.88 : 0.58), 4, 101 + s);
-                }
+                Vec3 leftTip = hornTip(0);
+                Vec3 rightTip = hornTip(1);
+                int s = ((int) floor(age * 0.09)) & 1;
+                if (!q.hasHorn(s))
+                    s = 1 - s;
+                stepBolt(s == 0 ? leftTip : rightTip, pearl, 0.062, tint,
+                        burst * (q.combat().tier() == 3 || q.combat().ascended() ? 0.88 : 0.58), 4, 101 + s);
                 if (q.headPose().severed() == 0 && (q.combat().tier() == 3 || q.combat().ascended() || (q.cast().move() != null && clock < 0))) {
                     stepBolt(leftTip, rightTip, 0.052, q.combat().ascended() ? GOLD : WHITE, burst * 0.68, 3, 119);
                 }
             }
             // Foreclaw voxel gleam cubes on martial / storm casts
-            boolean clawGlow = q.cast().move() == Move.WAVE || q.cast().move() == Move.DASH || q.cast().move() == Move.LANCE
-                    || q.cast().move() == Move.RING || q.cast().move() == Move.ECLIPSE || q.cast().move() == Move.THUNDER
-                    || q.cast().move() == Move.STAR || q.cast().move() == Move.PETAL;
+            boolean clawGlow = switch (q.cast().move()) {
+                case WAVE, DASH, LANCE, RING, ECLIPSE, THUNDER, STAR, PETAL -> true;
+                case null, default -> false;
+            };
             if (clawGlow || q.combat().ascended()) {
                 double cAlpha = clawGlow ? (clock < 0 ? 0.68 : 0.90) : 0.42;
                 Vec3 rightAxis = q.headPose().headUp().cross(q.headPose().headFwd()).normalize();
-                for (int palmIdx : new int[] { 8, 16 }) {
-                    var cp = Flight.joint(q.headPose().rig(), palmIdx, palmIdx);
-                    Vec3 clawPos = new Vec3(cp.x + q.frame().ox(), cp.y + q.frame().oy() + Flight.RENDER_Y_OFFSET * q.bodyScale(), cp.z + q.frame().oz());
+                for (int palmIdx = 8; palmIdx <= 16; palmIdx += 8) {
+                    Vec3 clawPos = relative(Flight.joint(q.headPose().rig(), palmIdx, palmIdx));
                     starFlare(clawPos, rightAxis, q.headPose().headUp(), clawGlow ? 0.88 : 0.55, 0.058,
                             q.combat().ascended() ? GOLD : tint, cAlpha);
                 }
@@ -341,7 +365,7 @@ final class FrostCourt extends FrostGeometry {
             int strands = q.combat().tier() == 3 ? 2 : 1;
             for (int st = 0; st < strands; st++) {
                 // Slide over fractional joints and dim before wrapping from tail to neck.
-                double phase = (age * (q.combat().engaged() ? .057 : .043) + st * .5) % 1;
+                double phase = (age * .057 + st * .5) % 1;
                 double start = 4 + phase * 58;
                 double envelope = Easing.smooth(min(phase, 1 - phase) * 7);
                 if (envelope < .01)
@@ -353,11 +377,11 @@ final class FrostCourt extends FrostGeometry {
         }
         // 4. Voxel slipstream cube trails off antlers + tail tip, plus blocky mach shock-frame on lunges
         boolean fastMove = q.cast().move() != null && clock >= 0
-                && (q.cast().move() == Move.DASH || q.cast().move() == Move.LANCE || q.cast().move() == Move.RING || q.cast().move() == Move.TAIL
+                && (Battle.isRush(q.cast().move()) || q.cast().move() == Move.RING || q.cast().move() == Move.TAIL
                         || (q.cast().move() == Move.ECLIPSE && clock >= 34 && clock <= 50));
-        boolean stalkWake = q.combat().engaged() && !q.combat().duel() && (q.combat().tier() >= 2 || q.combat().ascended()) && !fastMove;
+        boolean stalkWake = q.combat().engaged() && (q.combat().tier() >= 2 || q.combat().ascended()) && !fastMove;
         if (!farLod && q.frame().camDistSq() > 25 && (fastMove || stalkWake)) {
-            Vec3 back = q.headPose().headFwd().lengthSqr() > 1e-4 ? q.headPose().headFwd().normalize().scale(-1.) : dir(q.headPose().bodyYaw()).scale(-1.);
+            Vec3 back = forward().scale(-1.);
             Vec3 sideAxis = q.headPose().headUp().cross(q.headPose().headFwd()).normalize();
             double trailLen = fastMove ? (q.cast().move() == Move.ECLIPSE ? 7.2 : 5.6) : 3.6;
             double wakeStrength = fastMove ? 0.88 : (q.combat().ascended() ? 0.52 : 0.36);
@@ -365,7 +389,7 @@ final class FrostCourt extends FrostGeometry {
             for (int s = 0; s < 2; s++) {
                 if (!q.hasHorn(s))
                     continue;
-                Vec3 tip = anchor(Flight.HEAD, Flight.HORNS[s][Flight.HORNS[s].length - 1]);
+                Vec3 tip = hornTip(s);
                 for (int k = 1; k <= cubes; k++) {
                     double frac = k / (double) cubes;
                     double sway = round(sin(age * 0.45 - k * 0.8 + s * PI) * 2.0) * 0.16 * frac;
@@ -378,7 +402,7 @@ final class FrostCourt extends FrostGeometry {
             if (fastMove) {
                 var tp = Flight.joint(q.headPose().rig(), Flight.TIP, Flight.TIP);
                 var tpPrev = Flight.joint(q.headPose().rig(), Flight.TRAIN, Flight.TRAIN);
-                Vec3 tailTip = new Vec3(tp.x + q.frame().ox(), tp.y + q.frame().oy() + Flight.RENDER_Y_OFFSET * q.bodyScale(), tp.z + q.frame().oz());
+                Vec3 tailTip = relative(tp);
                 Vec3 tailDir = new Vec3(tp.x - tpPrev.x, tp.y - tpPrev.y, tp.z - tpPrev.z);
                 if (tailDir.lengthSqr() > 1e-5) {
                     Vec3 td = tailDir.normalize();
@@ -538,34 +562,7 @@ final class FrostCourt extends FrostGeometry {
                 voxelBox(p, w, w, w, light, sin(PI * u) * env * .63);
             }
         } else if (q.cast().move() != Move.FROST && q.cast().move() != Move.HAIL && env > .005) {
-            double haloAlpha = 0.82 * env;
-            Vec3 fwd = q.headPose().headFwd().lengthSqr() > 1e-4 ? q.headPose().headFwd().normalize() : dir(q.headPose().bodyYaw());
-            Vec3 upRef = q.headPose().headUp().lengthSqr() > 1e-4 ? q.headPose().headUp().normalize() : Y;
-            Vec3 right = upRef.cross(fwd);
-            if (right.lengthSqr() < 1e-4)
-                right = Y.cross(fwd);
-            if (right.lengthSqr() < 1e-4)
-                right = X;
-            right = right.normalize();
-            Vec3 up = fwd.cross(right).normalize();
-            Vec3 hub = q.headPose().headOrigin().add(fwd.scale(-1.25 * q.headSize())).add(up.scale(0.75 * q.headSize()));
-            double spin = age * .022;
-            double rad = (1.68 + 0.36 * env) * q.headSize();
-            // Chunky double rotating voxel square frame + 4 stepped voxel obelisk cubes
-            for (int layer = 0; layer < 2; layer++) {
-                double rot = layer == 0 ? spin : -spin + PI / 4;
-                double rL = rad * (layer == 0 ? 1.0 : 0.84);
-                for (int i = 0; i < 4; i++) {
-                    double a0 = rot + i * PI / 2, a1 = a0 + PI / 2;
-                    Vec3 p0 = hub.add(right.scale(rL * cos(a0))).add(up.scale(rL * sin(a0)));
-                    Vec3 p1 = hub.add(right.scale(rL * cos(a1))).add(up.scale(rL * sin(a1)));
-                    voxelBar(p0.lerp(p1, 0.14), p0.lerp(p1, 0.86), 0.046 * q.headSize(),
-                            layer == 0 ? light : accent, haloAlpha, haloAlpha);
-                    if (layer == 0)
-                        spinningCube(p0, 0.18 * q.headSize(), age * 0.12 + i, age * 0.08,
-                                (i & 1) == 0 ? accent : WHITE, haloAlpha * 1.1);
-                }
-            }
+            headHalo(light, .82 * env, env);
         }
         if (q.combat().roar() > 0 && q.combat().tier() >= 2 && q.storm().cloudOffset() != null) {
             Vec3 center = q.storm().cloudOffset();

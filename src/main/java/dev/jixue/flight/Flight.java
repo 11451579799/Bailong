@@ -3,7 +3,7 @@ package dev.jixue.flight;
 import static dev.jixue.math.Easing.smooth;
 import static dev.jixue.math.Easing.smoother;
 
-import dev.jixue.combat.Battle.Move;
+import dev.jixue.combat.Battle;
 import dev.jixue.combat.CombatMechanics;
 import java.io.*;
 import java.util.ArrayList;
@@ -327,8 +327,8 @@ public final class Flight {
     final Vec3[] trace = new Vec3[640];
     int count, first, measured;
     private float travelLength;
-    Vec3 last, lastStepOrigin, oldOrigin, poseOrigin, lastSubRawPos;
-    private float lastStepHeading, lastSubRawYaw;
+    Vec3 last, poseOrigin, lastSubRawPos;
+    private float lastSubRawYaw;
     final Vector3f smoothVel = new Vector3f();
     final Vector3f prevSmoothVel = new Vector3f();
     final Vector3f smoothAccel = new Vector3f();
@@ -341,12 +341,11 @@ public final class Flight {
     private int serverSimulatedTick = Integer.MIN_VALUE;
     private Vec3 lastServerPos = Vec3.ZERO;
     final Vector3f[] bufNextA = newVecArr(), bufNextB = newVecArr();
-    final Vector3f[] bufQuiet = newVecArr(), bufWhip = newVecArr(), bufRest = newVecArr(),
+    final Vector3f[] bufRest = newVecArr(),
             bufDirs = new Vector3f[LINKS], bufDirPool = newVecArr(), bufSamples = newVecArr(), bufRaw = newVecArr();
     final Vector3f sStepDir = new Vector3f(), sTHat = new Vector3f(), sVel = new Vector3f(),
             sVPar = new Vector3f(), sVPerp = new Vector3f(), sPred = new Vector3f(), sDelta = new Vector3f(),
             sRawVel = new Vector3f(), sDiffTmp = new Vector3f(), interpPivot = new Vector3f();
-    private Vector3f[] startVelScratch;
     static Vector3f[] newVecArr() {
         return vectors(LINKS);
     }
@@ -439,7 +438,6 @@ public final class Flight {
     private final class Shot {
         final float[] silk = new float[SilkFlow.SIZE];
         final Vector3f[] centers = vectors(PARTS);
-        final Vector3f[] velocity = vectors(PARTS);
         final Vector3f[] tangent = vectors(PARTS);
         Vector3f[] midOffset;
         boolean refit;
@@ -468,12 +466,9 @@ public final class Flight {
             fitFold(centers);
             for (int i = 0; i < PARTS; i++) {
                 if (previous == null)
-                    velocity[i].zero();
+                    tangent[i].zero();
                 else
-                    velocity[i].set(centers[i]).sub(previous.centers[i]);
-                // Use a single shared slope at both ends of adjacent Hermite spans.
-                // Only the current tick's interior knots can use lookahead.
-                tangent[i].set(velocity[i]);
+                    tangent[i].set(centers[i]).sub(previous.centers[i]);
             }
         }
     }
@@ -665,10 +660,7 @@ public final class Flight {
     private FlightCollider.LevelCollider cachedCollider;
     private Level cachedLevel;
     FlightHost serverHost;
-    Pose old, pose;
-    Pose[] poseRing;
-    int poseRingIdx;
-    Vector3f[] velOld, velNew;
+    Pose pose;
 
     static float chestWeight(int i) {
         return smooth((i - 10f) / 6f) * smooth((35f - i) / 7f);
@@ -699,6 +691,10 @@ public final class Flight {
     // six ticks and spring free over the first three ticks of the lunge.
     public static float coil(float clock) {
         return smoother((clock + 14f) / 8f) * smoother(1f - clock / 3f);
+    }
+
+    static float hailBeat(float time) {
+        return Math.max(pulseBell(time, 2f, 4f, 10f), pulseBell(time, Battle.HAIL_REPEAT + 1f, 3f, 8f));
     }
 
     static float clawBeat(float time) {
@@ -786,14 +782,6 @@ public final class Flight {
 
     static Vector3f joint(Pose pose, int parent, int joint) {
         return new Vector3f(localPivot[joint]).rotate(pose.r[parent]).mul(pose.meshScale(parent)).add(pose.p[parent]);
-    }
-
-    static Vector3f skullForward(Pose pose) {
-        return new Vector3f(SKULL_FORWARD).rotate(pose.r[HEAD]).normalize();
-    }
-
-    static Vector3f skullUp(Pose pose) {
-        return new Vector3f(SKULL_UP).rotate(pose.r[HEAD]).normalize();
     }
 
     // Reach with the nearer forelimb. Rotate the elbow and shoulder, preserving all bone lengths.
@@ -1387,14 +1375,16 @@ public final class Flight {
         return prior * delta <= 0 ? 0 : 2 * prior * delta / (prior + delta);
     }
 
-    static void blendTangents(Shot knot, Shot next) {
+    // Each interior knot is blended exactly once, while both slopes are raw.
+    // The last knot carries its slope unchanged into the next tick.
+    private static void blendTangents(Shot knot, Shot next) {
         knot.vx = monotone((float) knot.vx, (float) next.vx);
         knot.vy = monotone((float) knot.vy, (float) next.vy);
         knot.vz = monotone((float) knot.vz, (float) next.vz);
         for (int i = 0; i < PARTS; i++) {
-            var v = knot.velocity[i];
-            var u = next.velocity[i];
-            knot.tangent[i].set(monotone(v.x, u.x), monotone(v.y, u.y), monotone(v.z, u.z));
+            var v = knot.tangent[i];
+            var u = next.tangent[i];
+            v.set(monotone(v.x, u.x), monotone(v.y, u.y), monotone(v.z, u.z));
         }
     }
 
@@ -1573,78 +1563,6 @@ public final class Flight {
                 a.yaw + (b.yaw - a.yaw) * f, clk);
     }
 
-    /** Headless entry point kept compatible with FlightTest and Course. */
-    void step(Vec3 origin, float heading, int age, int clock, boolean attacking) {
-        int castId = attacking ? (clock >= -45 && clock <= 40 ? Move.TAIL.ordinal() + 1 : Move.FROST.ordinal() + 1) : 0;
-        step(origin, heading, age, castId, clock, null);
-    }
-
-    /** Advances one 20Hz tick as 3 smooth 60Hz sub-steps while maintaining exact tick-level Hermite endpoints. */
-    void step(Vec3 origin, float heading, int age, int castId, int serverClock, FlightCollider.Collider collider) {
-        step(origin, heading, age, castId, serverClock, collider, 0);
-    }
-
-    void step(Vec3 origin, float heading, int age, int castId, int serverClock, FlightCollider.Collider collider, int posture) {
-        aimYaw = heading;
-        watchedEye = null;
-        boolean reset = lastStepOrigin == null || origin.distanceToSqr(lastStepOrigin) > 64.0;
-        if (reset) {
-            resetSolver(origin, heading, age, castId, serverClock);
-            subStep(origin, heading, age, castId, serverClock, 1f, collider, posture);
-            lastStepOrigin = origin;
-            lastStepHeading = heading;
-            return;
-        }
-        Pose tickStart = pose;
-        if (startVelScratch == null)
-            startVelScratch = vectors(PARTS);
-        Vector3f[] startVel = startVelScratch;
-        for (int i = 0; i < PARTS; i++)
-            startVel[i].set(velNew[i]);
-
-        Vec3 prevOrigin = lastStepOrigin;
-        float prevHeading = lastStepHeading;
-        float dYaw = (float) Math.IEEEremainder(heading - prevHeading, 360.0);
-        for (int s = 1; s <= 3; s++) {
-            float f = s / 3f;
-            Vec3 p = prevOrigin.lerp(origin, f);
-            float h = prevHeading + dYaw * f;
-            subStep(p, h, (age - 1) + f, castId, (float) serverClock - (1f - f), SUB_DT, collider, posture);
-        }
-        lastStepOrigin = origin;
-        lastStepHeading = heading;
-
-        // Restore full-tick Hermite segment [tickStart -> pose] so sample(0f) matches previous tick's sample(1f).
-        if (tickStart != null) {
-            old = tickStart;
-            for (int i = 0; i < PARTS; i++)
-                velOld[i].set(startVel[i]);
-            updatePoseVel();
-        }
-    }
-
-    void updatePoseVel() {
-        Vector3f d = sDelta;
-        for (int i = 0; i < PARTS; i++) {
-            d.set(pose.p[i]).sub(old.p[i]);
-            float d2 = d.lengthSquared();
-            if (d2 > 25f) {
-                velOld[i].zero();
-                velNew[i].zero();
-            } else {
-                Vector3f vNext = velNew[i].set(velOld[i]).lerp(d, 0.72f);
-                if (vNext.dot(d) <= 0f) {
-                    vNext.set(d).mul(0.5f);
-                } else {
-                    float maxLen = (float) Math.sqrt(d2) * 1.12f;
-                    if (vNext.lengthSquared() > maxLen * maxLen && maxLen > 1e-6f)
-                        vNext.normalize(maxLen);
-                }
-
-            }
-        }
-    }
-
     // Local rings, bends and animation phases stay intact. Only the trail is
     // absolute. Never feed a network correction through the velocity filters.
     private void rebase(Vec3 origin) {
@@ -1653,7 +1571,7 @@ public final class Flight {
             int slot = (first + i) % trace.length;
             trace[slot] = trace[slot].add(shift);
         }
-        last = oldOrigin = poseOrigin = origin;
+        last = poseOrigin = origin;
         smoothVel.zero();
         prevSmoothVel.zero();
         smoothAccel.zero();
@@ -1662,11 +1580,11 @@ public final class Flight {
         updateWorldBounds(origin);
     }
 
-    private void resetSolver(Vec3 origin, float heading, float age, int castId, float serverClock) {
+    void resetSolver(Vec3 origin, float heading, float age, int castId, float serverClock) {
         impact = fadingImpact = null;
         silkFlow = null;
         last = origin;
-        oldOrigin = poseOrigin = origin;
+        poseOrigin = origin;
         count = 0;
         travelLength = 0;
         driveSpring.reset(0f);
@@ -1725,8 +1643,7 @@ public final class Flight {
         sweepRecovering = false;
         bend = null;
         now = null;
-        pose = old = null;
-        velOld = velNew = null;
+        pose = null;
         linkVel = newVecArr();
     }
 
@@ -1751,7 +1668,7 @@ public final class Flight {
         dir.normalize((float) Math.sqrt(Math.max(0, 1 - minCos * minCos))).fma(minCos, normal).normalize();
     }
 
-    private void subStep(Vec3 origin, float heading, float age, int castId, float serverClock, float dt,
+    void subStep(Vec3 origin, float heading, float age, int castId, float serverClock, float dt,
             FlightCollider.Collider collider, int posture) {
         subStep(origin, heading, age, castId, serverClock, dt, collider, posture, true);
     }
@@ -1773,32 +1690,6 @@ public final class Flight {
         for (int i = 1; i < LINKS; i++)
             entryDir[i].set(now[i]).sub(now[i - 1]).normalize();
         transitionAge = 0;
-    }
-
-
-    Pose sample(float alpha) {
-        if (pose == null)
-            return null;
-        float t = Math.clamp(alpha, 0f, 1f);
-        float t2 = t * t, t3 = t2 * t;
-        float h00 = 2f * t3 - 3f * t2 + 1f;
-        float h10 = t3 - 2f * t2 + t;
-        float h01 = -2f * t3 + 3f * t2;
-        float h11 = t3 - t2;
-        var p = new Vector3f[PARTS];
-        var r = new Quaternionf[PARTS];
-        for (int i = 0; i < PARTS; i++) {
-            Vector3f a = old.p[i], b = pose.p[i], va = velOld[i], vb = velNew[i];
-            p[i] = new Vector3f(
-                    h00 * a.x + h10 * va.x + h01 * b.x + h11 * vb.x,
-                    h00 * a.y + h10 * va.y + h01 * b.y + h11 * vb.y,
-                    h00 * a.z + h10 * va.z + h01 * b.z + h11 * vb.z);
-            r[i] = new Quaternionf(old.r[i]).slerp(pose.r[i], t);
-        }
-        Vector3f tmp = new Vector3f();
-        bindHead(p, r, tmp);
-        bindTrain(p, r, tmp);
-        return new Pose(p, r);
     }
 
     void updateWorldBounds(Vec3 origin) {

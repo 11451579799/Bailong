@@ -3,10 +3,8 @@ package dev.jixue.entity;
 import dev.jixue.combat.AttackCycle;
 import dev.jixue.combat.CombatMechanics;
 import dev.jixue.flight.Flight;
-import it.unimi.dsi.fastutil.objects.Object2IntOpenHashMap;
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.world.entity.LivingEntity;
@@ -18,30 +16,26 @@ final class DragonContacts {
     private final WhiteDragon dragon;
     private final AttackCycle attack;
     private final CombatMechanics.ExchangeTracker exchanges;
-    private final Object2IntOpenHashMap<UUID> lastContact = new Object2IntOpenHashMap<>();
     private final List<LivingEntity> contacts = new ArrayList<>();
 
     DragonContacts(WhiteDragon dragon, AttackCycle attack, CombatMechanics.ExchangeTracker exchanges) {
         this.dragon = dragon;
         this.attack = attack;
         this.exchanges = exchanges;
-        lastContact.defaultReturnValue(-8);
     }
 
     void record(LivingEntity target) {
-        lastContact.put(target.getUUID(), dragon.tickCount);
+        exchanges.protectMovement(target.getUUID(), dragon.tickCount);
     }
 
     void resolve(ServerLevel s, Flight serverFlight, DragonPart[] parts) {
         if (serverFlight == null || !serverFlight.hasPose())
             return;
-        if ((dragon.tickCount & 31) == 0)
-            lastContact.values().removeIf((int t) -> dragon.tickCount - t >= 8);
         // Contacts use the current spine bounds and must include new arrivals between AI scans.
         s.getEntities(WhiteDragon.LIVING, serverFlight.worldBounds(), dragon::isHostileLiving, contacts);
         for (LivingEntity e : contacts) {
             // One contact, one impulse. Do not carry a player through sixteen consecutive boxes.
-            if (dragon.tickCount - lastContact.getInt(e.getUUID()) < 8 || exchanges.spineRide(e.getUUID()) != null)
+            if (exchanges.movementProtected(e.getUUID(), dragon.tickCount) || exchanges.spineRide(e.getUUID()) != null)
                 continue;
             AABB eb = e.getBoundingBox();
             double x0 = eb.minX - .12, y0 = eb.minY - .12, z0 = eb.minZ - .12;

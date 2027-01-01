@@ -44,6 +44,12 @@ final class FlightContacts {
         }
     }
 
+    private boolean outside(Vector3f p, int c, float pad) {
+        return p.x < cMinX[c] - pad || p.x > cMaxX[c] + pad
+                || p.y < cMinY[c] - pad || p.y > cMaxY[c] + pad
+                || p.z < cMinZ[c] - pad || p.z > cMaxZ[c] + pad;
+    }
+
     private final Vector3f rawBase = new Vector3f();
     private final Vector3f sDir = new Vector3f(), sCand = new Vector3f(),
             sVPerp = new Vector3f(), sDelta = new Vector3f();
@@ -141,30 +147,10 @@ final class FlightContacts {
         }
         final int ITERS = renderParts ? (dt < 0.6f ? 10 : 12) : (restingDrop == null ? 2 : 8);
         for (int it = 0; it < ITERS; it++) {
-            for (int i = 1; i < LINKS; i++) {
-                Vector3f a = next[i - 1], b = next[i];
-                float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
-                float d = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
-                if (d < 1e-6f) {
-                    b.set(a).add(sDelta.set(rest[i]).sub(rest[i - 1]).normalize(length[i]));
-                    continue;
-                }
-                float err = (d - length[i]) / d;
-                if (i > 1)
-                    a.add(dx * err * SHARE_A[i], dy * err * SHARE_A[i], dz * err * SHARE_A[i]);
-                b.add(-dx * err * SHARE_B[i], -dy * err * SHARE_B[i], -dz * err * SHARE_B[i]);
-            }
-            for (int i = LINKS - 1; i >= 1; i--) {
-                Vector3f a = next[i - 1], b = next[i];
-                float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
-                float d = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
-                if (d < 1e-6f)
-                    continue;
-                float err = (d - length[i]) / d;
-                if (i > 1)
-                    a.add(dx * err * SHARE_A[i], dy * err * SHARE_A[i], dz * err * SHARE_A[i]);
-                b.add(-dx * err * SHARE_B[i], -dy * err * SHARE_B[i], -dz * err * SHARE_B[i]);
-            }
+            for (int i = 1; i < LINKS; i++)
+                constrainLength(next, rest, i, true);
+            for (int i = LINKS - 1; i >= 1; i--)
+                constrainLength(next, rest, i, false);
 
             // Head-to-neck socket bending constraint: neck must exit tangentially out of the skull
             {
@@ -232,6 +218,21 @@ final class FlightContacts {
 
         projectChain(next, rest, wx, wy, wz, collider, neckExit, now, travel, reach, restingDrop,
                 useFloorFallback, bed, floorBound, renderParts, action, groundedWeight, landingTurns, duel);
+    }
+
+    private void constrainLength(Vector3f[] next, Vector3f[] rest, int i, boolean forward) {
+        Vector3f a = next[i - 1], b = next[i];
+        float dx = b.x - a.x, dy = b.y - a.y, dz = b.z - a.z;
+        float d = (float) Math.sqrt(dx * dx + dy * dy + dz * dz);
+        if (d < 1e-6f) {
+            if (forward)
+                b.set(a).add(sDelta.set(rest[i]).sub(rest[i - 1]).normalize(length[i]));
+            return;
+        }
+        float err = (d - length[i]) / d;
+        if (i > 1)
+            a.add(dx * err * SHARE_A[i], dy * err * SHARE_A[i], dz * err * SHARE_A[i]);
+        b.add(-dx * err * SHARE_B[i], -dy * err * SHARE_B[i], -dz * err * SHARE_B[i]);
     }
 
     private boolean projectTerrain(int i, Vector3f base, Vector3f dir, Vector3f cand, double wx, double wy, double wz,
@@ -386,9 +387,7 @@ final class FlightContacts {
                 boolean moved = false;
                 for (int c = 0; c <= maxC; c++) {
                     float padI = BODY_RAD[i] + CHUNK_MAX_RAD[c] + 0.10f;
-                    if (cand.x < cMinX[c] - padI || cand.x > cMaxX[c] + padI
-                            || cand.y < cMinY[c] - padI || cand.y > cMaxY[c] + padI
-                            || cand.z < cMinZ[c] - padI || cand.z > cMaxZ[c] + padI)
+                    if (outside(cand, c, padI))
                         continue;
                     int cEnd = Math.min(jMax + 1, (c + 1) * CHUNK_SIZE);
                     for (int j = c * CHUNK_SIZE; j < cEnd; j++) {
@@ -508,9 +507,7 @@ final class FlightContacts {
             float wi = i == 0 ? 0f : (0.35f + 0.65f * (i / (LINKS - 1f)));
             for (int c = jStart / CHUNK_SIZE; c < CHUNKS; c++) {
                 float padI = (BODY_RAD[i] + CHUNK_MAX_RAD[c]) * 1.14f + 0.60f;
-                if (pi.x < cMinX[c] - padI || pi.x > cMaxX[c] + padI
-                        || pi.y < cMinY[c] - padI || pi.y > cMaxY[c] + padI
-                        || pi.z < cMinZ[c] - padI || pi.z > cMaxZ[c] + padI)
+                if (outside(pi, c, padI))
                     continue;
                 int cEnd = Math.min(LINKS, (c + 1) * CHUNK_SIZE);
                 for (int j = Math.max(jStart, c * CHUNK_SIZE); j < cEnd; j++) {
@@ -563,9 +560,7 @@ final class FlightContacts {
             int sMin = SHIELD_START[s];
             for (int c = sMin / CHUNK_SIZE; c < CHUNKS; c++) {
                 float padS = sr + CHUNK_MAX_RAD[c] + 1.60f;
-                if (sc.x < cMinX[c] - padS || sc.x > cMaxX[c] + padS
-                        || sc.y < cMinY[c] - padS || sc.y > cMaxY[c] + padS
-                        || sc.z < cMinZ[c] - padS || sc.z > cMaxZ[c] + padS)
+                if (outside(sc, c, padS))
                     continue;
                 int cEnd = Math.min(LINKS, (c + 1) * CHUNK_SIZE);
                 for (int j = Math.max(sMin, c * CHUNK_SIZE); j < cEnd; j++) {

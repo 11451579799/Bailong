@@ -67,12 +67,11 @@ public final class FrostFloor {
     }
 
     public static boolean visible(Battle.Move m, double t) {
-        if (t < -Presentation.warningLead(m) || t >= m.duration())
+        if (t < -m.lead || t >= m.duration())
             return false;
         return switch (m) {
             case HAIL -> FrostArt.hailPulse(t) < 0;
-            case FROST, PETAL, WAVE, SKYFALL -> true;
-            case ECLIPSE -> true;
+            case FROST, PETAL, WAVE, SKYFALL, ECLIPSE -> true;
             case RING -> t < 14;
             case THUNDER -> Presentation.thunderBeat(t) < 1;
             case TAIL -> t < Battle.TAIL_END + 1;
@@ -87,7 +86,7 @@ public final class FrostFloor {
     static void frostMarks(FrostArt.Cue q, PoseStack.Pose pose, VertexConsumer out) {
         boolean coarse = q.frame().shaderMode() || q.frame().camDistSq() > 24 * 24;
         double t = q.cast().time();
-        double alpha = Easing.smooth((t + Presentation.warningLead(q.cast().move()) + 1) / 3);
+        double alpha = Easing.smooth((t + q.cast().move().lead + 1) / 3);
         var palette = q.palette();
         double progress = Telegraph.progress(q.cast().move(), t);
         boolean textured = !q.frame().shaderMode();
@@ -114,24 +113,27 @@ public final class FrostFloor {
         switch (q.cast().move()) {
         case SKYFALL -> {
             if (t < Battle.SKY_IMPACT)
-                annulus(0, 4, palette, progress, 1);
+                annulus(0, Battle.SKY_CORE, palette, progress, 1);
             else {
                 double radius = Battle.wave(t - Battle.SKY_IMPACT);
-                annulus(max(0, radius - 1.15), radius + 1.15, palette, 1, .8);
+                annulus(max(0, radius - Battle.SKY_WAVE_HALF), radius + Battle.SKY_WAVE_HALF, palette, 1, .8);
             }
         }
         case STAR -> {
             boolean second = Presentation.nextBloom(q.cast().move(), t);
             double beat = second ? t - Battle.SECOND_BLOOM : t;
-            double power = Easing.smooth((4 - beat) / 4) * Easing.smooth((beat + Presentation.warningLead(q.cast().move()) + 1) / 3);
+            double power = Easing.smooth((4 - beat) / 4) * Easing.smooth((beat + q.cast().move().lead + 1) / 3);
+            double radius = progress * Battle.STAR_REACH * invCell;
+            int lastRow = Integer.MIN_VALUE, front = 0;
             for (Run r : Star.runs(coarse, second)) {
-                boolean rim = r.channel == 1;
-                if (rim) {
+                if (r.channel == 1) {
                     span(r.left, r.right, r.row, palette.edge, power);
                     continue;
                 }
-                double radius = progress * Battle.STAR_REACH * invCell;
-                int front = (int) round(sqrt(max(0, radius * radius - (r.row + .5) * (r.row + .5))));
+                if (lastRow != r.row) {
+                    lastRow = r.row;
+                    front = (int) round(sqrt(max(0, radius * radius - (r.row + .5) * (r.row + .5))));
+                }
                 span(r.left, min(r.right, -front), r.row, palette.ink, .55 * power);
                 span(max(r.left, -front), min(r.right, front), r.row, palette.fill, .61 * power);
                 span(max(r.left, front), r.right, r.row, palette.ink, .55 * power);
@@ -242,22 +244,7 @@ public final class FrostFloor {
         }
 
         static Run[] build(int scale, boolean second) {
-            var rows = new java.util.ArrayList<Run>();
-            int bound = (int) ceil(Battle.STAR_REACH * scale);
-            for (int z = -bound; z < bound; z++) {
-                int start = -bound, ink = 0;
-                for (int x = -bound; x <= bound; x++) {
-                    double u = (x + .5) / scale, v = (z + .5) / scale;
-                    int next = starInk(u, v, second, .5);
-                    if (next != ink) {
-                        if (ink != 0)
-                            rows.add(new Run(start, x, z, ink));
-                        start = x;
-                        ink = next;
-                    }
-                }
-            }
-            return rows.toArray(Run[]::new);
+            return raster(Battle.STAR_REACH, scale, (x, z) -> starInk(x, z, second, .5));
         }
     }
 
@@ -380,13 +367,18 @@ public final class FrostFloor {
     }
 
     private void waveSpan(int left, int right, int row, int color, double power) {
-        if (cutChannels != 0) {
-            for (int i = left; i < right; i++) {
-                if (Battle.shelter(cutChannels, (i + .5) * cell, (row + .5) * cell)) {
-                    if (left < i)
-                        span(left, i, row, color, power);
-                    left = i + 1;
-                }
+        if (cutChannels != 0 && left < right) {
+            Run[][] lanes = coarse ? Wave.COARSE : Wave.FINE;
+            for (Run gap : lanes[row + lanes.length / 2]) {
+                if (gap.left >= right)
+                    break;
+                if (gap.right <= left || (cutChannels & gap.channel) == 0)
+                    continue;
+                if (gap.left > left)
+                    span(left, gap.left, row, color, power);
+                left = gap.right;
+                if (left >= right)
+                    return;
             }
         }
         span(left, right, row, color, power);
@@ -412,28 +404,47 @@ public final class FrostFloor {
 
     // Rasterize the actual hit test once. Store horizontal runs instead of emitting one quad per pixel.
     private record Run(int left, int right, int row, int channel) {}
-    // Cache the exact pairs of safe wedges, including the unsafe hub around the impact.
-    private static final Run[] SHELTERS = shelters();
+    private interface Ink { int at(double x, double z); }
 
-    private static Run[] shelters() {
-        var spans = new java.util.ArrayList<Run>();
-        int bound = (int) ceil(Battle.SLAM_EDGE * 4);
+    private static Run[] raster(double radius, int scale, Ink ink) {
+        return java.util.Arrays.stream(rows(radius, scale, ink)).flatMap(java.util.Arrays::stream).toArray(Run[]::new);
+    }
+
+    private static Run[][] rows(double radius, int scale, Ink ink) {
+        int bound = (int) ceil(radius * scale);
+        Run[][] rows = new Run[2 * bound][];
+        var runs = new java.util.ArrayList<Run>();
         for (int row = -bound; row < bound; row++) {
+            runs.clear();
+            double z = (row + .5) / scale;
             int start = -bound, channel = 0;
             for (int col = -bound; col <= bound; col++) {
-                double x = (col + .5) * .25, z = (row + .5) * .25;
-                int bit = Battle.cutChannel(0, x, z);
-                int next = x * x + z * z < Battle.SLAM_EDGE * Battle.SLAM_EDGE && Battle.shelter(bit, x, z) ? bit : 0;
-                if (next != channel) {
-                    if (channel != 0)
-                        spans.add(new Run(start, col, row, channel));
-                    channel = next;
-                    start = col;
-                }
+                int next = col == bound ? 0 : ink.at((col + .5) / scale, z);
+                if (next == channel)
+                    continue;
+                if (channel != 0)
+                    runs.add(new Run(start, col, row, channel));
+                start = col;
+                channel = next;
             }
+            rows[row + bound] = runs.toArray(Run[]::new);
         }
-        return spans.toArray(Run[]::new);
+        return rows;
     }
+
+    private static int lane(double x, double z) {
+        int bit = Battle.cutChannel(0, x, z);
+        return Battle.shelter(bit, x, z) ? bit : 0;
+    }
+
+    // The moving rim travels past SLAM_EDGE until the end of tick 19.
+    private static final class Wave {
+        static final double END = Battle.wave(20) + .8 + .25;
+        static final Run[][] FINE = rows(END, 4, FrostFloor::lane), COARSE = rows(END, 2, FrostFloor::lane);
+    }
+
+    private static final Run[] SHELTERS = raster(Battle.SLAM_EDGE, 4,
+            (x, z) -> x * x + z * z < Battle.SLAM_EDGE * Battle.SLAM_EDGE ? lane(x, z) : 0);
 
     private void safeLanes(double fade) {
         for (Run run : SHELTERS) {
@@ -446,26 +457,8 @@ public final class FrostFloor {
         }
     }
 
-    private static final Run[] FAULTS = faultRuns();
-
-    private static Run[] faultRuns() {
-        var runs = new java.util.ArrayList<Run>();
-        int bound = (int) ceil((Battle.FAULT_END + Battle.FAULT_WIDTH) * 4);
-        for (int row = -bound; row < bound; row++) {
-            int start = -bound, channel = 0;
-            for (int col = -bound; col <= bound; col++) {
-                double x = (col + .5) * .25, z = (row + .5) * .25;
-                int next = Battle.faultHit(x, z, 0) ? Battle.cutChannel(0, x, z) : 0;
-                if (next != channel) {
-                    if (channel != 0)
-                        runs.add(new Run(start, col, row, channel));
-                    start = col;
-                    channel = next;
-                }
-            }
-        }
-        return runs.toArray(Run[]::new);
-    }
+    private static final Run[] FAULTS = raster(Battle.FAULT_END + Battle.FAULT_WIDTH, 4,
+            (x, z) -> Battle.faultHit(x, z, 0) ? Battle.cutChannel(0, x, z) : 0);
 
     void faults(int tint, double power) {
         for (Run run : FAULTS)

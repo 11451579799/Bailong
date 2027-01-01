@@ -2,7 +2,7 @@ package dev.jixue.combat;
 
 import dev.jixue.combat.Battle.Move;
 import dev.jixue.combat.Battle.State;
-import dev.jixue.combat.MoveSpec.Warning;
+import dev.jixue.combat.Battle.Move.Warning;
 import java.util.Arrays;
 
 /** One director per encounter. Samples contain observations only, never held-item intent. */
@@ -99,8 +99,8 @@ public final class CombatDirector {
         for (int i = 0; i < recent.length; i++) {
             if (recent[i] == move)
                 cost += (6 - i) * 8;
-            else if (i < 2 && recent[i] != null && move.spec.warning == Warning.LANE
-                    && recent[i].spec.warning == Warning.LANE)
+            else if (i < 2 && recent[i] != null && move.warning == Warning.LANE
+                    && recent[i].warning == Warning.LANE)
                 cost += 36;
         }
         return cost;
@@ -133,7 +133,7 @@ public final class CombatDirector {
                 case PETAL -> s.speed() < 15 ? 23 : 15;
                 case ECLIPSE, CYCLONE, REBOUND -> throw new AssertionError();
             };
-            if (m.spec.breaksGuard(s.phase(), ascended))
+            if (m.breaksGuard(s.phase(), ascended))
                 score += 32 * guard;
             if (m.tier() == s.phase() && s.phase() > 1)
                 score += ascended ? 10 : 6;

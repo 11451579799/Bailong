@@ -18,12 +18,14 @@ public final class AttackCycle {
     private Move move, last;
     private boolean landed, lastHit, countered, disrupted;
     private Opening opening = Opening.NONE;
-    private boolean boarded, dodged;
+    private boolean boarded, dodged, spentHit;
     private int creator = -1, sharedAt;
     private int waveJumps;
     private Vec3 lockPosition;
 
     private final Set<UUID> touched = new HashSet<>();
+    // A wake has a separate footprint but does not start a second bite.
+    private final Set<UUID> bitten = new HashSet<>();
     // A pulse resets "touched", but the column can only be tapped once per cast.
     private final Set<UUID> borrowed = new HashSet<>();
 
@@ -35,6 +37,18 @@ public final class AttackCycle {
     public boolean disrupted() { return disrupted; }
     public boolean resting() { return stage == Stage.RECOVERY; }
     public Opening opening() { return resting() ? opening : Opening.NONE; }
+    // A dodge and a clean counter share a low, fixed recovery point. Only
+    // the latter can grant a seat. Retargeting by itself earns neither.
+    public boolean closeRecovery() {
+        if (!resting())
+            return false;
+        return switch (opening) {
+            case MINOR -> true;
+            case MAJOR -> (countered || disrupted) && creator >= 0 && !lastHit && !Battle.isRush(last);
+            case NONE -> spentHit;
+            case BREAK -> false;
+        };
+    }
     public boolean canBoard() { return fallLeft == 0 && opening().boarding() && !boarded; }
     public boolean boarded() { return boarded; }
     public void board() { boarded = true; }
@@ -51,16 +65,16 @@ public final class AttackCycle {
     public void releasePriority() { creator = -1; }
 
     public void lock(Vec3 target) { lockPosition = target; }
-    public void checkDodge(StrikeZone zone, Vec3 target) {
-        if (!dodged && lockPosition != null && zone.slippedPast(lockPosition, target))
+    public void checkMiss(StrikeZone zone, UUID player, Vec3 target) {
+        if (!bitten.contains(player) && !dodged && lockPosition != null && zone.slippedPastOnMiss(lockPosition, target))
             dodged = true;
     }
 
-    public void jump() {
+    void jump() {
         if (move == Move.TAIL)
             dodged = true;
         if (move == Move.WAVE)
-            waveJumps |= clock() < 22 ? 1 : 2;
+            waveJumps |= clock() < Battle.SECOND_CLAW ? 1 : 2;
     }
 
     public boolean doubleJump() { return waveJumps == 3 && !landed; }
@@ -101,11 +115,13 @@ public final class AttackCycle {
         boarded = false;
         creator = -1;
         opening = Opening.NONE;
+        spentHit = false;
         stage = Stage.WINDUP;
         remaining = windup = ticks;
         echo = 0;
         landed = countered = disrupted = false;
         touched.clear();
+        bitten.clear();
         borrowed.clear();
     }
 
@@ -130,6 +146,21 @@ public final class AttackCycle {
 
     public boolean touched(UUID id) { return touched.contains(id); }
     public void touch(UUID id) { touched.add(id); }
+
+    public StrikeZone.Contact contact(StrikeZone zone, UUID id, Vec3 position) {
+        if (Battle.isRush(move) && bitten.contains(id))
+            return zone.wakeHits(position) ? StrikeZone.Contact.HIT : StrikeZone.Contact.MISS;
+        return zone.contact(position);
+    }
+
+    public boolean evadeJump(UUID player, boolean tracked, boolean onGround, double height) {
+        if (!CombatMechanics.isPerfectWaveJump(onGround, height) || !touched.add(player))
+            return false;
+        if (tracked)
+            jump();
+        return true;
+    }
+
     public void land() { landed = true; }
     public void counter() { countered = true; }
 
@@ -138,6 +169,11 @@ public final class AttackCycle {
         assert stage == Stage.ACTIVE;
         if (!move.pulse(clock()))
             return false;
+        if (move == Move.DASH && clock() == Battle.DASH_WAKE
+                || move == Move.LANCE && (clock() == Battle.FIRST_WAKE || clock() == Battle.RETURN_WAKE))
+            bitten.addAll(touched);
+        else
+            bitten.clear();
         touched.clear();
         return true;
     }
@@ -150,10 +186,15 @@ public final class AttackCycle {
         }
     }
 
+    // The current frame can still land its first hit, so sample before resolving damage.
+    public boolean mayFinish() {
+        return remaining == 1 || move == Move.TAIL && clock() >= Battle.TAIL_END;
+    }
+
     /** Returns true when the caller must finish this cast, including an early landing after a tail hit. */
     public boolean advanceActive() {
         assert stage == Stage.ACTIVE;
-        if (remaining == 1 || move == Move.TAIL && landed && clock() >= Battle.TAIL_END)
+        if (remaining == 1 || landed && mayFinish())
             return true;
         remaining--;
         return false;
@@ -186,6 +227,7 @@ public final class AttackCycle {
         echo = 0;
         landed = countered = disrupted = false;
         touched.clear();
+        bitten.clear();
         borrowed.clear();
         stage = Stage.READY;
         opening = Opening.NONE;
@@ -197,21 +239,60 @@ public final class AttackCycle {
 
     public void recover(int ticks) { recover(ticks, Opening.BREAK); }
 
+    // Allow the full glide over the moon gate. Touchdown ends the delay immediately.
+    public static final int MAX_FALL_TICKS = 32;
+
     public void beginFall(int ticks) {
         recover(ticks);
-        // A blocked descent must still time out. A normal descent keeps the whole grounded window.
-        fallLeft = 26;
+        fallLeft = MAX_FALL_TICKS;
     }
 
     public boolean falling() { return fallLeft > 0; }
     public void touchDown() { fallLeft = 0; }
 
     // Only expose a missed, completed exchange. A queued return bite still gets its own tell.
-    public void offerFlank(boolean nearby, Battle.Chain chain) {
-        if (!nearby || lastHit || chain.pending() || opening != Opening.NONE || chain.step() == Battle.Link.DUEL)
+    public void offerFlank(int distance, boolean visible, Battle.Chain chain, boolean innerCourt) {
+        if (!visible || !chain.canRecover() || opening != Opening.NONE)
             return;
-        if (last == Move.TAIL || last == Move.DASH || last == Move.FROST || last == Move.LANCE)
-            recover(Math.max(remaining, 32), Opening.MINOR);
+        boolean duel = chain.step() == Battle.Link.DUEL;
+        // The storm may carry the dragon outside the gates while the player holds the inner court.
+        boolean spent = !duel && chain.spentCombo() && (distance <= 24 || last == Move.ECLIPSE && innerCourt);
+        if (lastHit) {
+            // Even a successful long combo ends low. Keep the existing rest,
+            // ordinary armor and no boarding or ward vulnerability.
+            spentHit = spent;
+            return;
+        }
+        boolean missed = last == Move.FROST && distance <= 12
+                || (Battle.isRush(last) || last == Move.TAIL || last == Move.WAVE) && distance <= 16;
+        if (spent || missed)
+            recover(Math.max(remaining, duel ? 26 : spent ? 40 : 36), Opening.MINOR);
+    }
+
+    // A storm can finish with a hit while the ward still holds. Let the
+    // survivor answer on foot without granting a seat or erasing a counter.
+    public void offerWard(Battle.Chain chain) {
+        if (last == Move.ECLIPSE && !chain.pending() && !opening.boarding())
+            recover(Math.max(remaining, 48), Opening.MINOR);
+    }
+
+    public boolean canStrikeWard(float strength) {
+        return strength >= 3 && opening() != Opening.NONE && !falling();
+    }
+
+    // Pay for travel once, never for a retreating player or an obstruction.
+    public void allowApproach(double distance) {
+        if (lastHit || !resting())
+            return;
+        int travel = (int) Math.clamp(Math.ceil(distance * .75), 4, 28);
+        if (opening == Opening.MINOR)
+            remaining += travel;
+        else if (opening == Opening.MAJOR && travel > 16) {
+            // A disrupted spell can end forty blocks overhead. Spare the
+            // descent without extending the first rider's priority.
+            remaining += travel - 16;
+            sharedAt += travel - 16;
+        }
     }
 
     private void recover(int ticks, Opening result) {

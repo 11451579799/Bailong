@@ -1,5 +1,6 @@
 package dev.jixue.network;
 
+import dev.jixue.combat.Battle.Move;
 import io.netty.buffer.ByteBuf;
 import java.util.ArrayList;
 import java.util.List;
@@ -15,7 +16,12 @@ public record CombatFrame(int entity, int sequence, Beat beat, Aim aim, Cue cue)
     public static final StreamCodec<ByteBuf, CombatFrame> CODEC = StreamCodec.of(CombatFrame::write, CombatFrame::read);
 
     record Beat(int cast, int clock, int flash, int contact, int horns, int cut, int clouds, int options,
-            int phase, int posture, int stance, int stagger) {}
+            int phase, int posture, int stance, int stagger) {
+        Beat {
+            if ((cast & ~Move.CAST_MASK) != 0 || (phase & ~3) != 0)
+                throw new IllegalArgumentException("Invalid cast or phase");
+        }
+    }
     record Aim(float yaw, double x, double z, float floor, List<Vec3> marks) {
         Aim {
             marks = List.copyOf(marks);
@@ -61,7 +67,7 @@ public record CombatFrame(int entity, int sequence, Beat beat, Aim aim, Cue cue)
         int id = VarInt.read(b), seq = VarInt.read(b), bits = b.readUnsignedShort();
         int clock = b.readShort(), flash = b.readUnsignedByte(), options = b.readUnsignedByte();
         int stance = b.readUnsignedByte(), stagger = b.readUnsignedByte();
-        Beat beat = new Beat(bits & 15, clock, flash, options >>> 5, bits >>> 4 & 3, bits >>> 6 & 7,
+        Beat beat = new Beat(bits & Move.CAST_MASK, clock, flash, options >>> 5, bits >>> 4 & 3, bits >>> 6 & 7,
                 VarInt.read(b), (options & 31) | (bits >>> 10 & 32), bits >>> 9 & 3, bits >>> 11 & 3, stance, stagger);
         Aim aim = null;
         if ((bits & 8192) != 0) {

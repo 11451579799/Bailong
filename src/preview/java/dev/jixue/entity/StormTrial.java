@@ -184,6 +184,13 @@ public final class StormTrial {
             System.out.println("RELIC_PASS farewell=true altar=true trophy=true prayer=true");
             return;
         }
+        if (beat.equals("WARD_OPEN")) {
+            if (!dragon.warded())
+                throw new IllegalStateException("Expected an active ward");
+            dragon.sync.cast = 0;
+            dragon.sync.posture = 1;
+            return;
+        }
         if (beat.equals("WARD")) {
             dragon.setHealth(dragon.getMaxHealth() * .141F);
             dragon.hurtServer(s, s.damageSources().playerAttack(player), 120F);
@@ -234,7 +241,7 @@ public final class StormTrial {
         var move = Battle.Move.valueOf(args[0]);
         var frame = dragon.sync;
         frame.clock = Integer.parseInt(args[1]);
-        frame.cast = move.ordinal() + 1;
+        frame.cast = move.id;
         frame.phase = 3;
         frame.stance = 65;
         frame.yaw = 0;

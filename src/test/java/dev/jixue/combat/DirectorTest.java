@@ -158,10 +158,9 @@ final class DirectorTest {
         assertTrue(chain.next(state(2, 12, null), 0, Move.FROST, false, false, false, false, false, false) == Move.FROST);
         chain.finish(true, false, true, false, true);
         assertTrue(!chain.pending() && chain.rest(false) == 40 && chain.director.pressure() == 0);
-        assertTrue(Move.WAVE.spec.threat(1, false, false) == MoveSpec.Threat.SOLAR_GOLD);
-        assertTrue(Move.DASH.spec.threat(1, false, false) == MoveSpec.Threat.ICE);
-        assertTrue(Move.DASH.spec.threat(1, true, true) == MoveSpec.Threat.JADE);
-        assertTrue(MoveSpec.values().length == Move.values().length);
+        assertTrue(Move.WAVE.threat(1, false, false) == Move.Threat.SOLAR_GOLD);
+        assertTrue(Move.DASH.threat(1, false, false) == Move.Threat.ICE);
+        assertTrue(Move.DASH.threat(1, true, true) == Move.Threat.JADE);
         for (Move m : Move.values()) {
             assertTrue(m.pulse(m == Move.TAIL ? Battle.TAIL_IMPACT : 0) && !m.pulse(-1) && !m.pulse(m.duration()));
             assertTrue(Move.fromCast(m.ordinal() + 1) == m);

@@ -18,6 +18,13 @@ final class StormClouds {
     static final Identifier SNOW = Identifier.withDefaultNamespace("textures/block/snow.png");
     private static final Identifier BANK = Jixue.id("textures/entity/storm_bank.png");
 
+    // Each arm has the same opacity profile along its spiral.
+    private static final double[] OPACITY = new double[StormBanks.STEPS];
+    static {
+        for (int j = 0; j < OPACITY.length; j++)
+            OPACITY[j] = .64 + .31 * sin(PI * ((j + .5) / StormBanks.STEPS));
+    }
+
     private StormClouds() {}
 
     static void submit(FrostArt.Cue cue, PoseStack poses, SubmitNodeCollector collector, double cover, StormBanks.Sky sky) {
@@ -39,7 +46,9 @@ final class StormClouds {
     private static void currents(FrostArt.Cue q, PoseStack.Pose pose, VertexConsumer out,
             double power, StormBanks.Sky sky) {
         boolean thunder = q.cast().move() == Battle.Move.THUNDER && !q.cast().marks().isEmpty()
-                && q.cast().time() >= -Presentation.warningLead(Battle.Move.THUNDER) && q.cast().time() <= 30;
+                && q.cast().time() >= -Battle.Move.THUNDER.lead && q.cast().time() <= 30;
+        int color = thunder ? 0xffcd68 : q.combat().tier() == 3 ? 0xc6b0ff : 0x65e3fa;
+        double phase = q.storm().worldTime() * .16;
         for (int arm = 0; arm < StormBanks.ARMS; arm++) {
             int spoke = sky.spoke(arm);
             if (StormBanks.missing(q.storm().clouds(), arm) || sky.storm() > 0 && Battle.cutRay(q.storm().cut(), spoke))
@@ -50,10 +59,9 @@ final class StormClouds {
             for (int j = 0; j < StormBanks.STEPS; j++) {
                 var b = sky.block(arm, j);
                 float nx = (float) (b.dx() * b.r()), ny = (float) b.y() - .32f, nz = (float) (b.dz() * b.r());
-                double wave = .5 + .5 * cos(q.storm().worldTime() * .16 + j * .83 + arm * 2.1);
+                double wave = .5 + .5 * cos(phase + j * .83 + arm * 2.1);
                 double crest = max(leader, wave * wave * wave);
                 double alpha = power * (.22 + .61 * crest + (thunder ? .16 : 0));
-                int color = thunder ? 0xffcd68 : q.combat().tier() == 3 ? 0xc6b0ff : 0x65e3fa;
                 int next = VoxelDraw.packArgb(color, alpha);
                 if (j > 0) {
                     float dx = (float) b.dx(), dz = (float) b.dz();
@@ -85,24 +93,22 @@ final class StormClouds {
         int shade = q.combat().tier() == 3 ? 0x465080 : 0x50699a;
         int edge = q.combat().tier() == 3 ? 0xaaa1ee : 0x90d0ff;
         double storm = sky.storm();
-        double release = sky.release();
+        double fade = 1 - sky.release() * .72;
         int tile = StormBanks.tile(q.storm().clouds());
         double age = StormBanks.burstAge(q.storm().clouds(), q.storm().worldTime());
         for (int arm = 0; arm < StormBanks.ARMS; arm++) {
-            boolean tearing = tile >= 0 && tile / StormBanks.STEPS == arm && age < 13;
+            boolean tearing = age < 13 && tile / StormBanks.STEPS == arm;
             if (!tearing && StormBanks.missing(q.storm().clouds(), arm))
                 continue;
             int spoke = sky.spoke(arm);
             boolean broken = storm > 0 && Battle.cutRay(q.storm().cut(), spoke);
             double pulse = !broken && storm > 0 ? Presentation.leader(q.cast().time(), spoke) : 0;
             for (int j = 0; j < StormBanks.STEPS; j++) {
-                var block = sky.block(arm, j);
-                double u = (j + .5) / StormBanks.STEPS;
-                double alpha = power * (.64 + .31 * sin(PI * u)) * (1 - release * .72);
                 double split = tearing ? Easing.smooth((age - abs(j - tile % StormBanks.STEPS) * .9) / 5.) : 0;
                 if (split >= 1)
                     continue;
-                alpha *= 1 - split;
+                var block = sky.block(arm, j);
+                double alpha = power * OPACITY[j] * fade * (1 - split);
                 if (broken && !tearing)
                     alpha *= 1 - .87 * storm;
                 int base = VoxelDraw.packArgb(VoxelDraw.shadeRgb(shade,
@@ -127,16 +133,17 @@ final class StormClouds {
         double burst = clamp((t - Battle.SLAM) / 15, 0., 1.);
         if (burst >= 1)
             return;
-        for (int i = 0; i < count; i++) {
+        double visible = count * density;
+        for (int i = 0; i < visible; i++) {
             double seed = (i * .61803398875) % 1;
             double u = (seed + (lift + 80) * (.006 + .0008 * (i % 4))) % 1;
+            double opacity = sky.storm() * Easing.smooth(min(u, 1 - u) * 9) * (1 - burst * burst);
+            opacity *= clamp(visible - i, 0., 1.);
+            if (opacity < .05)
+                continue;
             double a = i * 2.39996 + lift * .042 + 1.8 * u + burst * .8;
             double r = 26 - 18 * u + 4 * sin(i * 4.2) + (15 + 22 * seed) * burst;
             double y = 4 + 34 * u + (14 * seed - 4) * burst - 16 * burst * burst;
-            double opacity = sky.storm() * Easing.smooth(min(u, 1 - u) * 9) * (1 - burst * burst);
-            opacity *= clamp(count * density - i, 0., 1.);
-            if (opacity < .05)
-                continue;
             float w = (float) (.34 + 1.16 * seed * seed);
             int side = switch (i % 4) {
                 case 0 -> 0xb8dafa;

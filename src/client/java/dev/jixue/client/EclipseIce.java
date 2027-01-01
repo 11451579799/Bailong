@@ -52,7 +52,7 @@ public final class EclipseIce {
         }
         double t = cue.cast().time();
         boolean visible = switch (m) {
-            case HAIL -> t >= -Presentation.warningLead(m) && t < Battle.HAIL_REPEAT + 10;
+            case HAIL -> t >= -m.lead && t < Battle.HAIL_REPEAT + 10;
             case TAIL -> t >= 0 && t < 13;
             case STAR -> t >= 0 && (t < 7 || t >= Battle.SECOND_BLOOM && t < m.duration());
             case FROST -> t > 0 && t < 22;
@@ -201,12 +201,11 @@ public final class EclipseIce {
         case HAIL -> {
             double pulse = FrostArt.hailPulse(clk);
             double height = FrostArt.hailHeight(clk, cue.combat().tier(), cue.combat().ascended());
-            double since = clk < Battle.HAIL_REPEAT ? clk : clk - Battle.HAIL_REPEAT;
+            double since = FrostArt.hailImpactAge(clk, cue.combat().tier());
             for (int i = 0; i < cue.cast().marks().size(); i++) {
                 Vec3 p = cue.cast().marks().get(i);
                 if (pulse < 0)
-                    meteor(p, height, clk < 0 ? clk + Presentation.warningLead(m) : clk - 1, i);
-                // The first impact keeps breaking up while the second core forms overhead.
+                    meteor(p, height, clk < 0 ? clk + m.lead : clk - Battle.HAIL_LOCK, i);
                 if (since >= 0 && since < 10)
                     shatter(p, since, i + (clk >= Battle.HAIL_REPEAT ? 3.1 : 0));
             }

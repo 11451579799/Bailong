@@ -80,6 +80,9 @@ PIC shelter
 STAGE WARD
 WAIT 950
 PIC ward
+STAGE WARD_OPEN
+WAIT 600
+PIC strike
 tp @a -4 119 17 -34 0
 WAIT 1300
 PIC scales

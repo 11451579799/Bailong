@@ -1,10 +1,20 @@
 package dev.jixue.entity;
 
+import dev.jixue.combat.Battle;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class TargetMotionTest {
+    @Test
+    void searchClipsOnlyHorizontalExtent() {
+        var body = new AABB(39, 50, -51, 41, 54, -49);
+        var box = TargetMotion.searchBox(body, Vec3.ZERO);
+        assertTrue(box.equals(new AABB(-49, -38, -64, 64, 142, 39)));
+        assertTrue(TargetMotion.searchBox(body, new Vec3(193, 0, 0)) == null);
+    }
+
     @Test
     void tracksTheArenaEvenWhileTheHeadCrossesThePlayer() {
         var motion = new TargetMotion();
@@ -39,12 +49,17 @@ final class TargetMotionTest {
                 motion.observe(pos, pos, Vec3.ZERO, false, tick);
             }
             assertTrue(motion.sustainedOrbit());
-            Vec3 aim = motion.intercept(runner, 26);
-            Vec3 actual = runner.yRot((float) (36 * omega));
             Vec3 ordinary = motion.leadArc(runner, Vec3.ZERO, 12);
-            assertTrue(ordinary.distanceTo(runner) < 5.51 && ordinary.distanceTo(actual) > 2.2);
-            assertTrue(aim.distanceTo(runner) <= 10.5 && aim.distanceTo(actual) < 1.15);
-            assertTrue(aim.distanceTo(runner.yRot((float) (-36 * omega))) > 8);
+            // Turning and crossing the court can lengthen the tell before it is shown.
+            for (int wind : new int[]{23, 26, 33, 39, 54}) {
+                float angle = (float) ((wind + Battle.DASH_WAKE) * omega);
+                Vec3 actual = runner.yRot(angle);
+                Vec3 aim = motion.intercept(runner, wind);
+                assertTrue(ordinary.distanceTo(runner) < 5.51 && ordinary.distanceTo(actual) > 2.2);
+                assertTrue(aim.distanceTo(actual) < 1.15, "wind=" + wind);
+                assertTrue(aim.distanceTo(runner) <= (wind <= 26 ? 10.5 : 16));
+                assertTrue(aim.distanceTo(runner.yRot(-angle)) > 8);
+            }
         }
     }
 

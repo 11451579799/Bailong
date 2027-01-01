@@ -10,6 +10,21 @@ import static org.junit.jupiter.api.Assertions.fail;
 
 final class CombatMechanicsTest {
     @Test
+    void movementProtectionIsPerTargetAndCannotBeExtendedByPolling() {
+        var tracker = new CombatMechanics.ExchangeTracker();
+        UUID a = UUID.randomUUID(), b = UUID.randomUUID();
+        assertTrue(!tracker.movementProtected(a, 0));
+        tracker.protectMovement(a, 62);
+        tracker.prune(64);
+        for (int t = 62; t < 70; t++)
+            assertTrue(tracker.movementProtected(a, t) && !tracker.movementProtected(b, t));
+        assertTrue(!tracker.movementProtected(a, 70) && !tracker.underPressure(a, 70));
+        tracker.protectMovement(a, 71);
+        tracker.clear();
+        assertTrue(!tracker.movementProtected(a, 71));
+    }
+
+    @Test
     void armorAndPressure() {
         for (int phase = 1; phase <= 3; phase++) {
             float body = CombatMechanics.armorMultiplier(phase, false, false);
@@ -207,11 +222,11 @@ final class CombatMechanicsTest {
     @Test
     void windupPostureAndPierce() {
         // Sovereign Combat Difficulty: windup crispness, posture recovery, guard break, pierce floor, lead
-        assertTrue(Battle.windupTicks(Move.TAIL, 1, false) == 45
-                && Battle.windupTicks(Move.TAIL, 2, false) == 40
-                && Battle.windupTicks(Move.TAIL, 3, false) == 35
-                && Battle.windupTicks(Move.TAIL, 3, true) < 35);
-        assertTrue(Battle.windupTicks(Move.DASH, 3, true) < Battle.windupTicks(Move.DASH, 3, false));
+        assertTrue(Move.TAIL.windup(1, false) == 45
+                && Move.TAIL.windup(2, false) == 40
+                && Move.TAIL.windup(3, false) == 35
+                && Move.TAIL.windup(3, true) < 35);
+        assertTrue(Move.DASH.windup(3, true) < Move.DASH.windup(3, false));
         for (int phase = 1; phase <= 3; phase++) {
             int delay = 64 - 8 * (phase - 1);
             for (boolean ascended : new boolean[]{false, true}) {

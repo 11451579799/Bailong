@@ -75,16 +75,12 @@ final class MotionTrack {
             fraction = t - a;
         }
 
-        void pivots(Vector3f[] out) {
-            for (int i = 0; i < links; i++)
-                positionInto(i, out[i]);
-        }
-
         Vector3f offsetInto(int part, Vector3f out) {
             return positionInto(links + part, out);
         }
 
-        private Vector3f positionInto(int index, Vector3f out) {
+        // Link pivots occupy the first links entries, followed by part offsets.
+        Vector3f positionInto(int index, Vector3f out) {
             int i = 3 * (a * (links + parts) + index), j = 3 * (b * (links + parts) + index);
             return out.set(lerp(i, j), lerp(i + 1, j + 1), lerp(i + 2, j + 2));
         }

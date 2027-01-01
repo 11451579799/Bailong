@@ -9,6 +9,10 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 final class BattleTest {
+    private static Move local(Battle.State state, int turn) {
+        return new CombatDirector().choose(state, turn, false, false, false);
+    }
+
     private static Battle.State duel(int phase, int range, Move last) {
         return new Battle.State(phase, 100, 100, range, 1, false, 0, 0, last, false);
     }
@@ -22,10 +26,13 @@ final class BattleTest {
         assertTrue(Battle.tail(10, 10, -.17));
         assertTrue(!Battle.tail(2, 2, -.17) && !Battle.tail(10, 10, .89));
         assertTrue(!Battle.tail(10, -10, 0) && !Battle.tail(16, 16, 0));
-        assertTrue(new Battle.State(1, 100, 100, 12, 1, false, 0, 0, null, false).local(0) == Battle.Move.FROST);
+        assertTrue(local(duel(1, 12, null), 0) == Battle.Move.FROST);
         var s = new Battle.State(2, 64, 85, 10, 1, true, 2, 11, Battle.Move.DASH, false);
         assertTrue(Battle.phase(.8F) == 1 && Battle.phase(.5F) == 2 && Battle.phase(.3F) == 3);
-        assertTrue(Battle.cone(11, .99) && !Battle.cone(11, .1) && !Battle.cone(18, 1));
+        var cone = new StrikeZone(Move.FROST, 8, Vec3.ZERO, new Vec3(0, 0, 1), Vec3.ZERO, java.util.List.of(), null, 0);
+        assertTrue(cone.contact(new Vec3(0, 0, 11)) == StrikeZone.Contact.HIT);
+        assertTrue(cone.contact(new Vec3(11, 0, 1)) == StrikeZone.Contact.MISS);
+        assertTrue(cone.contact(new Vec3(0, 0, 18)) == StrikeZone.Contact.MISS);
         assertTrue(!Battle.ring(2) && Battle.ring(6) && !Battle.ring(13));
         assertTrue(Presentation.ringResponse(Move.RING, -4, 3.25) == Presentation.Response.CENTRE
                 && Presentation.ringResponse(Move.RING, 5, 12) == Presentation.Response.OUTSIDE
@@ -34,7 +41,7 @@ final class BattleTest {
                 && Presentation.ringResponse(Move.PETAL, 17, Battle.INNER) == Presentation.Response.SAFE
                 && Presentation.ringResponse(Move.PETAL, 17, 6) == Presentation.Response.CENTRE
                 && Presentation.ringResponse(Move.PETAL, 17, 10) == Presentation.Response.OUTSIDE);
-        assertTrue(!s.suitable(Battle.Move.DASH) && s.local(1) != null);
+        assertTrue(!s.suitable(Battle.Move.DASH) && local(s, 1) != null);
     }
 
     @Test
@@ -51,12 +58,51 @@ final class BattleTest {
             }
             for (Move previous : new Move[] { Move.DASH, Move.WAVE, Move.TAIL, Move.LANCE, Move.ECLIPSE }) {
                 var state = duel(phase, 9, previous);
-                assertTrue(!state.local(3).lowPass());
+                assertTrue(!local(state, 3).lowPass());
                 assertTrue(!new Battle.Chain().next(state, 4, Move.TAIL, false, false, false,
                         false, false, false).lowPass());
             }
         }
         assertTrue(PursuitPath.descentSpeed(24, 14) > 1.5 && PursuitPath.descentSpeed(1, 10) == 0);
+    }
+
+    @Test
+    void approachSlowsBeforeContactAndNeverAcceleratesPastTheCap() {
+        assertTrue(PursuitPath.arrive(Vec3.ZERO).lengthSqr() == 0);
+        Vec3 near = PursuitPath.arrive(new Vec3(0, -3, 4));
+        assertTrue(Math.abs(near.length() - .9) < 1e-6 && near.y < 0 && near.z > 0);
+        assertTrue(Math.abs(PursuitPath.arrive(new Vec3(0, 30, 40)).length() - 1.8) < 1e-6);
+    }
+
+    @Test
+    void aHighBreakBrakesBeforeTheCourtInsteadOfCoastingOutOfReach() {
+        // Outbound hail, lateral ring and an interrupted high storm from survival traces.
+        checkFall(new Vec3(-23, 6.7, 16.4), new Vec3(.38, .27, .78), new Vec3(-5, .52, 5));
+        checkFall(new Vec3(16.6, 13, -17), new Vec3(-.59, .16, -.76), new Vec3(7, .52, 0));
+        checkFall(new Vec3(11.9, 41.8, 15.7), new Vec3(-.45, .60, .78), new Vec3(0, .52, 4));
+        checkFall(new Vec3(-5.5, 9, -7.3), new Vec3(-.56, .17, -1.11), new Vec3(-6, .52, -3));
+        Vec3 slide = PursuitPath.fallStep(new Vec3(1, 0, 0), new Vec3(-20, -1, 0), true);
+        assertTrue(slide.x > .8 && slide.y < 0);
+        assertTrue(PursuitPath.fallStep(Vec3.ZERO, new Vec3(15, 0, 12), false).equals(Vec3.ZERO));
+    }
+
+    private static void checkFall(Vec3 pos, Vec3 velocity, Vec3 goal) {
+        boolean airborne = true;
+        for (int tick = 0; tick < 42; ++tick) {
+            Vec3 step = PursuitPath.fallStep(velocity, goal.subtract(pos), airborne);
+            assertTrue(step.horizontalDistance() <= 1.81 && step.y >= -2.6);
+            if (airborne)
+                assertTrue(step.subtract(velocity).horizontalDistance() <= .391);
+            else
+                assertTrue(step.horizontalDistance() <= velocity.horizontalDistance());
+            pos = pos.add(step);
+            velocity = step;
+            if (pos.y <= goal.y + .45)
+                airborne = false;
+            if (tick == 25)
+                assertTrue(!airborne, "missed the existing descent budget");
+        }
+        assertTrue(pos.subtract(goal).horizontalDistance() < 1.5, "missed fixed touchdown " + pos);
     }
 
     @Test
@@ -82,9 +128,18 @@ final class BattleTest {
         assertTrue(PursuitPath.clawVault(12) > 10);
         for (int t = 2; t < 22; t++)
             assertTrue(Math.abs(PursuitPath.clawVault(t + 1) - PursuitPath.clawVault(t)) < 1.7);
-        var perch = PursuitPath.duelLanding(new Vec3(22, 6, 0), zero, 1, 111);
+        var perch = PursuitPath.recoveryLanding(new Vec3(22, 6, 0), zero, 1, 111, false);
         assertTrue(perch.y == 111.62 && perch.x == 3.8 && perch.z == 2.2);
-        assertTrue(PursuitPath.duelLanding(zero, zero, -1, 111).x == 2.2);
+        assertTrue(PursuitPath.recoveryLanding(zero, zero, -1, 111, false).x == 2.2);
+        for (int hand : new int[]{-1, 1}) {
+            Vec3 target = new Vec3(-9, 113, 4);
+            var cheek = PursuitPath.recoveryLanding(target.add(22, 12, 0), target, hand, 111, true);
+            assertTrue(cheek.y == perch.y && (cheek.z - target.z) * hand > 0);
+            assertTrue(cheek.subtract(target).horizontalDistance() < 3);
+            Vec3 inward = PursuitPath.recoveryLanding(zero, target, hand, 111, true);
+            assertTrue(inward.horizontalDistance() < target.horizontalDistance() - 2);
+            assertTrue(inward.subtract(target).horizontalDistance() < 3);
+        }
         var rush = new net.minecraft.world.phys.Vec3(1.6, 0, 0);
         assertTrue(PursuitPath.brake(rush, rush.scale(-1), false, 1.4).x
                 > PursuitPath.brake(rush, rush.scale(-1), false, 1.2).x);
@@ -220,7 +275,7 @@ final class BattleTest {
             c.finish(true, false, true, false, false);
             assertTrue(c.pending() && c.gap(false) == 2 && c.rest(false) == 0);
             assertTrue(choose(c, 2, Move.FROST, Move.WAVE) == Move.HAIL);
-            assertTrue(c.step() == Battle.Link.FENCE && c.windup(true) < c.windup(false));
+            assertTrue(c.step() == Battle.Link.FENCE && c.windup(true) >= Move.HAIL.lead && c.windup(true) < c.windup(false));
             c.finish(false, false, true, escaped, false);
             assertTrue(choose(c, 2, Move.HAIL, null) == (escaped ? Move.DASH : Move.THUNDER));
             c.finish(true, false, true, false, false);

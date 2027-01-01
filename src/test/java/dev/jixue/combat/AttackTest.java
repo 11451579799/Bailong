@@ -19,7 +19,7 @@ final class AttackTest {
             var zone = new StrikeZone(Move.DASH, 10, Vec3.ZERO, axis, head, List.of(), rush, 0);
             assertTrue(zone.dashWake(head) == (length > 0));
             assertTrue(zone.contact(head.add(axis)) == Contact.MISS);
-            assertTrue(!zone.slippedPast(head.add(axis), head.add(4, 0, 1)));
+            assertTrue(!zone.slippedPastOnMiss(head.add(axis), head.add(4, 0, 1)));
         }
         var attack = new AttackCycle();
         attack.cancel();
@@ -122,7 +122,7 @@ final class AttackTest {
         AttackCycle attack = new AttackCycle();
         UUID one = new UUID(1, 1), two = new UUID(2, 2);
         attack.cancel();
-        int wind = Battle.windupTicks(move, 3, true);
+        int wind = move.windup(3, true);
         attack.start(move, wind);
         for (int i = -wind; i < 0; i++) {
             assertTrue(attack.stage() == Stage.WINDUP && attack.clock() == i);
@@ -133,6 +133,7 @@ final class AttackTest {
         for (int i = 0; i < move.duration(); i++) {
             assertTrue(attack.stage() == Stage.ACTIVE && attack.clock() == i);
             assertTrue(!attack.canChangePhase());
+            assertTrue(attack.mayFinish() == (i == move.duration() - 1 || move == Move.TAIL && i >= Battle.TAIL_END));
             assertTrue(attack.beginPulse() == move.pulse(i));
             if (move == Move.ECLIPSE) {
                 assertTrue(attack.borrowLightning(one) == (i == Battle.SLAM));
@@ -145,6 +146,25 @@ final class AttackTest {
         }
         attack.cancel();
         assertTrue(attack.stage() == Stage.READY && attack.move() == null && !attack.touched(one));
+    }
+
+    @Test
+    void interruptedPulsesCannotLeakIntoTheNextCast() {
+        var cycle = new AttackCycle();
+        UUID player = new UUID(0, 1);
+        for (Move move : Move.values()) {
+            cycle.cancel();
+            cycle.start(move, 1);
+            cycle.advanceWindup();
+            if (move == Move.TAIL)
+                for (int age = 0; age < Battle.TAIL_IMPACT; age++)
+                    assertTrue(!cycle.beginPulse() && !cycle.advanceActive());
+            assertTrue(cycle.beginPulse() && !cycle.touched(player));
+            cycle.touch(player);
+            cycle.land();
+            cycle.cancel();
+            assertTrue(cycle.move() == null && !cycle.touched(player) && cycle.stage() == Stage.READY);
+        }
     }
 
     @Test
@@ -211,19 +231,47 @@ final class AttackTest {
     }
 
     @Test
+    void onlyCleanCountersLowerTheCheekDuringRecovery() {
+        for (Move move : new Move[]{Move.HAIL, Move.RING, Move.FROST, Move.DASH, Move.LANCE}) {
+            for (int scenario = 0; scenario < 3; scenario++) {
+                var a = new AttackCycle();
+                var chain = new Battle.Chain();
+                a.cancel();
+                a.start(chain.special(move, 1), 1);
+                a.advanceWindup();
+                a.credit(8);
+                a.counter();
+                if (scenario == 1)
+                    a.land();
+                if (scenario == 2)
+                    a.retarget();
+                assertTrue(!a.closeRecovery());
+                while (!a.advanceActive()) {}
+                a.finish(chain, false, false, false, false);
+                assertTrue(a.remaining() == 44 && a.opening() == Battle.Opening.MAJOR);
+                for (int i = 0; i < 44; i++) {
+                    assertTrue(a.closeRecovery() == (scenario == 0 && !Battle.isRush(move)));
+                    a.advanceCooldown();
+                }
+                assertTrue(!a.closeRecovery());
+            }
+        }
+    }
+
+    @Test
     void breakPriorityStartsAtTouchdownAndFallHasATimeLimit() {
         for (boolean ledge : new boolean[]{false, true}) {
             var a = new AttackCycle();
             a.cancel();
             a.credit(8);
             a.beginFall(68);
-            for (int i = 0; i < (ledge ? 26 : 19); i++) {
-                assertTrue(a.falling() && !a.canBoard(8) && a.remaining() == 68);
+            for (int i = 0; i < (ledge ? AttackCycle.MAX_FALL_TICKS : 19); i++) {
+                assertTrue(a.falling() && !a.canBoard(8) && !a.canStrikeWard(8) && a.remaining() == 68);
                 a.advanceCooldown();
             }
             if (!ledge)
                 a.touchDown();
-            assertTrue(!a.falling() && a.remaining() == 68);
+            assertTrue(!a.falling() && a.canStrikeWard(8) && a.remaining() == 68);
             for (int i = 0; i < 12; i++) {
                 assertTrue(a.canBoard(8) && !a.canBoard(9));
                 a.advanceCooldown();
@@ -243,11 +291,200 @@ final class AttackTest {
             a.advanceWindup();
             while (!a.advanceActive()) {}
             a.finish(chain, false, false, false, press);
-            a.offerFlank(near, chain);
+            a.offerFlank(near ? 12 : 13, true, chain, false);
             assertTrue(chain.pending() == press);
             assertTrue(!a.canBoard() && a.opening() == (near && !press ? Battle.Opening.MINOR : Battle.Opening.NONE));
+            assertTrue(a.closeRecovery() == (near && !press));
             if (near && !press)
                 assertTrue(a.remaining() >= 32);
+        }
+    }
+
+    @Test
+    void onlyANearMissAfterSustainedPressureOffersTheExtraFlank() {
+        for (int mode = 0; mode < 5; mode++) {
+            var a = new AttackCycle();
+            a.cancel();
+            var chain = new Battle.Chain();
+            if (mode != 1)
+                for (int n = 0; n < 3; n++)
+                    chain.director.finish(Move.HAIL, true, false, false);
+            chain.director.sample(false, false, false, false, mode == 2);
+            a.start(chain.special(Move.RING, 1), 1);
+            a.advanceWindup();
+            if (mode == 3)
+                a.land();
+            while (!a.advanceActive()) {}
+            a.finish(chain, false, false, false, false);
+            int rest = a.remaining();
+            a.offerFlank(23, mode != 4, chain, false);
+            assertTrue(a.closeRecovery() == (mode == 0 || mode == 3));
+            if (mode == 3)
+                assertTrue(a.remaining() == rest && a.opening() == Battle.Opening.NONE);
+            assertTrue(!a.canBoard());
+            if (mode == 0)
+                assertTrue(a.remaining() >= 32 && a.opening() == Battle.Opening.MINOR);
+        }
+    }
+
+    @Test
+    void disruptingAHighSpellBringsTheCheekDownWithoutExtendingBoardingPriority() {
+        var a = new AttackCycle();
+        var chain = new Battle.Chain();
+        a.cancel();
+        a.start(chain.challenge(), 1);
+        a.credit(8);
+        assertTrue(a.tryDisrupt(true, 9));
+        a.advanceWindup();
+        while (!a.advanceActive()) {}
+        a.finish(chain, false, false, false, false);
+        int rest = a.remaining();
+        a.allowApproach(48);
+        assertTrue(a.closeRecovery() && a.remaining() == rest + 12);
+        for (int i = 0; i < 12; i++) {
+            assertTrue(a.priority() == 8 && !a.canBoard(2));
+            a.advanceCooldown();
+        }
+        assertTrue(a.canBoard(2) && a.opening() == Battle.Opening.MAJOR);
+    }
+
+    @Test
+    void duelPassRequiresCompletionBeforeAnOrdinaryDodgeCanEarnAShortReply() {
+        for (int mode = 0; mode < 5; mode++) {
+            var a = new AttackCycle();
+            a.cancel();
+            var chain = new Battle.Chain();
+            var state = new Battle.State(3, 14, 0, 9, 1, false, 0, 0, null, false);
+            a.start(chain.duel(state, 0), 1);
+            assertTrue(a.move() == Move.DASH && a.opening() == Battle.Opening.NONE);
+            a.advanceWindup();
+            if (mode == 1)
+                a.land();
+            if (mode == 4) {
+                a.counter();
+                a.credit(12);
+            }
+            while (!a.advanceActive())
+                assertTrue(a.opening() == Battle.Opening.NONE);
+            a.finish(chain, false, false, false, false);
+            a.offerFlank(mode == 2 ? 17 : 16, mode != 3, chain, false);
+            assertTrue(a.canBoard() == (mode == 4));
+            if (mode == 4)
+                assertTrue(a.opening() == Battle.Opening.MAJOR && a.priority() == 12);
+            else if (mode == 0)
+                assertTrue(a.opening() == Battle.Opening.MINOR && a.remaining() == 26);
+            else
+                assertTrue(a.opening() == Battle.Opening.NONE && a.remaining() == 26);
+        }
+    }
+
+    @Test
+    void aStormThatDriftsOutsideTheGateCanReturnLowWithoutConcedingAnotherOpening() {
+        for (int mode = 0; mode < 5; mode++) {
+            var a = new AttackCycle();
+            var chain = new Battle.Chain();
+            a.cancel();
+            a.start(mode == 4 ? chain.special(Move.RING, 1) : chain.challenge(), 1);
+            chain.director.sample(false, false, false, false, mode == 3);
+            a.advanceWindup();
+            a.land();
+            while (!a.advanceActive()) {}
+            a.finish(chain, false, false, false, false);
+            int rest = a.remaining();
+            a.offerFlank(33, mode != 2, chain, mode != 1);
+            assertTrue(a.closeRecovery() == (mode == 0));
+            assertTrue(a.remaining() == rest && a.opening() == Battle.Opening.NONE);
+            assertTrue(!a.canBoard() && !a.canStrikeWard(8));
+        }
+    }
+
+    @Test
+    void changingTargetAfterAHitDoesNotCountAsADodge() {
+        for (Move move : new Move[]{Move.WAVE, Move.ECLIPSE}) {
+            var a = new AttackCycle();
+            var chain = new Battle.Chain();
+            a.cancel();
+            a.start(chain.special(move, 3), 1);
+            a.advanceWindup();
+            a.land();
+            chain.resetLinks();
+            a.retarget();
+            while (!a.advanceActive()) {}
+            a.finish(chain, false, false, false, false);
+            if (move == Move.ECLIPSE) {
+                // The ward's guaranteed melee window belongs to the whole party.
+                a.offerWard(chain);
+                assertTrue(a.canStrikeWard(3) && a.remaining() >= 48);
+            } else {
+                a.offerFlank(14, true, chain, false);
+                assertTrue(a.opening() == Battle.Opening.NONE && !a.closeRecovery());
+            }
+        }
+    }
+
+    @Test
+    void theWardAlwaysAnswersAStormOnFootButKeepsCounterPriority() {
+        for (int mode = 0; mode < 3; mode++) {
+            var a = new AttackCycle();
+            a.cancel();
+            var chain = new Battle.Chain();
+            a.start(chain.challenge(), 1);
+            assertTrue(!a.canStrikeWard(12));
+            a.advanceWindup();
+            if (mode == 1)
+                a.land();
+            if (mode == 2) {
+                a.credit(17);
+                a.counter();
+            }
+            while (!a.advanceActive()) {}
+            assertTrue(!a.canStrikeWard(12));
+            a.finish(chain, false, false, false, false);
+            a.offerWard(chain);
+            assertTrue(a.canStrikeWard(3) && !a.canStrikeWard(2.99F));
+            if (mode == 2)
+                assertTrue(a.opening() == Battle.Opening.MAJOR && a.priority() == 17);
+            else
+                assertTrue(a.closeRecovery() && a.remaining() >= 48 && !a.canBoard());
+            while (a.resting())
+                a.advanceCooldown();
+            assertTrue(!a.canStrikeWard(12));
+        }
+        var fall = new AttackCycle();
+        fall.cancel();
+        fall.beginFall(68);
+        assertTrue(!fall.canStrikeWard(8));
+        fall.touchDown();
+        assertTrue(fall.canStrikeWard(8));
+    }
+
+    @Test
+    void earnedHeadPressureAndLowPassWindowsRequireEngagement() {
+        assertTrue(CombatMechanics.meleePressureTicks(1) == 240);
+        assertTrue(CombatMechanics.meleePressureTicks(2) == 300);
+        assertTrue(CombatMechanics.meleePressureTicks(3) == 360);
+        // The root can be close while the snout is high, or far while the skull is in reach.
+        assertTrue(CombatMechanics.keepMeleePressure(1, 4, false, false));
+        assertTrue(CombatMechanics.keepMeleePressure(160, 24 * 24, false, false));
+        assertTrue(!CombatMechanics.keepMeleePressure(0, 4, false, false));
+        assertTrue(!CombatMechanics.keepMeleePressure(100, 4, true, false));
+        assertTrue(!CombatMechanics.keepMeleePressure(100, 4, false, true));
+        assertTrue(!CombatMechanics.keepMeleePressure(100, 15 * 15, false, true));
+        assertTrue(!CombatMechanics.keepMeleePressure(100, 25 * 25, false, false));
+        for (int distance : new int[]{14, 16, 17}) {
+            var a = new AttackCycle();
+            a.cancel();
+            var chain = new Battle.Chain();
+            a.start(chain.special(Move.WAVE, 1), 1);
+            a.advanceWindup();
+            while (!a.advanceActive()) {}
+            a.finish(chain, false, false, false, false);
+            a.offerFlank(distance, true, chain, false);
+            assertTrue(a.closeRecovery() == (distance <= 16));
+            int rest = a.remaining();
+            a.allowApproach(distance == 14 ? 40 : 12);
+            assertTrue(a.remaining() == rest + (distance == 14 ? 28 : distance == 16 ? 9 : 0));
+            assertTrue(!a.canBoard());
         }
     }
 
@@ -292,10 +529,12 @@ final class AttackTest {
                 var zone = new StrikeZone(Move.DASH, 10, Vec3.ZERO, new Vec3(0, 0, 1), pos, List.of(), rush, 0);
                 assertTrue(zone.dashWake(pos) && !zone.dashWake(pos.add(0, 0, 6))
                         && !zone.dashWake(pos.add(2.25, 0, 0)));
-                assertTrue(!zone.slippedPast(pos.add(6, 0, 0), pos.add(8, 0, 0)));
-                assertTrue(!zone.slippedPast(pos, pos.add(10, 0, 0)));
+                assertTrue(!zone.slippedPastOnMiss(pos.add(6, 0, 0), pos.add(8, 0, 0)));
+                assertTrue(!zone.slippedPastOnMiss(pos, pos.add(10, 0, 0)));
                 attack.lock(pos);
-                attack.checkDodge(zone, pos.add(3, 0, 0));
+                var dodge = pos.add(3, 0, 0);
+                assertTrue(zone.contact(dodge) == Contact.MISS);
+                attack.checkMiss(zone, UUID.randomUUID(), dodge);
             }
             while (!attack.advanceActive()) {}
             attack.finish(chain, false, false, false, false);
@@ -341,6 +580,73 @@ final class AttackTest {
     }
 
     @Test
+    void landedJumpRemainsClearUntilNextCrest() {
+        var cycle = new AttackCycle();
+        cycle.cancel();
+        cycle.start(Move.WAVE, 1);
+        cycle.advanceWindup();
+        var one = UUID.randomUUID();
+        var two = UUID.randomUUID();
+        for (int age = 0; age <= Battle.SECOND_CLAW; ++age) {
+            cycle.beginPulse();
+            if (age == 0 || age == Battle.SECOND_CLAW) {
+                assertTrue(!cycle.touched(one));
+                assertTrue(!cycle.evadeJump(one, true, true, 1));
+                assertTrue(!cycle.evadeJump(one, true, false, .64));
+                assertTrue(cycle.evadeJump(one, true, false, .65));
+                assertTrue(!cycle.evadeJump(one, true, false, .65));
+            }
+            assertTrue(cycle.touched(one) && !cycle.touched(two));
+            assertTrue(cycle.doubleJump() == (age == Battle.SECOND_CLAW));
+            cycle.advanceActive();
+        }
+    }
+
+    @Test
+    void wakeDoesNotRearmTheMuzzle() {
+        var one = UUID.randomUUID();
+        var two = UUID.randomUUID();
+        var head = new Vec3(0, 0, 5);
+        var axis = new Vec3(0, 0, 1);
+        var mark = new Vec3(0, 0, 12);
+        var rush = new StrikeZone.Rush(head, head, 2.45, 14, Vec3.ZERO, mark);
+        for (Move move : List.of(Move.LANCE, Move.DASH)) {
+            var cycle = new AttackCycle();
+            cycle.cancel();
+            cycle.start(move, 1);
+            cycle.advanceWindup();
+            for (int age = 0; age < move.duration(); ++age) {
+                cycle.beginPulse();
+                var zone = new StrikeZone(move, age, Vec3.ZERO, axis, head, List.of(mark, mark, mark), rush, 0);
+                if (age == 0 || move == Move.LANCE && age == Battle.RETURN_BITE) {
+                    assertTrue(cycle.contact(zone, one, head) != Contact.MISS);
+                    cycle.touch(one);
+                } else if (move.pulse(age)) {
+                    var edge = move == Move.DASH ? head.add(2.3, 0, 0) : head;
+                    assertTrue(cycle.contact(zone, one, edge) == Contact.MISS);
+                    assertTrue(cycle.contact(zone, two, edge) != Contact.MISS);
+                    assertTrue(cycle.contact(zone, one, mark) == Contact.HIT);
+                } else if (!cycle.touched(one))
+                    assertTrue(cycle.contact(zone, one, head) == Contact.MISS);
+                cycle.advanceActive();
+            }
+        }
+    }
+
+    @Test
+    void skyfallCoreRemainsDangerousButTheOuterWaveCanBeJumped() {
+        int impact = Battle.SKY_IMPACT;
+        assertTrue(contact(Move.SKYFALL, impact - 1, 0, 0, 3) == Contact.MISS);
+        assertTrue(contact(Move.SKYFALL, impact, 0, 1, Battle.SKY_CORE) == Contact.HIT);
+        for (int age = impact; age < Move.SKYFALL.duration(); age++) {
+            double radius = Battle.wave(age - impact);
+            assertTrue(contact(Move.SKYFALL, age, 0, .64, radius) == Contact.HIT);
+            if (age > impact)
+                assertTrue(contact(Move.SKYFALL, age, 0, .65, radius) == Contact.JUMP_WINDOW);
+        }
+    }
+
+    @Test
     void contacts() {
         assertTrue(contact(Move.TAIL, 0, 0, .64, 7) == Contact.MISS);
         for (int i = 0; i <= 6; i++) {
@@ -363,7 +669,9 @@ final class AttackTest {
         assertTrue(contact(Move.LANCE, 28, -6, 0, 12) == Contact.HIT);
         assertTrue(contact(Move.LANCE, 28, 0, 0, 12) == Contact.MISS);
         assertTrue(contact(Move.RING, 10, 0, 0, 3.25) == Contact.HIT);
-        assertTrue(contact(Move.HAIL, 12, 6, 0, 12) == Contact.HIT);
+        for (int t = 1; t < Battle.HAIL_REPEAT; t++)
+            assertTrue(contact(Move.HAIL, t, 6, 0, 12) == Contact.MISS);
+        assertTrue(contact(Move.HAIL, Battle.HAIL_REPEAT, 6, 0, 12) == Contact.HIT);
         assertTrue(contact(Move.THUNDER, 15, 6, 0, 12) == Contact.MISS);
         assertTrue(contact(Move.STAR, 0, 0, 0, 9) == Contact.HIT);
         assertTrue(contact(Move.STAR, 24, 0, 0, 9) == Contact.MISS);

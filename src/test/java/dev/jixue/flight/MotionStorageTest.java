@@ -7,6 +7,7 @@ import java.nio.ByteBuffer;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.Arrays;
+import org.joml.Vector3f;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -19,6 +20,21 @@ final class MotionStorageTest {
         int parts = expected.getInt(), links = expected.getInt(), frames = expected.getInt();
         int offset = 12 + 4 * parts + 24 * links + 8;
         int columns = 3 * links + 12 * parts;
+        // The solver now samples straight into the destination, including the last link at a loop boundary.
+        var cursor = Flight.tracks.new Cursor();
+        for (int row : new int[] {0, frames - 1, frames, frames * 2 - 1}) {
+            if (row < frames)
+                cursor.strike(row);
+            else
+                cursor.idle(row - frames);
+            for (int link : new int[] {0, links - 1}) {
+                int base = offset + (row * columns + link * 3) * Float.BYTES;
+                var actual = cursor.positionInto(link, new Vector3f());
+                for (int axis = 0; axis < 3; axis++)
+                    if (actual.get(axis) != expected.getFloat(base + axis * Float.BYTES) * Flight.SIZE)
+                        fail("Bad pivot at frame " + row + ", link " + link);
+            }
+        }
         expected.position(offset);
         try (var source = new DataInputStream(MotionStorageTest.class.getResourceAsStream("/dev/jixue/flight.bin"))) {
             if (!Arrays.equals(raw, 0, offset, source.readNBytes(offset), 0, offset))

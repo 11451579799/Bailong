@@ -153,18 +153,39 @@ public final class PursuitPath {
         return velocity.horizontal().scale(Math.min(4.0, 7.0 / Math.max(.01, speed)));
     }
 
-    // A break cuts thrust. The selected landing can bias the glide but must
-    // never pull the dragon backwards. After contact only friction acts.
-    public static Vec3 fallDrift(Vec3 velocity, Vec3 remaining, boolean airborne) {
+    // A fixed point and a ten-block braking radius let the head settle
+    // before the opening expires, even after a long pass.
+    public static Vec3 arrive(Vec3 offset) {
+        return offset.scale(1.8 / Math.max(10, offset.length()));
+    }
+
+    // The landing is fixed when balance breaks. Bleed speed before banking
+    // towards it, then let gravity and ground friction finish the slide.
+    public static Vec3 fallStep(Vec3 velocity, Vec3 remaining, boolean airborne) {
+        double height = Math.max(0, -remaining.y);
+        double fall = Math.max(-Math.min(height * .45, 2.6), velocity.y - .24);
         Vec3 coast = velocity.horizontal();
         if (!airborne)
-            return coast.horizontalDistanceSqr() < .0004 ? Vec3.ZERO : coast.scale(.76);
-        Vec3 target = remaining.horizontal().scale(.12);
-        if (target.dot(coast) < 0)
-            target = Vec3.ZERO;
-        if (target.horizontalDistanceSqr() > 1.85 * 1.85)
-            target = target.normalize().scale(1.85);
-        return coast.lerp(target, .095);
+            return (coast.lengthSqr() < .0004 ? Vec3.ZERO : coast.scale(.76)).add(0, fall, 0);
+        double range = remaining.horizontalDistance();
+        Vec3 target = remaining.horizontal();
+        if (height > 1.8) {
+            // Arrive with a ten-block braking radius, bounded impulse and a
+            // shallow glide over the parapet. Never pull back after contact.
+            target = arrive(target);
+            Vec3 force = target.subtract(coast).scale(.52);
+            if (force.lengthSqr() > .39 * .39)
+                force = force.normalize().scale(.39);
+            Vec3 next = coast.add(force);
+            if (next.dot(coast) < 0 && coast.lengthSqr() > .08 * .08)
+                next = coast.scale(.24);
+            if (range > 6)
+                fall = Math.max(fall, -Math.max(.24, (height - 4) * 1.35 / (range - 4)));
+            return next.add(0, fall, 0);
+        }
+        // Low breaks retain the original forward inertia and never reverse.
+        target = target.dot(coast) < 0 ? Vec3.ZERO : target.scale(Math.min(.12, 1.85 / Math.max(.01, range)));
+        return coast.lerp(target, .095).add(0, fall, 0);
     }
 
     // Lift the chin before pushing forward. Keep the landing bearing even if
@@ -195,11 +216,12 @@ public final class PursuitPath {
 
     // End a duel pass side-on, in reach of the last dodging lane. Fix this
     // point once: the recovery must not chase a player who chose to retreat.
-    public static Vec3 duelLanding(Vec3 p, Vec3 target, int hand, double floor) {
+    public static Vec3 recoveryLanding(Vec3 p, Vec3 target, int hand, double floor, boolean close) {
         Vec3 out = p.subtract(target).horizontal();
         out = out.lengthSqr() < .01 ? new Vec3(0, 0, 1) : out.normalize();
-        return new Vec3(target.x + out.x * 3.8 - hand * out.z * 2.2, floor + .62,
-                target.z + out.z * 3.8 + hand * out.x * 2.2);
+        double along = close ? 2.5 : 3.8, side = hand * (close ? 1.5 : 2.2);
+        return new Vec3(target.x + out.x * along - out.z * side, floor + .62,
+                target.z + out.z * along + out.x * side);
     }
 
     // Slide to a stop beside the player. Leave space for the muzzle in front
@@ -212,7 +234,7 @@ public final class PursuitPath {
             Vec3 away = distance < .01 ? Vec3.directionFromRotation(0, heading).scale(-1) : out.scale(1 / distance);
             return foe.add(away.scale(flank)).with(Direction.Axis.Y, projected.y);
         }
-        double reach = Math.clamp((projected.y - foe.y - 5) * .7, 0, 16);
+        double reach = Math.clamp((projected.y - foe.y - 4) * 3, 0, 24);
         if (reach == 0)
             return projected;
         return projected.subtract(out.scale(Math.min(distance - flank, reach) / distance));

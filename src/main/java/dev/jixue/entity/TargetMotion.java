@@ -1,9 +1,23 @@
 package dev.jixue.entity;
 
+import dev.jixue.combat.Battle;
+import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
 
 /** Lead prediction and director sampling share the same tick and target identity. */
 public final class TargetMotion {
+    static final int HOME_RANGE = 64, TRACK_RANGE = 88;
+
+    // Intersect only X/Z. Preserve the full vertical search and the original candidate order.
+    static AABB searchBox(AABB body, Vec3 home) {
+        double x0 = Math.max(body.minX - TRACK_RANGE, home.x - HOME_RANGE);
+        double x1 = Math.min(body.maxX + TRACK_RANGE, home.x + HOME_RANGE);
+        double z0 = Math.max(body.minZ - TRACK_RANGE, home.z - HOME_RANGE);
+        double z1 = Math.min(body.maxZ + TRACK_RANGE, home.z + HOME_RANGE);
+        return x0 < x1 && z0 < z1
+                ? new AABB(x0, body.minY - TRACK_RANGE, z0, x1, body.maxY + TRACK_RANGE, z1) : null;
+    }
+
     private Vec3 sample, drift = Vec3.ZERO;
     private int sampleTick, orbitBias, retreatTicks;
     private double omega, arenaOmega;
@@ -23,6 +37,7 @@ public final class TargetMotion {
     private boolean onArenaArc() { return arena != null && Math.abs(winding) >= 12; }
     public boolean sustainedOrbit() { return curved && Math.abs(winding) >= 88; }
     public boolean fleeing() { return retreatTicks >= 12; }
+    int speed() { return (int) Math.min(200, Math.round(drift.length() * 200)); }
     public Vec3 drift() { return drift; }
     public double angularVelocity() { return onArenaArc() ? arenaOmega : omega; }
 
@@ -92,16 +107,19 @@ public final class TargetMotion {
 
     /** Rotate a circling target along its orbit and cut slightly inside instead of overshooting the tangent. */
     public Vec3 leadArc(Vec3 foe, Vec3 center, double ticks) {
-        return arc(foe, center, ticks + 3, 5.5);
+        return arc(foe, center, ticks + 3, 5.5, .85);
     }
 
     // Only the announced follow-up gets a full time-of-flight forecast.
     // Aim once, at the point the dash wake will cross if the runner never turns.
     Vec3 intercept(Vec3 foe, int windup) {
-        return arc(foe, arena, windup + 10, 10.5);
+        int horizon = windup + Battle.DASH_WAKE;
+        // Preserve the normal cutoff. Only extra setup time buys a longer forecast.
+        double stretch = Math.max(1, (double) horizon / (Battle.INTERCEPT_WINDUP + Battle.DASH_WAKE));
+        return arc(foe, arena, horizon, Math.min(16, 10.5 * stretch), .85 * stretch);
     }
 
-    private Vec3 arc(Vec3 foe, Vec3 center, double horizon, double maxShift) {
+    private Vec3 arc(Vec3 foe, Vec3 center, double horizon, double maxShift, double maxTurn) {
         double speed = angularVelocity();
         if (center == null || !circling() || Math.abs(speed) < .005)
             return foe.add(lead(horizon - 3));
@@ -111,7 +129,7 @@ public final class TargetMotion {
         double dist = Math.hypot(rx, rz);
         if (dist < 3.0)
             return foe.add(lead(horizon - 3));
-        double theta = Math.clamp(speed * horizon, -.85, .85);
+        double theta = Math.clamp(speed * horizon, -maxTurn, maxTurn);
         double cos = Math.cos(theta), sin = Math.sin(theta);
         double cut = Math.max(.93, 1 - 1.35 / dist);
         double nx = (rx * cos - rz * sin) * cut, nz = (rx * sin + rz * cos) * cut;

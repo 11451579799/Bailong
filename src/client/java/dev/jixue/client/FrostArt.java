@@ -262,14 +262,14 @@ public final class FrostArt extends FrostGeometry {
             return;
         boolean second = Presentation.nextBloom(Move.STAR, clock);
         double beat = second ? clock - Battle.SECOND_BLOOM : clock;
-        double level = Easing.smooth((4 - beat) / 4) * Easing.smooth((beat + Presentation.warningLead(Move.STAR) + 1) / 3);
+        double level = Easing.smooth((4 - beat) / 4) * Easing.smooth((beat + Move.STAR.lead + 1) / 3);
         for (int i = 0; i < 6; i++) {
             Vec3 ray = dir(Battle.ray(i, second));
             Vec3 side = new Vec3(ray.z, 0, -ray.x);
             Vec3 tip = c.add(ray.scale(Battle.STAR_REACH));
             if (beat < 0) {
                 // Segmented fuses run from the six tips into the common hub.
-                double head = 1.6 + 14.6 * (1 - Easing.smooth(1 + beat / Presentation.warningLead(Move.STAR)));
+                double head = 1.6 + 14.6 * (1 - Easing.smooth(1 + beat / Move.STAR.lead));
                 for (int j = 0; j < 5; j++) {
                     double d = 2.8 + j * 3.35;
                     voxelBoxOriented(c.add(ray.scale(d)).add(0, .05, 0), side, Y, ray,
@@ -311,7 +311,7 @@ public final class FrostArt extends FrostGeometry {
             Vec3 axis = dir(a);
             Vec3 side = new Vec3(axis.z, 0, -axis.x);
             if (beat < 0) {
-                double close = Easing.smooth(1 + beat / (ring && clock >= 5 ? 5 : Presentation.warningLead(q.cast().move())));
+                double close = Easing.smooth(1 + beat / (ring && clock >= 5 ? 5 : q.cast().move().lead));
                 double r = outer ? end - 1 - close * (end - inner - 2) : .6 + close * (end - 1.1);
                 voxelBoxOriented(radial(c, a, r, .09), side, Y, axis, .4, .06, .16, WHITE, .62);
                 voxelBoxOriented(radial(c, a, r + (outer ? .47 : -.47), .065), side, Y, axis,
@@ -391,8 +391,8 @@ public final class FrostArt extends FrostGeometry {
         // but extending the wave or a bite lane would advertise a phantom hit.
         if (m != Move.ECLIPSE && clock >= m.duration())
             return;
-        int wind = Battle.windupTicks(m, q.combat().tier(), q.combat().ascended());
-        double progress = sat(1 + clock / (m == Move.ECLIPSE ? wind : min(wind, Presentation.warningLead(m))));
+        int wind = m.windup(q.combat().tier(), q.combat().ascended());
+        double progress = sat(1 + clock / (m == Move.ECLIPSE ? wind : min(wind, m.lead)));
         opacity = Easing.smooth(progress * 4.2) * Easing.smooth(1 - max(0, clock - m.duration() + 1) / 14.);
         if (opacity <= 0.)
             return;
@@ -409,12 +409,12 @@ public final class FrostArt extends FrostGeometry {
         switch (m) {
         case SKYFALL -> {
             double t = clock - Battle.SKY_IMPACT;
-            double radius = t < 0 ? 4 : Battle.wave(t);
+            double radius = t < 0 ? Battle.SKY_CORE : Battle.wave(t);
             FrostFloor floor = new FrostFloor(pose, out, ground, opacity, coarseFloor);
             floor.rim(radius, GOLD, .85);
             if (t < 0) {
                 for (int i = 0; i < 4; i++) {
-                    Vec3 at = radial(ground, i * PI / 2, 4, .1);
+                    Vec3 at = radial(ground, i * PI / 2, Battle.SKY_CORE, .1);
                     voxelBar(at, at.add(0, 3 + progress * 8, 0), .09, CYAN, .92, .08);
                 }
                 diveWake(body, hit ? 1 : .36);
@@ -451,12 +451,13 @@ public final class FrostArt extends FrostGeometry {
         case RING -> bloom(ground, true);
         case HAIL -> {
             double pulse = hailPulse(clock);
+            double dt = hailImpactAge(clock, q.combat().tier());
             for (Vec3 p : q.cast().marks()) {
                 Vec3 pos = ground.add(p);
                 FrostFloor floor = new FrostFloor(pose, out, pos, opacity, coarseFloor);
                 double radius = Battle.HAIL_RADIUS;
                 if (pulse < 0) {
-                    double lock = Easing.smooth(1 + pulse / 9);
+                    double lock = Easing.smooth(1 + pulse / Battle.HAIL_LEAD);
                     floor.rim(radius, light, .08 + .07 * lock);
                     // Only the inset fragments close. The damage boundary stays put.
                     for (int k = 0; k < 4; k++) {
@@ -465,7 +466,6 @@ public final class FrostArt extends FrostGeometry {
                         voxelBox(p1, .15 + .28 * abs(cos(a)), .045, .15 + .28 * abs(sin(a)), WHITE, .64);
                     }
                 }
-                double dt = clock < Battle.HAIL_REPEAT ? clock : clock - Battle.HAIL_REPEAT;
                 if (dt >= 0 && dt < 4)
                     floor.rim(.32 + (radius - .32) * easeOut(dt / 4), WHITE, .92 * (1 - dt / 4));
             }
@@ -634,14 +634,14 @@ public final class FrostArt extends FrostGeometry {
 
     private void eclipse(Vec3 ground, Vec3 target) {
         skyEye(ground, target);
-        if (clock < -Presentation.warningLead(Move.ECLIPSE))
+        if (clock < -Move.ECLIPSE.lead)
             return;
         FrostFloor iceFloor = new FrostFloor(pose, out, clock < 29 ? target : ground, opacity, coarseFloor);
         int frost = q.palette().edge;
         if (clock < 29) {
             boolean outer = Presentation.nextBloom(Move.ECLIPSE, clock);
             double beat = outer ? clock - 24 : clock;
-            double charge = outer ? sat((clock - 4) / 20.) : sat(1 + clock / Presentation.warningLead(Move.ECLIPSE));
+            double charge = outer ? sat((clock - 4) / 20.) : sat(1 + clock / Move.ECLIPSE.lead);
             double inner = outer ? Battle.INNER : 0, radius = outer ? Battle.OUTER : Battle.INNER;
             iceFloor.rim(Battle.INNER, frost, .9);
             if (outer)
@@ -800,8 +800,8 @@ public final class FrostArt extends FrostGeometry {
         if (r > 1.5)
             floor.rim(r - Battle.WAVE_HALF + .16, light, .35);
         double before = tick < 0 ? -tick : Battle.SECOND_CLAW - tick;
-        if (before > 0 && before <= Presentation.warningLead(Move.WAVE)) {
-            double gap = .46 + 2.2 * Easing.smooth(before / Presentation.warningLead(Move.WAVE));
+        if (before > 0 && before <= Move.WAVE.lead) {
+            double gap = .46 + 2.2 * Easing.smooth(before / Move.WAVE.lead);
             for (int i = -1; i <= 1; i++)
                 voxelBar(base.add(i * .64, .1, -gap), base.add(i * .64, .1, gap), .10, light, .3, .90);
         }

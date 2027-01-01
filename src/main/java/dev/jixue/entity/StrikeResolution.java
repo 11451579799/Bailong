@@ -38,9 +38,9 @@ final class StrikeResolution {
         this.attack = attack;
     }
 
-    void jumpEvade(ServerLevel s, ServerPlayer p, double ground) {
-        if (!CombatMechanics.isPerfectWaveJump(p.onGround(), p.getY() - ground)
-                || !exchanges.tryJumpEvade(p.getUUID(), dragon.tickCount))
+    void jumpEvade(ServerLevel s, ServerPlayer p) {
+        exchanges.protectMovement(p.getUUID(), dragon.tickCount);
+        if (!exchanges.tryJumpEvade(p.getUUID(), dragon.tickCount))
             return;
         p.addEffect(new MobEffectInstance(MobEffects.SPEED, 32, 0, false, false, true));
         dragon.soundAt(s, p.position(), SoundEvents.BREEZE_SLIDE, .78F, 1.55F);
@@ -99,6 +99,7 @@ final class StrikeResolution {
                 || !exchanges.startReversal(p.getUUID(), holdingMirror, p.getCurrentSwing()))
             return false;
         exchanges.reversal(p.getUUID()).borrowed = borrowed;
+        exchanges.protectMovement(p.getUUID(), dragon.tickCount);
         p.addEffect(new MobEffectInstance(MobEffects.SLOW_FALLING, borrowed ? 110 : holdingMirror ? 38 : 26, 0, false, false,
                 true));
         ModEffects.applyStormResonance(p, 80, 0);

@@ -1,13 +1,32 @@
 package dev.jixue.network;
 
+import dev.jixue.combat.Battle.Move;
 import dev.jixue.entity.TargetMotion;
 import io.netty.buffer.Unpooled;
 import java.util.List;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 final class CombatSyncTest {
+    @Test
+    void castIdsPreserveHornAndPhaseBits() {
+        var sync = new CombatSync();
+        sync.horns = sync.phase = 3;
+        String[] ids = "- TAIL FROST DASH HAIL RING WAVE STAR LANCE THUNDER PETAL ECLIPSE SKYFALL CYCLONE REBOUND".split(" ");
+        for (int id = 0; id < ids.length; id++) {
+            sync.cast = id == 0 ? 0 : Move.valueOf(ids[id]).id;
+            var beat = roundTrip(sync.capture(1, true)).beat();
+            assertTrue(beat.cast() == id && beat.horns() == 3 && beat.phase() == 3);
+        }
+        sync.cast = 16;
+        assertThrows(IllegalArgumentException.class, () -> sync.capture(1, true));
+        sync.cast = 0;
+        sync.phase = 4;
+        assertThrows(IllegalArgumentException.class, () -> sync.capture(1, true));
+    }
+
     @Test
     void recoversFromDroppedFramesAndJoins() {
         var source = new CombatSync();

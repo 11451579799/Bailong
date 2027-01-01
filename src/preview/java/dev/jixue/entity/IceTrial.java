@@ -4,7 +4,6 @@ import dev.jixue.Jixue;
 import dev.jixue.combat.AttackCycle;
 import dev.jixue.combat.Battle;
 import dev.jixue.combat.CombatMechanics;
-import dev.jixue.combat.Presentation;
 import dev.jixue.content.ModEffects;
 import dev.jixue.content.ModEntities;
 import dev.jixue.flight.Flight;
@@ -221,7 +220,7 @@ public final class IceTrial {
                 p.teleportTo(p.getX() + 6 * side.x, p.getY(), p.getZ() + 6 * side.z);
                 sideView = true;
             }
-            if (t == -Presentation.warningLead(move) || t == 0 || t == Battle.SECOND_BLOOM)
+            if (t == -move.lead || t == 0 || t == Battle.SECOND_BLOOM)
                 System.out.printf("BLOOM %s age=%d seconds=%.2f%n", move, t, elapsed / 1e9);
             if (t == Battle.SECOND_BLOOM) {
                 star |= move == Battle.Move.STAR;
@@ -241,7 +240,7 @@ public final class IceTrial {
             p.teleportTo(p.getX() + 22 * side.x, p.getY(), p.getZ() + 22 * side.z);
             sideView = true;
         }
-        if (clock == -Presentation.warningLead(move) || clock == 0 || clock == 12)
+        if (clock == -move.lead || clock == 0 || clock == 12)
             System.out.printf("ICE %s age=%d seconds=%.2f%n", move, clock, elapsed / 1e9);
         if (clock >= move.duration() - 2) {
             breath |= move == Battle.Move.FROST;

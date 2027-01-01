@@ -118,14 +118,9 @@ public final class Presentation {
     // Use the impact clock, including the delayed dive and the tail's first contact.
     public static boolean heavyWarning(Battle.Move move, Battle.Link step, int clock) {
         int impact = clock + 12;
-        return switch (move) {
-        case WAVE -> impact == 0 || impact == Battle.SECOND_CLAW;
-        case SKYFALL -> impact == Battle.SKY_IMPACT;
-        case ECLIPSE -> impact == Battle.SLAM;
-        case TAIL -> step == Battle.Link.HEAVY && impact == Battle.TAIL_IMPACT;
-        case DASH, THUNDER -> step == Battle.Link.HEAVY && impact == 0;
-        default -> false;
-        };
+        return move.impact(impact) || step == Battle.Link.HEAVY
+                && (move == Battle.Move.TAIL && impact == Battle.TAIL_IMPACT
+                    || (move == Battle.Move.DASH || move == Battle.Move.THUNDER) && impact == 0);
     }
 
     // Both crests travel from the same mark. The cue follows the approaching
@@ -137,23 +132,47 @@ public final class Presentation {
         int last = Battle.Move.WAVE.duration() - Battle.SECOND_CLAW - 1;
         if (radius >= Battle.wave(last) + Battle.WAVE_HALF)
             return Response.NONE;
-        if (clock >= Battle.SECOND_CLAW || radius >= Battle.wave(Battle.SECOND_CLAW - 1) + Battle.WAVE_HALF
-                || arrival - clock < -1.25)
-            arrival += Battle.SECOND_CLAW;
-        return jumpCue(arrival - clock);
+        boolean second = clock >= Battle.SECOND_CLAW || radius >= Battle.wave(Battle.SECOND_CLAW - 1) + Battle.WAVE_HALF
+                || arrival - clock < -1.25;
+        return waveCue(clock, second ? Battle.SECOND_CLAW : 0, arrival, Battle.WAVE_HALF);
     }
 
-    private static Response jumpCue(double before) {
-        if (before < -1.25 || before > 14)
+    public static Response tailResponse(int clock, double radius, double along, double height) {
+        if (clock > Battle.TAIL_END || !Battle.tail(radius, along, height))
             return Response.NONE;
-        return before <= 6 ? Response.JUMP : Response.BRACE;
+        double arrival = (radius - Battle.tailFront(Battle.TAIL_IMPACT)) / Battle.TAIL_SPEED;
+        return jumpCue(clock - Battle.TAIL_IMPACT, arrival, Battle.TAIL_HALF / Battle.TAIL_SPEED);
+    }
+
+    public static Response skyfallResponse(int clock, double radius, double height) {
+        if (clock < -Battle.Move.SKYFALL.lead || clock >= Battle.Move.SKYFALL.duration())
+            return Response.NONE;
+        if (clock <= Battle.SKY_IMPACT && radius <= Battle.SKY_CORE)
+            return abs(height) < 12 ? Response.EXIT : Response.NONE;
+        int last = Battle.Move.SKYFALL.duration() - 1 - Battle.SKY_IMPACT;
+        if (abs(height) >= .65 || radius > Battle.wave(last) + Battle.SKY_WAVE_HALF)
+            return Response.NONE;
+        return waveCue(clock, Battle.SKY_IMPACT, (radius - Battle.wave(0)) / Battle.WAVE_SPEED, Battle.SKY_WAVE_HALF);
+    }
+
+    private static Response waveCue(int clock, int start, double arrival, double halfWidth) {
+        return jumpCue(clock - start, arrival, halfWidth / Battle.WAVE_SPEED);
+    }
+
+    // Reserve five ticks to react and three to clear the front edge. The crest
+    // cannot hit before spawn, even if the player is inside its initial radius.
+    private static Response jumpCue(int age, double arrival, double halfDuration) {
+        if (arrival - age < -1.25 || arrival - age > 14)
+            return Response.NONE;
+        double first = max(0, ceil(arrival - halfDuration));
+        return first - age <= 8 ? Response.JUMP : Response.BRACE;
     }
 
     // The first rings use the led sigil, the physical wave and the six faults use the launch centre.
     // Give the nearer exit for the outer ring. Don't tell someone beyond it to run back through it.
     static Response eclipseResponse(int clock, double x, double y, double z) {
         double r2 = x * x + z * z;
-        if (clock < -warningLead(Battle.Move.ECLIPSE))
+        if (clock < -Battle.Move.ECLIPSE.lead)
             return Battle.gale(clock, Math.sqrt(r2)) > 0 ? Response.GALE : Response.NONE;
         if (clock < 24) {
             if (Battle.petalHit(r2, clock >= 0))
@@ -163,10 +182,9 @@ public final class Presentation {
         }
         if (clock >= Battle.AFTERSHOCK)
             return Response.NONE;
-        // A shockwave takes almost a second to reach the perimeter. The contact band
-        // reaches the player before its centre, so allow four ticks for takeoff.
+        // A shockwave takes almost a second to reach the perimeter.
         if (clock < Battle.SLAM + 20 && r2 <= Battle.SLAM_EDGE * Battle.SLAM_EDGE && abs(y) < .65) {
-            var cue = jumpCue((Math.sqrt(r2) - Battle.wave(clock - Battle.SLAM)) / Battle.WAVE_SPEED);
+            var cue = waveCue(clock, Battle.SLAM, (Math.sqrt(r2) - Battle.wave(0)) / Battle.WAVE_SPEED, Battle.SLAM_HALF);
             if (cue != Response.NONE)
                 return cue;
         }
@@ -194,14 +212,8 @@ public final class Presentation {
         return (float) (1 - smooth((progress - (.74 - .50 * u)) / .09));
     }
 
-    // Lead time for a dodge, separate from the dragon's much longer positioning
-    // animation. Broad rings need an extra stride. The eye can be shot throughout.
-    public static int warningLead(Battle.Move move) {
-        return move.spec.lead;
-    }
-
     public static boolean nextBloom(Battle.Move move, double clock) {
-        return clock >= Battle.SECOND_BLOOM - warningLead(move);
+        return clock >= Battle.SECOND_BLOOM - move.lead;
     }
 
     public static double thunderBeat(double clock) {
@@ -217,11 +229,8 @@ public final class Presentation {
         if (move == null)
             return 0;
         if (clock < 0)
-            return clock >= -warningLead(move) ? -clock : 0;
-        for (int t = clock + 1; t <= clock + 12 && t < move.duration(); t++)
-            if (move.pulse(t) && !CombatMechanics.missingBolt(severed, move, t))
-                return t - clock;
-        return 0;
+            return clock >= -move.lead ? -clock : 0;
+        return move.warningTicks(clock, severed);
     }
 
     public static Response ringResponse(Battle.Move move, int clock, double distance) {
@@ -247,7 +256,7 @@ public final class Presentation {
             case CYCLONE -> "hud.jixue.land";
             case REBOUND -> "hud.jixue.return";
             case SKYFALL, HAIL, THUNDER -> "hud.jixue.leave";
-            case PETAL, ECLIPSE -> clock < 0 ? "hud.jixue.outward" : clock < 24 ? "hud.jixue.inward"
+            case PETAL, ECLIPSE -> clock < 0 ? "hud.jixue.outward" : clock < Battle.SECOND_BLOOM ? "hud.jixue.inward"
                     : clock < Battle.SLAM ? "hud.jixue.jump" : "hud.jixue.fault";
         };
     }
@@ -346,36 +355,34 @@ public final class Presentation {
             rollBias[idx] = clamp(rollScale, 0., 1.8);
         }
 
+        // Radius zero is a global cue. Only accepted impulses advance the phase seed.
+        private void impulse(double distance, double radius, double strength, double hz, double damping,
+                double zoom, double roll) {
+            double gain = radius == 0 ? 1 : distanceFalloff(distance, radius);
+            if (gain > .01)
+                add(strength * gain, hz, damping, zoom * gain, roll, (cursor + 1) * 2.371);
+        }
+
         public void triggerCue(int kind, double distance) {
-            double falloff = switch (kind) {
-            case DOUBLE_RETURN, LAST_STAND -> 1;
-            case ROAR_BLAST, SLAM_ECLIPSE, FALLING, PYLON_SNARE, EXECUTION -> distanceFalloff(distance, 64.);
-            case SHATTER, AFTERSHOCK, SLAM_WAVE, CRASH, ORB_BREAK, REVERSAL_RELEASE, DIVE_LOCK -> distanceFalloff(distance, 54.);
-            case PARRY, CRIT_HEAD, FLYBY_GUST, EVADE, REVERSAL_CATCH -> distanceFalloff(distance, 34.);
-            default -> 0.;
-            };
-            if (falloff <= 0.01)
-                return;
-            double s = (cursor + 1) * 2.371;
             switch (kind) {
-            case ROAR_BLAST -> add(1.55 * falloff, 9.5, 2.0, 2.8 * falloff, 1.25, s);
-            case SLAM_ECLIPSE, DOUBLE_RETURN, LAST_STAND -> add(2.40 * falloff, 15.0, 3.3, 3.6 * falloff, 1.45, s);
-            case AFTERSHOCK -> add(1.50 * falloff, 18.0, 4.2, 1.7 * falloff, 1.15, s);
-            case SLAM_WAVE -> add(1.45 * falloff, 14.0, 4.0, 1.8 * falloff, 1.05, s);
-            case CRASH -> add(1.65 * falloff, 13.0, 3.5, 2.0 * falloff, 1.20, s);
-            case PARRY -> add(0.96 * falloff, 24.0, 8.5, 0, 1.45, s);
-            case SHATTER -> add(1.80 * falloff, 14.0, 3.2, 0, 1.30, s);
-            case ORB_BREAK -> add(1.15 * falloff, 18.0, 5.2, -2.1 * falloff, 1.10, s);
-            case REVERSAL_CATCH -> add(0.75 * falloff, 26.0, 9.0, -2.8 * falloff, 1.30, s);
-            case REVERSAL_RELEASE -> add(1.95 * falloff, 17.0, 3.8, 0, 1.35, s);
-            case PYLON_SNARE -> add(2.00 * falloff, 13.0, 3.0, -2.8 * falloff, 1.25, s);
-            case EXECUTION -> add(2.30 * falloff, 15.0, 2.8, 0, 1.50, s);
-            case CRIT_HEAD -> add(0.45 * falloff, 22.0, 9.5, -0.9 * falloff, 0.85, s);
-            case FLYBY_GUST -> add(0.78 * falloff, 8.5, 4.0, 1.4 * falloff, 0.90, s);
-            case DIVE_LOCK -> add(0.62 * falloff, 11.5, 5.5, -1.8 * falloff, 0.80, s);
-            case EVADE -> add(0.26 * falloff, 16.0, 10.0, 1.1 * falloff, 0.65, s);
-            case FALLING -> add(1.70 * falloff, 8.0, 1.5, 2.4 * falloff, 1.0, s);
-            default -> {}
+            case ROAR_BLAST -> impulse(distance, 64, 1.55, 9.5, 2.0, 2.8, 1.25);
+            case SLAM_ECLIPSE -> impulse(distance, 64, 2.40, 15.0, 3.3, 3.6, 1.45);
+            case DOUBLE_RETURN, LAST_STAND -> impulse(distance, 0, 2.40, 15.0, 3.3, 3.6, 1.45);
+            case AFTERSHOCK -> impulse(distance, 54, 1.50, 18.0, 4.2, 1.7, 1.15);
+            case SLAM_WAVE -> impulse(distance, 54, 1.45, 14.0, 4.0, 1.8, 1.05);
+            case CRASH -> impulse(distance, 54, 1.65, 13.0, 3.5, 2.0, 1.20);
+            case PARRY -> impulse(distance, 34, 0.96, 24.0, 8.5, 0, 1.45);
+            case SHATTER -> impulse(distance, 54, 1.80, 14.0, 3.2, 0, 1.30);
+            case ORB_BREAK -> impulse(distance, 54, 1.15, 18.0, 5.2, -2.1, 1.10);
+            case REVERSAL_CATCH -> impulse(distance, 34, 0.75, 26.0, 9.0, -2.8, 1.30);
+            case REVERSAL_RELEASE -> impulse(distance, 54, 1.95, 17.0, 3.8, 0, 1.35);
+            case PYLON_SNARE -> impulse(distance, 64, 2.00, 13.0, 3.0, -2.8, 1.25);
+            case EXECUTION -> impulse(distance, 64, 2.30, 15.0, 2.8, 0, 1.50);
+            case CRIT_HEAD -> impulse(distance, 34, 0.45, 22.0, 9.5, -0.9, 0.85);
+            case FLYBY_GUST -> impulse(distance, 34, 0.78, 8.5, 4.0, 1.4, 0.90);
+            case DIVE_LOCK -> impulse(distance, 54, 0.62, 11.5, 5.5, -1.8, 0.80);
+            case EVADE -> impulse(distance, 34, 0.26, 16.0, 10.0, 1.1, 0.65);
+            case FALLING -> impulse(distance, 64, 1.70, 8.0, 1.5, 2.4, 1.0);
             }
         }
 

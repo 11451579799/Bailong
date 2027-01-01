@@ -77,10 +77,6 @@ final class DragonManeuvers {
             flybyCooldown--;
     }
 
-    private static boolean isRush(Move cast) {
-        return cast == Move.DASH || cast == Move.LANCE;
-    }
-
     Vec3 plan(ServerLevel s, Move cast, WhiteDragon.Engagement fight, boolean pillar, Vec3 answer) {
         // A call fixes the launch lane at the challenge point, even if the player dodges.
         Vec3 foe = answer == null ? fight.foe() : answer;
@@ -102,7 +98,7 @@ final class DragonManeuvers {
             ground = terrainFoe + .17;
         // In the duel the general flight plane is the intact court. A broken terrace
         // may put the victim two blocks lower. Sample once, never follow a dodge.
-        if (answer == null && isRush(cast) && fight.target().onGround())
+        if (answer == null && Battle.isRush(cast) && fight.target().onGround())
             ground = Math.clamp(fight.target().getY() + .17, ground - 2, ground + 1);
         planLaunch(s, cast, foe, answer != null);
         return aimAttack(s, cast, fight, pillar, answer);
@@ -127,7 +123,7 @@ final class DragonManeuvers {
             // Only the horizontal bearing is needed until preparePass chooses a clear lane.
             if (called)
                 launch = foe.subtract(toward.scale(13.5)).add(side.scale(2.4));
-            else if (dragon.lastStand() && isRush(cast))
+            else if (dragon.lastStand() && Battle.isRush(cast))
                 launch = foe.subtract(toward.scale(11)).add(side.scale(orbitHand * 2.5));
             else if (dragon.chain.step() == Battle.Link.RETURN)
                 launch = dragon.position().add(glideDir.scale(3)).add(side.scale(orbitHand * 3.5));
@@ -162,20 +158,28 @@ final class DragonManeuvers {
     private Vec3 aimAttack(ServerLevel s, Move cast, WhiteDragon.Engagement fight, boolean pillar, Vec3 answer) {
         Vec3 foe = fight.foe();
         double leadTicks = CombatMechanics.leadTicks(cast, dragon.phase, dragon.isAscended());
-        boolean arcLead = tracking.circling() && (isRush(cast)
+        boolean arcLead = tracking.circling() && (Battle.isRush(cast)
                 || cast == Move.HAIL || cast == Move.THUNDER || cast == Move.TAIL);
         if (arcLead && dragon.chain.director.passiveOrbit() && (cast == Move.HAIL || cast == Move.DASH))
             leadTicks += 5;
-        boolean intercept = dragon.chain.step() == Battle.Link.INTERCEPT && dragon.chain.director.passiveOrbit();
+        boolean intercept = answer == null && dragon.chain.step() == Battle.Link.INTERCEPT
+                && dragon.chain.director.passiveOrbit();
+        int windup = attack.remaining();
         Vec3 predictedFoe = answer != null ? answer
-                : intercept ? tracking.intercept(foe, attack.remaining())
+                : intercept ? tracking.intercept(foe, windup)
                 : arcLead ? tracking.leadArc(foe, dragon.position(), leadTicks) : foe.add(tracking.lead(leadTicks));
         Vec3 delta = predictedFoe.subtract(launch).horizontal();
         axis = delta.lengthSqr() < .0001 ? Vec3.directionFromRotation(0, dragon.heading()) : delta.normalize();
         boolean pylon = cast == Move.DASH && dragon.answeringPylon();
-        if (isRush(cast) || cast == Move.TAIL)
+        if (Battle.isRush(cast) || cast == Move.TAIL) {
             preparePass(s, cast, predictedFoe, pylon);
-        else if (cast == Move.WAVE)
+            // Turning or getting to the launch point can extend the tell. Recheck
+            // the shifted lane against terrain once, before publishing any marks.
+            if (intercept && attack.remaining() > windup) {
+                predictedFoe = tracking.intercept(foe, attack.remaining());
+                preparePass(s, cast, predictedFoe, pylon);
+            }
+        } else if (cast == Move.WAVE)
             waveControl2 = steering.safePoint(s, launch.subtract(axis.scale(4.2)), 2.5);
         dragon.sync.x = launch.x;
         dragon.sync.z = launch.z;
@@ -183,7 +187,7 @@ final class DragonManeuvers {
         dragon.sync.yaw = castYaw;
         marks.clear();
         trap = null;
-        if (isRush(cast)) {
+        if (Battle.isRush(cast)) {
             double y = ground + (pillar && breaching ? -2.4 : cast == Move.DASH ? .48 : .88);
             goal = predictedFoe.add(axis.scale(cast == Move.DASH ? DASH_EXIT : LANCE_EXIT)).with(Direction.Axis.Y, y);
             marks.add(goal);
@@ -225,7 +229,7 @@ final class DragonManeuvers {
     // Pick a single immutable attack line before showing the tell. Sample the entire head box,
     // including the exit, so a gate beside an otherwise clear centre ray still diverts the run.
     private void preparePass(ServerLevel s, Move cast, Vec3 mark, boolean pylon) {
-        boolean rush = isRush(cast);
+        boolean rush = Battle.isRush(cast);
         // Approach the called stone from the dais. The outer side can be
         // completely enclosed by the moon gate and the broken tablets.
         Vec3 radial = pylon && dragon.altarPos != null
@@ -355,7 +359,9 @@ final class DragonManeuvers {
     // Aim once at the end of the exchange. Coast into a bank instead of crossing
     // the trailing spine to snap back at a player who has already escaped.
     boolean recoverMiss(ServerLevel s, Move last, int echo) {
-        if (echo <= 4 || last == null)
+        // Keep the initial follow-through, but leave the rest of a short
+        // opening for braking and a grounded approach.
+        if (echo <= (dragon.closeRecovery() ? 9 : 4) || last == null)
             return false;
         Vec3 side = new Vec3(axis.z, 0, -axis.x);
         switch (last) {
@@ -438,6 +444,9 @@ final class DragonManeuvers {
             for (LivingEntity f : foes)
                 if (StrikeZone.horizontalSq(dragon.position(), f.position()) < 6 * 6
                         && Math.abs(f.getY() - foe.y) < 4 && dragon.hasLineOfSight(f)) {
+                    if (exchanges.movementProtected(f.getUUID(), dragon.tickCount))
+                        continue;
+                    exchanges.protectMovement(f.getUUID(), dragon.tickCount);
                     f.push(gustDir.scale(.34).add(0, .12, 0));
                     if (f instanceof ServerPlayer sp)
                         sp.syncVelocity = true;
@@ -479,7 +488,7 @@ final class DragonManeuvers {
         } else if (cast == Move.RING) {
             Vec3 perch = PursuitPath.ahead(dragon.position(), launch, orbitHand, 10.5, 0, false);
             steering.cruise(steering.safePoint(s, perch, 9), 1.48, .255, 2.8, 10F, 1.7F);
-        } else if (isRush(cast) || cast == Move.TAIL) {
+        } else if (Battle.isRush(cast) || cast == Move.TAIL) {
             // Start banking immediately. Keep thrust and angular acceleration bounded through the hold.
             Vec3 delta = launch.subtract(dragon.position());
             if (cast == Move.TAIL) {
@@ -539,7 +548,7 @@ final class DragonManeuvers {
         // Start rolling out of the first bite before locking the return line.
         int bank = Battle.RETURN_LOCK - 2;
         if (age < bank) {
-            steering.charge(s, goal, age, 14, castYaw, LANCE_EXIT);
+            steering.charge(s, goal, age, Battle.FIRST_PASS, castYaw, LANCE_EXIT);
         } else if (age < Battle.RETURN_BITE) {
             if (age == bank)
                 lanceStart2 = goal.add(axis).add(right.scale(4.4 * orbitHand))
@@ -613,7 +622,7 @@ final class DragonManeuvers {
                 steering.drive(axis.scale(-.36).add(0, .86, 0), .68, .6, .14);
                 steering.lookYaw(castYaw, 9, 1.6F);
             } else {
-                if (age == 10 && dashReach < goal.subtract(launch).horizontalDistance()) {
+                if (age == Battle.DASH_WAKE && dashReach < goal.subtract(launch).horizontalDistance()) {
                     marks.set(0, launch.add(axis.scale(dashReach)));
                     syncSigils();
                 }
@@ -678,7 +687,7 @@ final class DragonManeuvers {
                 flyby(s, foe, foes);
             else
                 circleTarget(s, foe, false);
-            if (age == 1 && dragon.phase >= 2) {
+            if (age == Battle.HAIL_LOCK && dragon.phase >= 2) {
                 marks.clear();
                 Vec3 pred = foe.add(0, 0.18, 0);
                 marks.add(pred);
@@ -752,7 +761,7 @@ final class DragonManeuvers {
     }
 
     private StrikeZone.Rush rushShape(Move cast, Flight serverFlight) {
-        if (!isRush(cast))
+        if (!Battle.isRush(cast))
             return null;
         Vec3 head = dragon.position();
         boolean posed = serverFlight != null && serverFlight.hasPose();

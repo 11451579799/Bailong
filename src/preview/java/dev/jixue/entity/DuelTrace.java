@@ -1,6 +1,7 @@
 package dev.jixue.entity;
 
 import dev.jixue.Jixue;
+import dev.jixue.combat.AttackCycle;
 import dev.jixue.combat.Battle;
 import dev.jixue.combat.CombatMechanics;
 import dev.jixue.combat.FrostPattern;
@@ -15,8 +16,20 @@ import dev.jixue.world.AltarEntity;
 import dev.jixue.world.ModBlocks;
 import dev.jixue.world.PylonEntity;
 import dev.jixue.world.RuinLayout;
+import net.minecraft.client.KeyMapping;
+import net.minecraft.client.Minecraft;
+import net.minecraft.commands.arguments.EntityAnchorArgument;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
+import net.minecraft.server.MinecraftServer;
+import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
+import net.minecraft.world.InteractionHand;
+import net.minecraft.world.InteractionResult;
+import net.minecraft.world.effect.MobEffects;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.level.ClipContext;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
 
 /** Keep package-level combat telemetry out of the shipping mod. */
@@ -30,19 +43,19 @@ public final class DuelTrace {
         if (net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getOptional(Jixue.id("maiden")).isPresent())
             throw new IllegalStateException("Legacy maiden registered");
 
-        var hand = net.minecraft.world.InteractionHand.MAIN_HAND;
+        var hand = InteractionHand.MAIN_HAND;
         var original = player.getItemInHand(hand);
         boolean installed = net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("setsu");
         try {
-            player.setItemInHand(hand, new net.minecraft.world.item.ItemStack(ModItems.HEART));
+            player.setItemInHand(hand, new ItemStack(ModItems.HEART));
             var result = ModItems.HEART.use(level, player, hand);
             var summoned = level.getEntities(player, player.getBoundingBox().inflate(6), Setsu::isMaiden);
             if (installed) {
-                if (result != net.minecraft.world.InteractionResult.SUCCESS || !player.getMainHandItem().isEmpty()
+                if (result != InteractionResult.SUCCESS || !player.getMainHandItem().isEmpty()
                         || summoned.size() != 1)
                     throw new IllegalStateException("Setsu summon failed");
                 summoned.getFirst().discard();
-            } else if (result != net.minecraft.world.InteractionResult.FAIL || !summoned.isEmpty()
+            } else if (result != InteractionResult.FAIL || !summoned.isEmpty()
                     || !player.getMainHandItem().is(ModItems.HEART) || player.getMainHandItem().getCount() != 1)
                 throw new IllegalStateException("Heart consumed without Setsu");
         } finally {
@@ -51,7 +64,7 @@ public final class DuelTrace {
         System.out.println("SUMMON_PASS setsu=" + installed + " patterns=true");
     }
 
-    public static void checkRuins(net.minecraft.server.level.ServerLevel level, net.minecraft.core.BlockPos altar,
+    public static void checkRuins(ServerLevel level, BlockPos altar,
             String phase) {
         boolean active = !phase.equals("dormant");
         var east = altar.offset(21, 1, 0);
@@ -59,12 +72,12 @@ public final class DuelTrace {
         if (active ? !state.is(ModBlocks.RUIN_SEAL)
                 || state.getCollisionShape(level, east).isEmpty() : !state.isAir())
             throw new IllegalStateException("Unexpected eastern seal at " + east + ": " + state);
-        if (!level.getBlockState(altar.offset(-21, 1, 0)).is(net.minecraft.world.level.block.Blocks.STONE_BRICKS))
+        if (!level.getBlockState(altar.offset(-21, 1, 0)).is(Blocks.STONE_BRICKS))
             throw new IllegalStateException("Existing stone bricks were overwritten");
         if (phase.equals("wire")) {
             var player = level.players().getFirst();
             var hit = new net.minecraft.world.phys.BlockHitResult(net.minecraft.world.phys.Vec3.atCenterOf(east),
-                    net.minecraft.core.Direction.WEST, east, false);
+                    Direction.WEST, east, false);
             var a = (PylonEntity) level.getBlockEntity(altar.offset(11, 1, 0));
             var b = (PylonEntity) level.getBlockEntity(altar.offset(-11, 1, 0));
             a.discharge(level);
@@ -93,9 +106,9 @@ public final class DuelTrace {
             } finally {
                 player.setShiftKeyDown(false);
             }
-            level.setBlock(altar.offset(21, 0, 0), net.minecraft.world.level.block.Blocks.BRICKS.defaultBlockState(), 3);
+            level.setBlock(altar.offset(21, 0, 0), Blocks.BRICKS.defaultBlockState(), 3);
         }
-        if (!active && !level.getBlockState(altar.offset(21, 0, 0)).is(net.minecraft.world.level.block.Blocks.BRICKS))
+        if (!active && !level.getBlockState(altar.offset(21, 0, 0)).is(Blocks.BRICKS))
             throw new IllegalStateException("Player replacement lost during cleanup");
         long count = java.util.Arrays.stream(RuinLayout.cells())
                 .filter(c -> ModBlocks.isRuinBlock(level.getBlockState(altar.offset(c.offset())))).count();
@@ -161,7 +174,7 @@ public final class DuelTrace {
 
     // Simulate a projectile contact only while the real eye is open. Never bypass the ward.
     public static void shootWard(ServerPlayer player, WhiteDragon boss) {
-        if (!boss.warded() || !Battle.eyeOpen(boss.clock()) || boss.casting() != Battle.Move.ECLIPSE.ordinal() + 1)
+        if (!boss.warded() || !Battle.eyeOpen(boss.clock()) || boss.casting() != Battle.Move.ECLIPSE.id)
             return;
         var level = player.level();
         for (var eye : level.getEntities(ModEntities.STORM_EYE, boss.getBoundingBox().inflate(96), e -> e.dragon == boss)) {
@@ -236,13 +249,13 @@ public final class DuelTrace {
                         || skull.getBoundingBox().clip(from, eye).isEmpty()
                         || !level.noCollision(player, player.getBoundingBox().move(
                                 spot.x - player.getX(), y - player.getY(), spot.z - player.getZ()))
-                        || level.clip(new net.minecraft.world.level.ClipContext(from, eye,
-                                net.minecraft.world.level.ClipContext.Block.COLLIDER,
-                                net.minecraft.world.level.ClipContext.Fluid.NONE, player)).getType()
+                        || level.clip(new ClipContext(from, eye,
+                                ClipContext.Block.COLLIDER,
+                                ClipContext.Fluid.NONE, player)).getType()
                                 != net.minecraft.world.phys.HitResult.Type.MISS)
                     continue;
                 player.teleportTo(spot.x, y, spot.z);
-                player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, eye);
+                player.lookAt(EntityAnchorArgument.Anchor.EYES, eye);
                 float hp = boss.getHealth();
                 player.attack(skull);
                 float dealt = hp - boss.getHealth();
@@ -273,7 +286,7 @@ public final class DuelTrace {
     // shots on the dragon, and never rotate the camera of a real player.
     public static Vec3 fieldFocus(WhiteDragon d, Vec3 camera) {
         var m = Battle.Move.fromCast(d.casting());
-        if (m == null || d.clock() < -Presentation.warningLead(m) - 3 || d.clock() >= m.duration()
+        if (m == null || d.clock() < -m.lead - 3 || d.clock() >= m.duration()
                 || d.staggerTicks() > 0 || !d.isAlive())
             return focus(d, camera);
         Vec3 anchor = d.castOrigin();
@@ -308,6 +321,22 @@ public final class DuelTrace {
                 p -> p.isPartOf(boss) && p.slot() == slot).getFirst();
     }
 
+    private static void awaitLanding(MinecraftServer server, ServerPlayer player, WhiteDragon boss)
+            throws Exception {
+        int start = server.submit(() -> boss.tickCount).get();
+        long deadline = System.nanoTime() + 5_000_000_000L;
+        while (!server.submit(() -> {
+            int elapsed = boss.tickCount - start;
+            if (elapsed > AttackCycle.MAX_FALL_TICKS + 2 || !boss.isAlive() || !player.isAlive())
+                throw new IllegalStateException("No landing window after " + elapsed + " ticks " + move(boss));
+            return boss.staggerTicks() > 0 && boss.canMount(player);
+        }).get()) {
+            if (System.nanoTime() > deadline)
+                throw new IllegalStateException("Landing timeout");
+            Thread.sleep(25);
+        }
+    }
+
     private static void mount(ServerPlayer player, WhiteDragon boss) {
         var part = part(boss, 5);
         var from = part.center().add(2.35, -1, 0);
@@ -317,7 +346,7 @@ public final class DuelTrace {
     // Start at the parry position. Use ordinary survival movement, vanilla crosshair
     // picking and a right-click packet, with no position changes during the approach.
     private static void runToSpine(int id, BlockPos altar) throws Exception {
-        var mc = net.minecraft.client.Minecraft.getInstance();
+        var mc = Minecraft.getInstance();
         class Approach {
             Vec3 start;
             int opened, lastUse = -100, slot = -1;
@@ -358,7 +387,7 @@ public final class DuelTrace {
                         && mc.hitResult instanceof net.minecraft.world.phys.EntityHitResult hit
                         && hit.getEntity() instanceof DragonPart part && part.isPartOf(d) && part.slot() >= 2 && part.slot() <= 9
                         && player.level().getBlockState(player.blockPosition().below())
-                                .is(net.minecraft.world.level.block.Blocks.SNOW_BLOCK)) {
+                                .is(Blocks.SNOW_BLOCK)) {
                     mc.options.keyUp.setDown(false);
                     mc.options.keySprint.setDown(false);
                     slot = part.slot();
@@ -366,7 +395,7 @@ public final class DuelTrace {
                     lastUse = d.tickCount;
                     System.out.printf("RIDE ground slot=%d reach=%.2f t=%d feet=%s%n",
                             slot, eye.distanceTo(hit.getLocation()), lastUse - opened, player.position());
-                    net.minecraft.client.KeyMapping.click(mc.options.keyUse.getDefaultKey());
+                    KeyMapping.click(mc.options.keyUse.getDefaultKey());
                 }
                 return false;
             }
@@ -389,25 +418,25 @@ public final class DuelTrace {
 
     private static void useSpine(ServerPlayer player, DragonPart part, Vec3 from) {
         player.teleportTo(from.x, from.y, from.z);
-        player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, part.center());
+        player.lookAt(EntityAnchorArgument.Anchor.EYES, part.center());
         if (part.getBoundingBox().distanceToSqr(player.getEyePosition()) > Math.pow(player.entityInteractionRange(), 2))
             throw new IllegalStateException("Out of reach");
-        var hand = net.minecraft.world.InteractionHand.MAIN_HAND;
+        var hand = InteractionHand.MAIN_HAND;
         var use = net.fabricmc.fabric.api.event.player.UseEntityCallback.EVENT.invoker();
-        if (use.interact(player, player.level(), hand, part, null) != net.minecraft.world.InteractionResult.SUCCESS)
+        if (use.interact(player, player.level(), hand, part, null) != InteractionResult.SUCCESS)
             throw new IllegalStateException("Mount interaction rejected");
         player.swing(hand, player.getMainHandItem().getInteractAnimation(), true);
     }
 
-    private static void meetClaw(net.minecraft.server.MinecraftServer server, ServerPlayer player, WhiteDragon boss)
+    private static void meetClaw(MinecraftServer server, ServerPlayer player, WhiteDragon boss)
             throws Exception {
-        var hand = net.minecraft.world.InteractionHand.MAIN_HAND;
+        var hand = InteractionHand.MAIN_HAND;
         var original = server.submit(() -> {
             var item = player.getItemInHand(hand);
-            player.setItemInHand(hand, new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.SHIELD));
+            player.setItemInHand(hand, new ItemStack(net.minecraft.world.item.Items.SHIELD));
             return item;
         }).get();
-        var mc = net.minecraft.client.Minecraft.getInstance();
+        var mc = Minecraft.getInstance();
         int id = boss.getId();
         long until = System.nanoTime() + 16_000_000_000L;
         boolean raised = false;
@@ -434,7 +463,7 @@ public final class DuelTrace {
                     if (Battle.Move.fromCast(boss.casting()) != Battle.Move.DASH)
                         return false;
                     if (boss.clock() >= -6)
-                        player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, boss.getEyePosition());
+                        player.lookAt(EntityAnchorArgument.Anchor.EYES, boss.getEyePosition());
                     if (boss.clock() >= 12)
                         throw new IllegalStateException("Claw was not countered, guard=" + player.getTicksUsingItem()
                                 + " distance=" + player.distanceTo(boss));
@@ -467,7 +496,7 @@ public final class DuelTrace {
 
     private static int fallingId, impacts;
 
-    public static void checkLanding(net.minecraft.client.Minecraft mc) {
+    public static void checkLanding(Minecraft mc) {
         if (impacts == 0 && mc.level.getEntity(fallingId) instanceof WhiteDragon d && d.flight != null) {
             var events = d.flight.landings();
             int lastTick = 0, lastLink = -1;
@@ -491,7 +520,7 @@ public final class DuelTrace {
 
     // Feed a reproducible circular route to the live director. Stage HP and horn
     // state separately, then use the regular climbing and execution paths.
-    public static void testPressure(net.minecraft.server.MinecraftServer server, ServerPlayer player, BlockPos altar)
+    public static void testPressure(MinecraftServer server, ServerPlayer player, BlockPos altar)
             throws Exception {
         var boss = server.submit(() -> {
             var d = dragon(player, altar);
@@ -539,7 +568,7 @@ public final class DuelTrace {
                 }
                 if (passive == 0 || wind < 22)
                     throw new IllegalStateException("Unannounced intercept " + wind);
-                if (boss.clock() < 10)
+                if (boss.clock() < Battle.DASH_WAKE)
                     return false;
                 Vec3 axis = Vec3.directionFromRotation(0, boss.aim());
                 double miss = player.position().subtract(locked.subtract(axis.scale(3))).horizontalDistance();
@@ -566,19 +595,19 @@ public final class DuelTrace {
             Thread.sleep(50);
         }
         server.submit(() -> breakStance(player, altar)).get();
-        Thread.sleep(1250);
+        awaitLanding(server, player, boss);
         server.submit(() -> {
             if (!boss.warded() || !boss.canMount(player) || !boss.reverseScale())
                 throw new IllegalStateException("No reverse scale window " + move(boss));
             mount(player, boss);
         }).get();
-        var mc = net.minecraft.client.Minecraft.getInstance();
+        var mc = Minecraft.getInstance();
         try {
             mc.submit(() -> mc.options.keyUp.setDown(true)).get();
             Thread.sleep(1820);
             if (!server.submit(() -> boss.warded() && boss.carryingRider()).get())
                 throw new IllegalStateException("Premature ward bypass or lost rider");
-            mc.submit(() -> net.minecraft.client.KeyMapping.click(mc.options.keyAttack.getDefaultKey())).get();
+            mc.submit(() -> KeyMapping.click(mc.options.keyAttack.getDefaultKey())).get();
             Thread.sleep(300);
             server.submit(() -> {
                 if (!boss.isAlive() || !boss.lastStand() || !boss.reverseScale() || boss.carryingRider() || boss.canMount())
@@ -590,7 +619,7 @@ public final class DuelTrace {
         }
     }
 
-    public static void testClimb(net.minecraft.server.MinecraftServer server, ServerPlayer player, BlockPos altar)
+    public static void testClimb(MinecraftServer server, ServerPlayer player, BlockPos altar)
             throws Exception {
         WhiteDragon boss = server.submit(() -> {
             var d = dragon(player, altar);
@@ -599,7 +628,7 @@ public final class DuelTrace {
             breakStance(player, altar);
             return d;
         }).get();
-        Thread.sleep(1500);
+        awaitLanding(server, player, boss);
         server.submit(() -> {
             mount(player, boss);
             player.setShiftKeyDown(true);
@@ -607,9 +636,9 @@ public final class DuelTrace {
         Thread.sleep(320);
         server.submit(() -> {
             player.setShiftKeyDown(false);
-            if (!player.hasEffect(net.minecraft.world.effect.MobEffects.SLOW_FALLING))
+            if (!player.hasEffect(MobEffects.SLOW_FALLING))
                 throw new IllegalStateException("No safe dismount");
-            player.removeEffect(net.minecraft.world.effect.MobEffects.SLOW_FALLING);
+            player.removeEffect(MobEffects.SLOW_FALLING);
             player.teleportTo(.5, 111, 19.5);
             float max = boss.getMaxHealth();
             if (max != BossConfig.get().scaledMaxHealth(BossConfig.BASE_HEALTH, 1, true))
@@ -629,7 +658,7 @@ public final class DuelTrace {
         meetClaw(server, player, boss);
         runToSpine(boss.getId(), altar);
         int start = server.submit(() -> boss.tickCount).get();
-        var mc = net.minecraft.client.Minecraft.getInstance();
+        var mc = Minecraft.getInstance();
         long until = System.nanoTime() + 6_000_000_000L;
         try {
             while (server.submit(() -> boss.tickCount - start < 38).get()) {
@@ -658,41 +687,41 @@ public final class DuelTrace {
             if (!boss.carryingRider() || gap > 6 || player.getY() - altar.getY() > 10)
                 throw new IllegalStateException("Lost the moving head");
         }).get();
-        mc.submit(() -> net.minecraft.client.KeyMapping.click(mc.options.keyAttack.getDefaultKey())).get();
+        mc.submit(() -> KeyMapping.click(mc.options.keyAttack.getDefaultKey())).get();
         Thread.sleep(270);
         server.submit(() -> {
-            if (boss.isAlive() || !player.hasEffect(net.minecraft.world.effect.MobEffects.SLOW_FALLING)
+            if (boss.isAlive() || !player.hasEffect(MobEffects.SLOW_FALLING)
                     || boss.severedHorns() != CombatMechanics.TEMPEST)
                 throw new IllegalStateException("Execution failed hp=" + boss.getHealth());
             if (!player.level().getEntities(ModEntities.PART, boss.getBoundingBox().inflate(80),
                     p -> p.isPartOf(boss)).isEmpty())
                 throw new IllegalStateException("Left a live hitbox");
             for (BlockPos tile : BlockPos.betweenClosed(altar.offset(-18, -1, -18), altar.offset(18, -1, 18)))
-                if (!player.level().getBlockState(tile).is(net.minecraft.world.level.block.Blocks.SNOW_BLOCK))
+                if (!player.level().getBlockState(tile).is(Blocks.SNOW_BLOCK))
                     throw new IllegalStateException("Lost protected floor " + tile);
             System.out.println("DUEL_PASS release=true execution=true protected=true hitboxes=0");
             fallingId = boss.getId();
             impacts = 0;
             // A fixed world camera loses the head after a successful parry changes the orbit.
             Vec3 front = Vec3.directionFromRotation(0, boss.heading());
-            Vec3 aim = boss.position().with(net.minecraft.core.Direction.Axis.Y, altar.getY() + 4.0)
+            Vec3 aim = boss.position().with(Direction.Axis.Y, altar.getY() + 4.0)
                     .subtract(front.scale(10));
             Vec3 eye = aim.add(front.scale(10)).add(front.z * 35, 14, -front.x * 35);
             player.setGameMode(net.minecraft.world.level.GameType.SPECTATOR);
             player.teleportTo(eye.x, eye.y, eye.z);
-            player.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, aim);
+            player.lookAt(EntityAnchorArgument.Anchor.EYES, aim);
         }).get();
     }
 
     public static String focusName(WhiteDragon d) {
-        var target = d.currentTarget((net.minecraft.server.level.ServerLevel) d.level());
+        var target = d.currentTarget((ServerLevel) d.level());
         return target == null ? "none" : target.getType().toString();
     }
 
     // No scripted hits, stance breaks or pylons. Check that a grounded melee
     // player gets regular openings even with a closer non-attacking bystander.
     public static void air(ServerPlayer player, BlockPos altar) throws Exception {
-        var server = net.minecraft.client.Minecraft.getInstance().getSingleplayerServer();
+        var server = Minecraft.getInstance().getSingleplayerServer();
         var d = server.submit(() -> dragon(player, altar)).get();
         var decoy = server.submit(() -> player.level().getEntitiesOfClass(net.minecraft.world.entity.LivingEntity.class,
                 player.getBoundingBox().move(0, 28, 0).inflate(1), e -> e != d && d.validTarget(e)).getFirst()).get();
@@ -765,7 +794,7 @@ public final class DuelTrace {
 
     // The player drops twelve blocks down a narrow shaft between two stone terraces.
     // Compare against the original surface, including holes made during the fight.
-    public static void ravine(net.minecraft.client.Minecraft mc, ServerPlayer player, BlockPos altar) throws Exception {
+    public static void ravine(Minecraft mc, ServerPlayer player, BlockPos altar) throws Exception {
         var server = mc.getSingleplayerServer();
         var boss = server.submit(() -> dragon(player, altar)).get();
         int start = server.submit(() -> boss.tickCount).get();
@@ -787,7 +816,7 @@ public final class DuelTrace {
             min = Math.min(head, min);
             boolean clipped = server.submit(() -> !boss.level().getEntities(ModEntities.PART,
                     boss.getBoundingBox().inflate(80), p -> p.isPartOf(boss) && boss.level()
-                            .getBlockState(BlockPos.containing(p.center())).is(net.minecraft.world.level.block.Blocks.STONE))
+                            .getBlockState(BlockPos.containing(p.center())).is(Blocks.STONE))
                     .isEmpty()).get();
             if (clipped)
                 serverFrames++;
@@ -903,7 +932,7 @@ public final class DuelTrace {
         if (p.isSpectator()) {
             center = center.scale(1. / Flight.LINKS);
             p.teleportTo(center.x + 18, center.y + 23, center.z - 26);
-            p.lookAt(net.minecraft.commands.arguments.EntityAnchorArgument.Anchor.EYES, center);
+            p.lookAt(EntityAnchorArgument.Anchor.EYES, center);
         }
     }
 
@@ -978,7 +1007,7 @@ public final class DuelTrace {
         for (BlockPos p : RuinLayout.lowerWalls())
             if (ModBlocks.isRuinBlock(d.level().getBlockState(altar.offset(p))))
                 count++;
-        for (var direction : net.minecraft.core.Direction.Plane.HORIZONTAL) {
+        for (var direction : Direction.Plane.HORIZONTAL) {
             var bridge = altar.relative(direction, 21);
             if (!ModBlocks.isRuinBlock(d.level().getBlockState(bridge.above()))
                     || !ModBlocks.isRuinBlock(d.level().getBlockState(bridge.below())))
@@ -987,11 +1016,11 @@ public final class DuelTrace {
         return count;
     }
 
-    public static int banks(WhiteDragon d, net.minecraft.core.BlockPos player) {
+    public static int banks(WhiteDragon d, BlockPos player) {
         if (Battle.Move.fromCast(d.casting()) != Battle.Move.HAIL || d.clock() != 6)
             return 0;
         int count = 0;
-        for (var p : net.minecraft.core.BlockPos.betweenClosed(player.offset(-8, -2, -8), player.offset(8, 2, 8)))
+        for (var p : BlockPos.betweenClosed(player.offset(-8, -2, -8), player.offset(8, 2, 8)))
             if (d.level().getBlockState(p).is(ModBlocks.RIME_BANK))
                 count++;
         return count;

@@ -209,23 +209,60 @@ final class PresentationTest {
     }
 
     @Test
+    void localWarningsFollowTheSweepAndLandingWave() {
+        var jump = Presentation.Response.JUMP;
+        // At the inner edge the attack must not prompt before a jump can last.
+        assertTrue(Presentation.clawResponse(-9, .8, 0) == Presentation.Response.BRACE);
+        assertTrue(Presentation.clawResponse(-8, .8, 0) == jump);
+        for (int t = 1; t <= 20; t++) {
+            double radius = Battle.wave(t);
+            assertTrue(Presentation.clawResponse(t - 9, radius, 0) == jump);
+            assertTrue(Presentation.clawResponse(t - 10, radius, 0) == Presentation.Response.BRACE);
+        }
+        var none = Presentation.Response.NONE;
+        for (int t = Battle.TAIL_IMPACT; t <= Battle.TAIL_END; t++) {
+            double radius = Battle.tailFront(t);
+            assertTrue(Presentation.tailResponse(t - 6, radius, radius, 0) == jump);
+            assertTrue(Presentation.tailResponse(t - 6, radius, -radius, 0) == none);
+            assertTrue(Presentation.tailResponse(t - 6, radius, radius, .65) == none);
+        }
+        assertTrue(Presentation.skyfallResponse(0, Battle.SKY_CORE, 0) == Presentation.Response.EXIT);
+        for (int age = 5; age <= 20; age++) {
+            double r = Battle.wave(age);
+            assertTrue(Presentation.skyfallResponse(Battle.SKY_IMPACT + age - 5, r, 0) == jump);
+        }
+        assertTrue(Presentation.skyfallResponse(Battle.SKY_IMPACT, 23, 0) == none);
+        assertTrue(Presentation.skyfallResponse(Move.SKYFALL.duration(), 16, 0) == none);
+    }
+
+    @Test
     void warningTicksMatchDamagePulses() {
         assertTrue(Presentation.warningTicks(null, -2) == 0);
         assertTrue(Presentation.eclipseResponse(-45, 1, 0, 0) == Presentation.Response.NONE
                 && Battle.eyeOpen(-45) && Presentation.eclipseResponse(-25, 9, 0, 0) == Presentation.Response.GALE);
         assertTrue(Presentation.clawResponse(-18, 3, 0) == Presentation.Response.NONE);
         for (Move move : Move.values()) {
-            int lead = Presentation.warningLead(move);
+            int lead = move.lead;
             assertTrue(lead >= 12 && lead <= move.wind && Presentation.warningTicks(move, -lead - 1) == 0
                     && Presentation.warningTicks(move, -lead) == lead);
             assertTrue(Presentation.warningTicks(move, -7) == 7 && !Presentation.evadeHint(move, -7).isBlank());
             for (int t = 0; t < move.duration(); t++) {
-                int ahead = Presentation.warningTicks(move, t);
-                if (ahead != 0 && (ahead < 1 || ahead > 12 || !move.pulse(t + ahead)))
-                    fail("Spurious warning: " + move + " at " + t);
+                for (int horns = 0; horns <= 3; horns++) {
+                    int expected = 0;
+                    int horizon = move == Move.HAIL ? 16 : 12;
+                    for (int age = t + 1; age <= t + horizon && age < move.duration(); age++)
+                        if (move.pulse(age) && !CombatMechanics.missingBolt(horns, move, age)) {
+                            expected = age - t;
+                            break;
+                        }
+                    if (Presentation.warningTicks(move, t, horns) != expected)
+                        fail("Wrong warning: " + move + " at " + t + " horns=" + horns);
+                }
             }
         }
-        assertTrue(Presentation.warningTicks(Move.HAIL, 1) == Battle.HAIL_REPEAT - 1
+        assertTrue(Telegraph.progress(Move.HAIL, Battle.HAIL_LOCK) == 0
+                && Telegraph.progress(Move.HAIL, Battle.HAIL_REPEAT) == 1);
+        assertTrue(Presentation.warningTicks(Move.HAIL, 1) == 16
                 && Presentation.warningTicks(Move.HAIL, Battle.HAIL_REPEAT) == 0);
         assertTrue(!Presentation.evadeHint(Move.PETAL, -1).equals(Presentation.evadeHint(Move.PETAL, 1)));
     }
