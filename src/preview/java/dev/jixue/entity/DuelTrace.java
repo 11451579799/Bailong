@@ -631,10 +631,20 @@ public final class DuelTrace {
             throws Exception {
         WhiteDragon boss = server.submit(() -> {
             var d = dragon(player, altar);
-            if (DragonTerrain.allowed(player.level()) || player.isCreative() || player.isSpectator())
+            if (d.terrain.allowed(player.level(), d) || player.isCreative() || player.isSpectator())
                 throw new IllegalStateException("Expected protected survival trial");
             breakStance(player, altar);
             return d;
+        }).get();
+        var ids = server.submit(() -> java.util.Arrays.stream(boss.getParts()).mapToInt(DragonPart::getId).toArray()).get();
+        Minecraft.getInstance().submit(() -> {
+            var level = Minecraft.getInstance().level;
+            var client = (WhiteDragon) level.getEntity(boss.getId());
+            for (var part : client.getParts()) {
+                if (!part.isPickable() || ids[part.slot()] != part.getId() || level.getEntity(part.getId()) != null)
+                    throw new IllegalStateException("Mismatched multipart hitbox " + part.slot());
+            }
+            System.out.println("MULTIPART_PASS slots=" + ids.length);
         }).get();
         awaitLanding(server, player, boss);
         server.submit(() -> {
@@ -701,9 +711,9 @@ public final class DuelTrace {
             if (boss.isAlive() || !player.hasEffect(MobEffects.SLOW_FALLING)
                     || boss.severedHorns() != CombatMechanics.TEMPEST)
                 throw new IllegalStateException("Execution failed hp=" + boss.getHealth());
-            if (!player.level().getEntities(ModEntities.PART, boss.getBoundingBox().inflate(80),
-                    p -> p.isPartOf(boss)).isEmpty())
-                throw new IllegalStateException("Left a live hitbox");
+            for (var part : boss.getParts())
+                if (part.isPickable() || part.isAttackable() || part.canBeHitByProjectile())
+                    throw new IllegalStateException("Left a live hitbox " + part.slot());
             for (BlockPos tile : BlockPos.betweenClosed(altar.offset(-18, -1, -18), altar.offset(18, -1, 18)))
                 if (!player.level().getBlockState(tile).is(Blocks.SNOW_BLOCK))
                     throw new IllegalStateException("Lost protected floor " + tile);
@@ -880,13 +890,14 @@ public final class DuelTrace {
         System.out.println("DUEL_PASS " + result);
     }
 
-    // Replay two observed finishes without relying on attack selection: a
-    // low kill beyond a diagonal turret, and the player under the chin.
-    public static void courtFall(ServerPlayer p, BlockPos altar, boolean rim) {
+    // Replay observed finishes beyond a turret, above the player and beside the bamboo grove.
+    public static void courtFall(ServerPlayer p, BlockPos altar, String trial) {
         var s = p.level();
         var d = ModEntities.DRAGON.create(s, net.minecraft.world.entity.EntitySpawnReason.TRIGGERED);
-        Vec3 pos = rim ? new Vec3(-14.3, 117, 5.13) : new Vec3(-3.75, 112.83, 19.29);
-        float yaw = rim ? -60 : -43;
+        boolean rim = trial.equals("RIM_TRIAL"), grove = trial.equals("BAMBOO_FALL_TRIAL");
+        Vec3 pos = grove ? new Vec3(-2.206, 112.584, 20.431) :
+                rim ? new Vec3(-14.3, 117, 5.13) : new Vec3(-3.75, 112.83, 19.29);
+        float yaw = grove ? 134.94f : rim ? -60 : -43;
         d.configureEncounter(true, altar);
         d.snapTo(pos, yaw, 0);
         d.face(yaw);

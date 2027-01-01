@@ -88,7 +88,7 @@ final class DragonRite {
             maneuvers.resyncOrbit = true;
             if (dragon.phase == 3 && court)
                 RuinCourt.breakChains(s, dragon.altarPos, dragon.getUUID());
-            dome.begin(s, center, court, dragon.phase);
+            dome.begin(s, dragon, center, court);
         }
         Vec3 waypoint = center.add(PursuitPath.riteOffset(dragon.phase, remaining, bearing, hand));
         Vec3 ahead = center.add(PursuitPath.riteOffset(dragon.phase, Math.max(0, remaining - 4), bearing, hand));

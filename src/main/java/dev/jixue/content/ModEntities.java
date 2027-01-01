@@ -33,8 +33,8 @@ public final class ModEntities {
             EntityType.Builder.of(DragonRemains::new, MobCategory.MISC).sized(2.4F, 2.8F)
                     .noSummon().fireImmune().noLootTable().clientTrackingRange(10).updateInterval(20));
     public static final EntityType<DragonPart> PART = entity("dragon_part",
-            EntityType.Builder.of(DragonPart::new, MobCategory.MISC).sized(2.0F, 2.0F)
-                    .noSummon().noSave().fireImmune().noLootTable().clientTrackingRange(10).updateInterval(2));
+            EntityType.Builder.<DragonPart>createNothing(MobCategory.MISC).sized(2.0F, 2.0F)
+                    .noSummon().noSave().fireImmune().noLootTable());
     public static final EntityType<StormEye> STORM_EYE = entity("storm_eye",
             EntityType.Builder.of(StormEye::new, MobCategory.MISC).sized(6F, 2.4F)
                     .noSummon().noSave().fireImmune().noLootTable().clientTrackingRange(10).updateInterval(20));

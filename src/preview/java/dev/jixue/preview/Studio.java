@@ -161,14 +161,15 @@ public final class Studio {
                 DuelTrace.air(server.getPlayerList().getPlayers().getFirst(), Duel.ALTAR);
             } else if (line.equals("RAVINE_TRIAL")) {
                 DuelTrace.ravine(mc, server.getPlayerList().getPlayers().getFirst(), Duel.ALTAR);
-            } else if (line.equals("RIM_TRIAL") || line.equals("CHIN_TRIAL") || line.equals("FALL_TRIAL")) {
+            } else if (line.equals("RIM_TRIAL") || line.equals("CHIN_TRIAL") || line.equals("BAMBOO_FALL_TRIAL")
+                    || line.equals("FALL_TRIAL")) {
                 var p = server.getPlayerList().getPlayers().getFirst();
                 boolean fall = line.equals("FALL_TRIAL");
                 server.submit(() -> {
                     if (fall)
                         DuelTrace.strike(p, Duel.ALTAR, 4f);
                     else
-                        DuelTrace.courtFall(p, Duel.ALTAR, line.equals("RIM_TRIAL"));
+                        DuelTrace.courtFall(p, Duel.ALTAR, line);
                 }).get();
                 Thread.sleep(fall ? 13300 : 13200);
                 server.submit(() -> DuelTrace.fallenTerrain(p, Duel.ALTAR)).get();

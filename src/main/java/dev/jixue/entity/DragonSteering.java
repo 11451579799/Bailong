@@ -135,7 +135,7 @@ final class DragonSteering {
                             low ? end.y - floor : PursuitPath.BITE_HEIGHT);
             desired = new Vec3(to.x * rate, vy + .58 * lift, to.z * rate);
         }
-        if (!DragonTerrain.canBreach(s, dragon)) {
+        if (!dragon.terrain.canBreach(s, dragon)) {
             double floor = bilinearTerrain(s, dragon.getX() + desired.x, dragon.getZ() + desired.z, dragon.getY());
             desired = desired.with(Direction.Axis.Y, Math.max(desired.y, Math.min(.74, floor + .45 - dragon.getY())));
         }

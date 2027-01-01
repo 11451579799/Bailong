@@ -25,12 +25,16 @@ public final class FrostDome {
     private final List<BlockPos> ice = new ArrayList<>();
     private boolean safeFallback;
 
-    void begin(ServerLevel s, Vec3 center, boolean court, int phase) {
+    void begin(ServerLevel s, WhiteDragon dragon, Vec3 center, boolean court) {
         safeFallback = false;
         if (court)
             return;
+        if (!dragon.terrain.allowed(s, dragon)) {
+            safeFallback = true;
+            return;
+        }
         int built = 0;
-        for (int i = 0; i < 12 && built < (phase == 2 ? 3 : 2); i++) {
+        for (int i = 0; i < 12 && built < (dragon.phase == 2 ? 3 : 2); i++) {
             double a = i * 2 * Math.PI / 3 + (i / 3) * Math.PI / 6;
             BlockPos p = BlockPos.containing(center.add(8 * Math.cos(a), 0, 8 * Math.sin(a)));
             if (!DragonTerrain.loaded(s, p.getX() - 2, p.getZ() - 2, p.getX() + 2, p.getZ() + 2))
@@ -46,7 +50,7 @@ public final class FrostDome {
                     for (int z = -1; z <= (y == 3 ? 1 : -1); z++) {
                         BlockPos tile = p.offset(x, y, z);
                         if (!s.isEmptyBlock(tile) || !s.getEntities(null, new AABB(tile)).isEmpty()
-                                || !s.setBlockAndUpdate(tile, ModBlocks.RIME_BANK.defaultBlockState()))
+                                || !DragonTerrain.place(s, dragon, tile, ModBlocks.RIME_BANK.defaultBlockState()))
                             continue;
                         ice.add(tile);
                         s.scheduleTick(tile, ModBlocks.RIME_BANK, Battle.DOME_TICKS + 20);

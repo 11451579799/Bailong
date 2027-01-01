@@ -1240,7 +1240,7 @@ public final class Flight {
         if (now != null && serverSimulatedTick == tick)
             return;
         if (collider instanceof FlightCollider.LevelCollider level)
-            level.beginTick();
+            level.beginTick(collapseTicks > 0);
         watchedEye = eye == null ? null : eye.scale(1.0 / scale);
         aimYaw = aim;
         riteClock = posture == ROARING ? clock : 0;
@@ -1291,7 +1291,7 @@ public final class Flight {
         aimYaw = aim;
         riteClock = posture == ROARING ? clock : 0;
         if (collider instanceof FlightCollider.LevelCollider level)
-            level.beginTick();
+            level.beginTick(collapseTicks > 0);
         if (cast == 0)
             clock = -500;
         raw = raw.scale(1.0 / scale);

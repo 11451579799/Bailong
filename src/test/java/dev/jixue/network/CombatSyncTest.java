@@ -63,12 +63,38 @@ final class CombatSyncTest {
         assertTrue(cache.accept(roundTrip(source.capture(500, true))) && cache.clock == -74);
         assertTrue(cache.sigils(1).equals(source.sigils(1)) && !cache.accept(full));
 
-        source.resync();
-        CombatFrame joined = source.capture(500, false);
+        var newcomer = new CombatSync();
+        CombatFrame joined = source.pairing(500);
         assertTrue(joined.aim() != null && joined.cue() != null);
-        assertTrue(cache.accept(joined) && new CombatSync().accept(roundTrip(joined)));
+        assertTrue(!cache.accept(joined) && newcomer.accept(roundTrip(joined)));
         assertTrue(source.capture(500, false) == null);
+        source.clock++;
+        var next = roundTrip(source.capture(500, false));
+        assertTrue(next.aim() == null && next.cue() == null);
+        assertTrue(cache.accept(next) && newcomer.accept(next));
+        assertTrue(cache.clock == newcomer.clock && cache.sigils(0).equals(newcomer.sigils(0)));
         checkSequenceWrap(joined);
+    }
+
+    @Test
+    void pairingNeverPublishesAnUnfinishedTick() {
+        var source = new CombatSync();
+        var early = new CombatSync();
+        source.x = 15;
+        source.clock = -12;
+        assertTrue(early.accept(roundTrip(source.pairing(42))));
+        assertTrue(early.x == 15 && early.clock == -12);
+        source.x = 20;
+        var first = roundTrip(source.capture(42, false));
+        assertTrue(first.sequence() == 1 && first.aim() != null && first.cue() != null && early.accept(first));
+        source.x = 999;
+        source.clock++;
+        var late = new CombatSync();
+        assertTrue(late.accept(roundTrip(source.pairing(42))) && late.x == 20 && late.clock == -12);
+        source.x = 20;
+        var next = roundTrip(source.capture(42, false));
+        assertTrue(next.aim() == null && early.accept(next) && late.accept(next));
+        assertTrue(early.x == late.x && late.clock == -11);
     }
 
     private static void checkSequenceWrap(CombatFrame frame) {

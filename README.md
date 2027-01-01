@@ -20,7 +20,7 @@ Minecraft Java 26.4.1 的独立 NeoForge 首领模组。白龙拥有 88 节脊�
 ## 安装与初试
 
 1. 使用 Minecraft Java 26.4.1、Java 25 和 NeoForge 26.4.1.7-beta（或同一游戏版本的后续构建）。
-2. 将 `jixue-boss-neoforge-3.1.0+26.4.1.jar` 放入 `mods`。无需 Fabric API。移除旧版白龙 JAR 并停用同名旧资源包/数据包，客户端和服务端须使用同一版本。
+2. 将 `jixue-boss-neoforge-3.1.1+26.4.1.jar` 放入 `mods`。无需 Fabric API。移除旧版白龙 JAR 并停用同名旧资源包/数据包。3.1.1 调整了龙身受击部位和战斗状态的同步协议，客户端与服务端须一起更新。
 3. 在允许指令的非和平测试世界中，找一片开阔地。快速试战用 `/jixue boss`，体验完整祭坛流程用 `/jixue sanctum`，再取主台北侧补给箱中的唤龙玉，右键霜天祭坛。
 
 | 指令 | 用途 |
@@ -162,8 +162,8 @@ Minecraft Java 26.4.1 的独立 NeoForge 首领模组。白龙拥有 88 节脊�
 | `ascendedHealthScale` | 1250 ÷ 820 | 天劫生命倍率，1.0～4.0 |
 | `ascendedDamageScale` | 1.2 | 天劫伤害倍率，1.0～3.0 |
 | `shakeIntensity` | 1.0 | 镜头震动强度，0～2.0 |
-| `worldTerrainDestruction` | `true` | 允许白龙破坏世界地形，同时受 `minecraft:mob_griefing` 限制 |
-| `ruinDestruction` | `true` | 允许战斗破坏临时遗砖 |
+| `worldTerrainDestruction` | `true` | 允许白龙破坏世界地形及生成冰脊和冰掩体，同时受 `minecraft:mob_griefing` 和 NeoForge 生物破坏事件限制 |
+| `ruinDestruction` | `true` | 独立控制战斗中临时遗砖的破坏 |
 | `perPlayerLoot` | `false` | 开启后按贡献者独立结算掉落，关闭时共用 |
 | `hudHintLevel` | `"FULL"` | `"FULL"` 完整提示，`"MINIMAL"` 紧凑血条与反馈，`"IMMERSIVE"` 精简血条与场景 |
 | `sanctumGeneration` | `true` | 自然生成竹海遗坛 |

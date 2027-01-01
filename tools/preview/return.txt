@@ -27,3 +27,12 @@ gamemode spectator @a
 tp @a 17 137 -3 33 40
 WAIT 950
 PIC chin-overview
+kill @e[type=jixue:dragon_remains]
+gamemode survival @a
+tp @a -6.398 109.5 18.506 -110 0
+WAIT 850
+BAMBOO_FALL_TRIAL
+gamemode spectator @a
+tp @a 17 137 -3 33 40
+WAIT 950
+PIC grove-rest

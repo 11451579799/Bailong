@@ -2,6 +2,7 @@ package dev.jixue.preview;
 
 import dev.jixue.Jixue;
 import dev.jixue.content.ModEntities;
+import dev.jixue.flight.Flight;
 import dev.jixue.world.AltarEntity;
 import dev.jixue.world.ModBlocks;
 import java.util.function.Consumer;
@@ -33,6 +34,8 @@ public final class ServerTrial {
                         Identifier.withDefaultNamespace("empty"), 40, 1, true))));
     }
 
+    // Exercise the same entity-or-part lookup used for incoming attack and interact packets.
+    @SuppressWarnings("deprecation")
     private static void checkBoss(GameTestHelper test) {
         var level = test.getLevel();
         var server = level.getServer();
@@ -48,7 +51,21 @@ public final class ServerTrial {
         test.succeedWhen(() -> {
             test.assertTrue(dragon.tickCount >= 3, "Dragon did not enter the server tick loop");
             test.assertTrue(Jixue.find(level, dragon.position()) == dragon, "Spawned dragon not found");
+            var parts = dragon.getParts();
+            test.assertTrue(parts.length == Flight.PART_COUNT && !dragon.isPickable(), "Invalid hitbox count");
+            var area = dragon.getBoundingBox().inflate(100);
+            test.assertTrue(level.getEntities(ModEntities.PART, area, p -> p.getParent() == dragon).size()
+                    == parts.length, "Hitbox query lost a slot");
+            for (var part : parts) {
+                test.assertTrue(part.isPickable() && level.getEntityOrPart(part.getId()) == part,
+                        "Attack ID did not resolve to slot " + part.slot());
+                test.assertTrue(level.getEntity(part.getId()) == null && part.tickCount == 0,
+                        "Hitbox still tracked or ticking independently");
+            }
             dragon.discard();
+            for (var part : parts)
+                test.assertTrue(!part.isPickable() && level.getEntityOrPart(part.getId()) == null,
+                        "Stale hitbox after despawn");
         });
     }
 }

@@ -6,3 +6,6 @@ WAIT 1100
 STAGE ICE_BREACH
 WAIT 300
 PIC breach
+# Leave the next scenario's heightmap clear of the artificial wall and its guard.
+fill 0 130 21 0 132 25 minecraft:air replace minecraft:stone
+fill -1 131 22 -1 131 22 minecraft:air replace minecraft:obsidian

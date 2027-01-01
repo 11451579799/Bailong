@@ -44,6 +44,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.core.Holder;
 import net.minecraft.core.particles.*;
+import net.minecraft.network.RegistryFriendlyByteBuf;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.protocol.game.ClientboundSoundPacket;
 import net.minecraft.network.syncher.*;
@@ -69,6 +70,7 @@ import net.minecraft.world.level.storage.*;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.entity.IEntityWithComplexSpawn;
 import static dev.jixue.entity.StrikeEffects.BLUE_ICE_SHARD;
 import static dev.jixue.entity.StrikeEffects.FROST_SPARK;
 import static dev.jixue.entity.StrikeEffects.ICE_PILLAR;
@@ -76,7 +78,7 @@ import static dev.jixue.entity.StrikeEffects.dot;
 import static dev.jixue.entity.StrikeEffects.stormBolt;
 
 /** Position and collision box represent the head. All attacks are resolved by the logical server. */
-public final class WhiteDragon extends Monster implements FlightHost {
+public final class WhiteDragon extends Monster implements FlightHost, IEntityWithComplexSpawn {
     private static <T> EntityDataAccessor<T> key(EntityDataSerializer<T> serializer) {
         return SynchedEntityData.defineId(WhiteDragon.class, serializer);
     }
@@ -89,7 +91,6 @@ public final class WhiteDragon extends Monster implements FlightHost {
     // Only the visible player's entity id is needed. AIM stays locked to the telegraph.
     private static final EntityDataAccessor<Integer> MOUNT_PRIORITY = key(EntityDataSerializers.INT);
     private static final EntityDataAccessor<Integer> WATCH = key(EntityDataSerializers.INT);
-    private static final EntityDataAccessor<Boolean> PARTS_ACTIVE = key(EntityDataSerializers.BOOLEAN);
     // -1 dissolves normally, 0 awaits a settled body, positive IDs hand off to the saved remains.
     private static final EntityDataAccessor<Integer> REMAINS = key(EntityDataSerializers.INT);
     private static final EntityDataAccessor<String> LANDING = key(EntityDataSerializers.STRING);
@@ -332,10 +333,38 @@ public final class WhiteDragon extends Monster implements FlightHost {
 
     public WhiteDragon(EntityType<? extends WhiteDragon> type, Level world) {
         super(type, world);
+        // NeoForge indexes the same parts on tracking start and end, including during death.
+        for (int i = 0; i < parts.length; i++)
+            parts[i] = new DragonPart(this, i);
         refreshDimensions();
         setNoGravity(true);
         setPersistenceRequired();
         xpReward = 140;
+    }
+
+    @Override
+    public boolean isMultipartEntity() {
+        return true;
+    }
+
+    @Override
+    public DragonPart[] getParts() {
+        return parts;
+    }
+
+    @Override
+    public void writeSpawnData(RegistryFriendlyByteBuf buffer) {
+        // Other mods may allocate IDs during construction. Don't assume consecutive IDs.
+        for (DragonPart part : parts)
+            buffer.writeVarInt(part.getId());
+        CombatFrame.CODEC.encode(buffer, sync.pairing(getId()));
+    }
+
+    @Override
+    public void readSpawnData(RegistryFriendlyByteBuf buffer) {
+        for (DragonPart part : parts)
+            part.setId(buffer.readVarInt());
+        sync.accept(CombatFrame.CODEC.decode(buffer));
     }
 
     public static AttributeSupplier.Builder attributes() {
@@ -359,7 +388,6 @@ public final class WhiteDragon extends Monster implements FlightHost {
         b.define(FOOTING, BlockPos.ZERO);
         b.define(WATCH, -1);
         b.define(MOUNT_PRIORITY, -1);
-        b.define(PARTS_ACTIVE, false);
         b.define(REMAINS, -1);
         b.define(LANDING, "");
         b.define(ASCENDED, false);
@@ -461,7 +489,7 @@ public final class WhiteDragon extends Monster implements FlightHost {
 
     @Override
     public boolean isPickable() {
-        return isAlive() && !entityData.get(PARTS_ACTIVE);
+        return isAlive() && !parts[0].isPickable();
     }
 
     @Override
@@ -589,7 +617,7 @@ public final class WhiteDragon extends Monster implements FlightHost {
                 if (s.getGameTime() % 30 == 0 && (altarPos == null || !RuinCourt.active(s, altarPos, getUUID())))
                     StormSignal.broadcast(s, altarPos == null ? blockPosition() : altarPos);
             } else {
-                discardParts();
+                closeEye();
                 if (deathTime > 0 && !isRemoved())
                     descend(s);
             }
@@ -607,6 +635,8 @@ public final class WhiteDragon extends Monster implements FlightHost {
         if (flight == null)
             flight = new Flight(bodyScale());
         flight.clientTickFallback(this);
+        if (isAlive() && flight.hasPose())
+            syncParts(flight, flight.solvedOrigin());
     }
 
     public float heading() {
@@ -627,7 +657,6 @@ public final class WhiteDragon extends Monster implements FlightHost {
     @Override
     public void startSeenByPlayer(ServerPlayer p) {
         super.startSeenByPlayer(p);
-        sync.resync();
         if (isAlive() && distanceToSqr(p) < 64 * 64)
             bar.addPlayer(p);
     }
@@ -642,7 +671,7 @@ public final class WhiteDragon extends Monster implements FlightHost {
     public void onRemoval(Entity.RemovalReason why) {
         if (level() instanceof ServerLevel s)
             ritual.melt(s);
-        discardParts();
+        closeEye();
         bar.removeAllPlayers();
         super.onRemoval(why);
     }
@@ -994,27 +1023,9 @@ public final class WhiteDragon extends Monster implements FlightHost {
         return true;
     }
 
-    private void ensureParts(ServerLevel s) {
-        boolean ready = true;
-        for (int i = 0; i < Flight.PART_COUNT; i++) {
-            DragonPart part = parts[i];
-            if (part == null || part.isRemoved()) {
-                part = new DragonPart(ModEntities.PART, s);
-                part.attach(this, i);
-                Vec3 c = serverFlight != null ? serverFlight.partCenter(position(), i)
-                        : position().add(0, Flight.RENDER_Y_OFFSET * bodyScale(), 0);
-                part.syncToCenter(c);
-                part.setOldPosAndRot();
-                if (s.addFreshEntity(part))
-                    parts[i] = part;
-                else {
-                    parts[i] = null;
-                    ready = false;
-                }
-            }
-        }
-        if (entityData.get(PARTS_ACTIVE) != ready)
-            entityData.set(PARTS_ACTIVE, ready);
+    private void syncParts(Flight pose, Vec3 origin) {
+        for (int i = 0; i < parts.length; i++)
+            parts[i].syncToCenter(pose.partCenter(origin, i));
     }
 
     public int cutChannels() { return sync.cut; }
@@ -1151,17 +1162,6 @@ public final class WhiteDragon extends Monster implements FlightHost {
         return true;
     }
 
-    private void discardParts() {
-        closeEye();
-        for (int i = 0; i < parts.length; i++) {
-            if (parts[i] != null && !parts[i].isRemoved())
-                parts[i].discard();
-            parts[i] = null;
-        }
-        if (!level().isClientSide() && entityData.get(PARTS_ACTIVE))
-            entityData.set(PARTS_ACTIVE, false);
-    }
-
     private void updateServerPhysics(ServerLevel s) {
         if (serverFlight == null)
             serverFlight = new Flight(bodyScale());
@@ -1170,13 +1170,8 @@ public final class WhiteDragon extends Monster implements FlightHost {
         if (push.lengthSquared() > 1e-4f) {
             steering.velocity = steering.velocity.add(push.x * 0.25, max(0.0, push.y * 0.30), push.z * 0.25);
         }
-        ensureParts(s);
+        syncParts(serverFlight, position());
         updateEye(s);
-        for (int i = 0; i < Flight.PART_COUNT; i++) {
-            if (parts[i] != null && !parts[i].isRemoved()) {
-                parts[i].syncToCenter(serverFlight.partCenter(position(), i));
-            }
-        }
         boolean fighting = quarry != null && ritual.remaining == 0 && !isNoAi();
         if (broken > 0 && !crashPending && tickCount % 4 == 0) {
             for (int side = -1; side <= 1; side += 2) {
@@ -1220,7 +1215,7 @@ public final class WhiteDragon extends Monster implements FlightHost {
 
     @Override
     public void die(DamageSource source) {
-        discardParts();
+        closeEye();
         if (level() instanceof ServerLevel s && isAliveOrDying()) {
             ritual.melt(s);
             if (!Float.isFinite(support()))
@@ -1321,8 +1316,8 @@ public final class WhiteDragon extends Monster implements FlightHost {
 
     /** Attempts to mount the dragon's moving 16-part spine for a Horn Sever Execution (乘风登龙). */
     public boolean tryMountSpine(ServerPlayer player, int slot) {
-        if (!isAlive() || home == null || !valid(player) || slot < 0 || slot >= parts.length || parts[slot] == null
-                || parts[slot].isRemoved() || parts[slot].getBoundingBox().distanceToSqr(player.getEyePosition())
+        if (!isAlive() || home == null || !valid(player) || slot < 0 || slot >= parts.length || !parts[slot].isAlive()
+                || parts[slot].getBoundingBox().distanceToSqr(player.getEyePosition())
                         > pow(player.entityInteractionRange() + .5, 2))
             return false;
         if (!boardingOpen(player) || player.isPassenger() || !exchanges.startSpineRide(player.getUUID(), slot))
@@ -1819,7 +1814,7 @@ public final class WhiteDragon extends Monster implements FlightHost {
         if (gale && tickCount % 4 == 0)
             for (int i = 0; i < parts.length; i += 3) {
                 DragonPart part = parts[i];
-                if (part == null)
+                if (!part.isAlive())
                     continue;
                 Vec3 c = part.center();
                 double a = tickCount * .35 + i;
@@ -1841,7 +1836,7 @@ public final class WhiteDragon extends Monster implements FlightHost {
             DragonPart close = null;
             double best = 3.5 * 3.5;
             for (DragonPart part : parts) {
-                if (part == null)
+                if (!part.isAlive())
                     continue;
                 double d = part.getBoundingBox().distanceToSqr(p.getEyePosition());
                 if (d < best) {
@@ -2458,7 +2453,7 @@ public final class WhiteDragon extends Monster implements FlightHost {
     private boolean headInReach(ServerPlayer player) {
         for (int slot = 0; slot < 2; slot++) {
             DragonPart part = parts[slot];
-            if (part != null && player.isWithinEntityInteractionRange(part, 0))
+            if (part.isAlive() && player.isWithinEntityInteractionRange(part, 0))
                 return true;
         }
         return false;
@@ -2659,7 +2654,7 @@ public final class WhiteDragon extends Monster implements FlightHost {
         clouds.begin();
         sync.cut = 0;
         phaseOpener = false;
-        maneuvers.breaching = (obstacle || pillar) && DragonTerrain.canBreach(s, this);
+        maneuvers.breaching = (obstacle || pillar) && terrain.canBreach(s, this);
         turn++;
         incoming = 0;
         Vec3 predictedFoe = maneuvers.plan(s, cast, fight, pillar, answering == null ? null : answering.point);

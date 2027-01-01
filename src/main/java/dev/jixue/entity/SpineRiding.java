@@ -87,7 +87,7 @@ final class SpineRiding {
             above = p.position().add(across).add(0, rise + 7, 0);
         }
         for (int i = 3; i <= 6; i++) {
-            if (parts[i] == null || parts[i].isRemoved())
+            if (!parts[i].isAlive())
                 continue;
             Vec3 target = saddle(parts[i]);
             double distance = target.distanceToSqr(above);
@@ -188,7 +188,7 @@ final class SpineRiding {
         double t = ride.reelTicks > 0 ? 0 : ride.advance(dragon.lastStand(), keys.forward(),
                 chooseHorn && keys.left(), chooseHorn && keys.right());
         DragonPart here = parts[ride.partSlot], next = parts[Math.max(1, ride.partSlot - 1)];
-        if (here == null || here.isRemoved() || next == null || next.isRemoved()) {
+        if (!here.isAlive() || !next.isAlive()) {
             dismount(p, false);
             return false;
         }

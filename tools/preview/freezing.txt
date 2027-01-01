@@ -19,6 +19,8 @@ STAGE ICE_THAW
 gamemode creative @a
 setblock 0 109 0 minecraft:stone
 tp @a 0.5 110 0.5 0 0
+# Remove the thaw test platform so the sanctum floor and Duel.ALTAR agree.
+fill -10 109 12 10 110 32 minecraft:air replace minecraft:snow_block
 WAIT 800
 execute as @p at @s run jixue sanctum
 WAIT 1000

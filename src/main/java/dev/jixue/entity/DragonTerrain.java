@@ -6,7 +6,9 @@ import dev.jixue.flight.Flight;
 import dev.jixue.world.ModBlocks;
 import dev.jixue.world.RuinCourt;
 import dev.jixue.world.RuinLayout;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.Direction;
 import net.minecraft.core.particles.BlockParticleOption;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.server.level.ServerLevel;
@@ -14,11 +16,14 @@ import net.minecraft.sounds.SoundEvents;
 import net.minecraft.tags.BlockTags;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.block.*;
+import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.gamerules.GameRules;
 import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.common.util.BlockSnapshot;
+import net.neoforged.neoforge.event.EventHooks;
 import org.joml.Vector3f;
 
 /** One budget per dragon, shared by pre-move collision clearing and articulated contacts. */
@@ -40,6 +45,7 @@ public final class DragonTerrain {
         int tick = -1, probes, edits, breaks;
         long spent;
         private LevelChunk lastChunk;
+        private final LongOpenHashSet denied = new LongOpenHashSet();
 
         // Swept faces visit many consecutive cells in the same chunk. Read live states
         // so a breach is visible to the next segment even within this tick.
@@ -55,6 +61,7 @@ public final class DragonTerrain {
                 return;
             tick = now;
             lastChunk = null;
+            denied.clear();
             probes = edits = breaks = 0;
             spent = 0;
         }
@@ -79,12 +86,40 @@ public final class DragonTerrain {
     private int firstPart, firstLink, rumbleTick = -10;
     private long start;
 
-    static boolean allowed(ServerLevel level) {
-        return BossConfig.get().allowWorld(level.getGameRules().get(GameRules.MOB_GRIEFING));
+    private int permissionTick = -1;
+    private boolean worldAllowed;
+
+    // The flight solver and contact sweeps share one permission query per dragon tick.
+    // Keep both server settings as hard limits even if an event listener grants permission.
+    boolean allowed(ServerLevel level, WhiteDragon dragon) {
+        if (permissionTick != dragon.tickCount) {
+            permissionTick = dragon.tickCount;
+            worldAllowed = BossConfig.get().allowWorld(level.getGameRules().get(GameRules.MOB_GRIEFING))
+                    && EventHooks.canEntityGrief(level, dragon);
+        }
+        return worldAllowed;
     }
 
-    static boolean canBreach(ServerLevel level, WhiteDragon dragon) {
-        return allowed(level) || dragon.combatAltar() != null && BossConfig.get().ruinDestruction();
+    boolean canBreach(ServerLevel level, WhiteDragon dragon) {
+        return allowed(level, dragon) || dragon.combatAltar() != null && BossConfig.get().ruinDestruction();
+    }
+
+    private boolean canBreak(ServerLevel level, WhiteDragon dragon, BlockPos pos, BlockState state) {
+        // Neighbouring links can sweep the same wall many times. Only cache refusals for this tick.
+        if (budget.denied.contains(pos.asLong()))
+            return false;
+        if (state.canEntityDestroy(level, pos, dragon) && EventHooks.onEntityDestroyBlock(dragon, pos, state)
+                && level.getBlockState(pos) == state)
+            return true;
+        budget.denied.add(pos.asLong());
+        return false;
+    }
+
+    // Fire before writing. A listener may cancel the placement or replace its target.
+    static boolean place(ServerLevel level, WhiteDragon dragon, BlockPos pos, BlockState state) {
+        var before = BlockSnapshot.create(level.dimension(), level, pos);
+        return !EventHooks.onBlockPlace(dragon, before, Direction.UP)
+                && level.getBlockState(pos) == before.getState() && level.setBlockAndUpdate(pos, state);
     }
 
     static boolean strong(boolean heavy, double speedSquared) {
@@ -151,7 +186,7 @@ public final class DragonTerrain {
             if (strong && altar != null && RuinLayout.fragileWall(x - altar.getX(), y - altar.getY(), z - altar.getZ()))
                 breakMasonry(level, dragon, altar, cursor, state);
             return;
-        } else if (!allowed(level) || !eligible(state.is(BlockTags.DRAGON_IMMUNE), state.hasBlockEntity(),
+        } else if (!allowed(level, dragon) || !eligible(state.is(BlockTags.DRAGON_IMMUNE), state.hasBlockEntity(),
                 state.getDestroySpeed(level, cursor), block.getExplosionResistance()))
             return;
         if (!impact && dragon.combatAltar() == null && terrace(level, x, y, z))
@@ -159,6 +194,8 @@ public final class DragonTerrain {
         // Sample the expensive break burst and vibration once per sweep batch.
         // All writes still restore fluids and notify clients and neighbours immediately.
         BlockPos pos = cursor.immutable();
+        if (!canBreak(level, dragon, pos, state))
+            return;
         boolean removed = (budget.breaks & 7) == 0 ? level.destroyBlock(pos, false, dragon)
                 : level.setBlock(pos, state.getFluidState().createLegacyBlock(), Block.UPDATE_ALL);
         if (!removed)
@@ -175,8 +212,11 @@ public final class DragonTerrain {
     }
 
     private void breakMasonry(ServerLevel level, WhiteDragon dragon, BlockPos altar, BlockPos pos,
-            net.minecraft.world.level.block.state.BlockState state) {
-        if (!BossConfig.get().ruinDestruction() || !RuinCourt.owns(level, altar, dragon.getUUID(), pos) || !level.removeBlock(pos.immutable(), false))
+            BlockState state) {
+        if (!BossConfig.get().ruinDestruction() || !RuinCourt.owns(level, altar, dragon.getUUID(), pos))
+            return;
+        pos = pos.immutable();
+        if (!canBreak(level, dragon, pos, state) || !level.removeBlock(pos, false))
             return;
         budget.edits++;
         if (budget.edits % 4 == 1)
@@ -431,17 +471,22 @@ public final class DragonTerrain {
 
     // A column follows the passing wave. Never lift an entity, fill a sheltered space,
     // force a chunk load or replace an existing block. A skipped column stays skipped.
-    private void raise(ServerLevel level, int x, int y, int z, int height) {
+    private void raise(ServerLevel level, WhiteDragon dragon, int x, int y, int z, int height) {
         if (!active() || !level.isInsideBuildHeight(y) || !level.isInsideBuildHeight(y + height + 2))
             return;
         var chunk = budget.chunkAt(level, x, z);
         if (chunk == null || budget.probes + height + 3 > MAX_PROBES)
             return;
         budget.probes += height + 3;
-        var floor = chunk.getBlockState(cursor.set(x, y, z));
         boolean terrace = ridgeCourt != null && y < ridgeCourt.getY() && y >= ridgeCourt.getY() - 3;
-        if (terrace && !ridgeSite(x - ridgeCourt.getX(), y - ridgeCourt.getY(), z - ridgeCourt.getZ()))
-            return;
+        if (terrace) {
+            // Outer paving can be two steps below the impact. Use the loaded column's live surface.
+            y = chunk.getHeight(Heightmap.Types.WORLD_SURFACE, x, z);
+            if (!ridgeSite(x - ridgeCourt.getX(), y - ridgeCourt.getY(), z - ridgeCourt.getZ())
+                    || !level.isInsideBuildHeight(y + height + 2))
+                return;
+        }
+        var floor = chunk.getBlockState(cursor.set(x, y, z));
         if (floor.hasBlockEntity() || floor.is(BlockTags.DRAGON_IMMUNE) || !floor.getFluidState().isEmpty()
                 || !(floor.is(BlockTags.BASE_STONE_OVERWORLD) || floor.is(BlockTags.BASE_STONE_NETHER)
                 || floor.is(BlockTags.DIRT) || floor.is(BlockTags.SAND) || floor.is(Blocks.GRAVEL)
@@ -465,7 +510,7 @@ public final class DragonTerrain {
             cursor.set(x, y + dy, z);
             var state = ridgeBlock(height, dy).defaultBlockState();
             if (!chunk.getBlockState(cursor).isAir() || !state.canSurvive(level, cursor)
-                    || !level.setBlockAndUpdate(cursor.immutable(), state))
+                    || !place(level, dragon, cursor.immutable(), state))
                 break;
             budget.edits++;
         }
@@ -480,7 +525,7 @@ public final class DragonTerrain {
 
     // A sparse wake behind the head. Use vanilla thaw scheduling, never replace flowing water or structures.
     void frostWake(ServerLevel level, WhiteDragon dragon) {
-        if (!allowed(level))
+        if (!allowed(level, dragon))
             return;
         budget.begin(dragon.tickCount);
         start = System.nanoTime();
@@ -501,21 +546,21 @@ public final class DragonTerrain {
                 continue;
             if (floor.is(Blocks.WATER) && floor.getFluidState().isSource()
                     && level.getEntities((net.minecraft.world.entity.Entity) null, new AABB(below)).isEmpty()) {
-                if (level.setBlockAndUpdate(below, Blocks.FROSTED_ICE.defaultBlockState())) {
+                if (place(level, dragon, below, Blocks.FROSTED_ICE.defaultBlockState())) {
                     level.scheduleTick(below, Blocks.FROSTED_ICE, 90 + dragon.tickCount % 60);
                     budget.edits++;
                 }
             } else if ((floor.is(BlockTags.LEAVES) || floor.is(BlockTags.DIRT)
                     || floor.is(BlockTags.BASE_STONE_OVERWORLD) || floor.is(Blocks.POLISHED_DEEPSLATE))
                     && Blocks.SNOW.defaultBlockState().canSurvive(level, top)
-                    && level.setBlockAndUpdate(top, Blocks.SNOW.defaultBlockState()))
+                    && place(level, dragon, top, Blocks.SNOW.defaultBlockState()))
                 budget.edits++;
         }
     }
 
     // Grow one opposing pair per tick from the middle out. A slow chunk update cannot starve both ends.
     void iceBanks(ServerLevel level, WhiteDragon dragon, Vec3 left, Vec3 right, int age) {
-        if (!allowed(level))
+        if (!allowed(level, dragon))
             return;
         budget.begin(dragon.tickCount);
         start = System.nanoTime();
@@ -537,7 +582,7 @@ public final class DragonTerrain {
                 continue;
             for (int y = 0; y < (Math.abs(i) == 2 ? 1 : 2) && active(); y++) {
                 BlockPos pos = foot.above(y);
-                if (!level.isEmptyBlock(pos) || !level.setBlockAndUpdate(pos, ModBlocks.RIME_BANK.defaultBlockState()))
+                if (!level.isEmptyBlock(pos) || !place(level, dragon, pos, ModBlocks.RIME_BANK.defaultBlockState()))
                     break;
                 level.scheduleTick(pos, ModBlocks.RIME_BANK, 60 - y * 4 - age);
                 budget.edits++;
@@ -545,7 +590,7 @@ public final class DragonTerrain {
         }
     }
 
-    private void uplift(ServerLevel level, int radius, int cut) {
+    private void uplift(ServerLevel level, WhiteDragon dragon, int radius, int cut) {
         int x = epicenter.getX(), y = epicenter.getY(), z = epicenter.getZ();
         for (int ray = 0; ray < 6 && active(); ray += 2) {
             if (Battle.cutRay(cut, ray))
@@ -555,7 +600,7 @@ public final class DragonTerrain {
                     continue;
                 int height = ridgeHeight(radius, side);
                 if (height > 0)
-                    raise(level, x + ridgeX(ray, radius, side), y, z + ridgeZ(ray, radius, side), height);
+                    raise(level, dragon, x + ridgeX(ray, radius, side), y, z + ridgeZ(ray, radius, side), height);
             }
         }
     }
@@ -585,11 +630,11 @@ public final class DragonTerrain {
             cracks.clear();
         else if (impact != null)
             shock(altar, impact, dragon.tickCount, eclipseTick == 0, dragon.cutChannels());
-        if (!allowed(level) || eclipseTick <= 0 || eclipseTick > 14)
+        if (!allowed(level, dragon) || eclipseTick <= 0 || eclipseTick > 14)
             epicenter = null;
         budget.begin(dragon.tickCount);
         start = System.nanoTime();
-        if (impact != null && allowed(level)) {
+        if (impact != null && allowed(level, dragon)) {
             level.sendParticles(ParticleTypes.CLOUD, impact.x, impact.y, impact.z, 21, 2.1, .1, 2.1, .10);
             int x = Mth.floor(impact.x), y = Mth.floor(impact.y - .25), z = Mth.floor(impact.z);
             if (eclipseTick == 0 && !shapedArena) {
@@ -612,14 +657,14 @@ public final class DragonTerrain {
                 spread(level, dragon, trench);
             int shelf = fractureRadius(eclipseTick - 3);
             if (shelf >= 6)
-                uplift(level, shelf, dragon.cutChannels());
+                uplift(level, dragon, shelf, dragon.cutChannels());
         }
         if (!cracks.isEmpty())
             advanceShock(level, dragon, altar);
         for (int n = 0; n < parts.length && active(); n++) {
             DragonPart part = parts[firstPart];
             firstPart = (firstPart + 1) % parts.length;
-            if (part == null || part.isRemoved())
+            if (!part.isAlive())
                 continue;
             Vec3 delta = part.moveDelta();
             double speed = delta.lengthSqr();

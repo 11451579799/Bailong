@@ -81,10 +81,20 @@ public final class CombatSync {
             PacketDistributor.sendToPlayersTrackingEntity(dragon, frame);
     }
 
-    public void resync() { lastBeat = null; }
+    // Join at the published sequence, even if the next simulation tick is already in progress.
+    // Pairing one observer must never consume a delta or reset the other observers' baseline.
+    public CombatFrame pairing(int id) {
+        if (lastBeat == null)
+            return new CombatFrame(id, sequence, beat(), new Aim(yaw, x, z, floor, marks), cue);
+        return new CombatFrame(id, sequence, lastBeat, lastAim, lastCue);
+    }
+
+    private Beat beat() {
+        return new Beat(cast, clock, flash, contact, horns, cut, clouds, options, phase, posture, stance, stagger);
+    }
 
     CombatFrame capture(int id, boolean refresh) {
-        Beat beat = new Beat(cast, clock, flash, contact, horns, cut, clouds, options, phase, posture, stance, stagger);
+        Beat beat = beat();
         // Both lists are immutable snapshots. Avoid rebuilding Aim on clock-only ticks.
         Aim aim = lastAim;
         if (aim == null || Float.compare(yaw, aim.yaw()) != 0 || Double.compare(x, aim.x()) != 0

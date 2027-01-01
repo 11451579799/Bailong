@@ -1,41 +1,48 @@
 package dev.jixue.entity;
 
+import dev.jixue.content.ModEntities;
 import dev.jixue.flight.Flight;
-import net.minecraft.network.syncher.*;
+import net.minecraft.core.Holder;
+import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.network.syncher.SynchedEntityData;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.world.damagesource.DamageSource;
 import net.minecraft.world.entity.*;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.Level;
 import net.minecraft.world.level.material.PushReaction;
 import net.minecraft.world.level.storage.*;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.entity.PartEntity;
 
 /** Multi-part articulated hitbox and physics collision proxy for {@link WhiteDragon}. */
-public final class DragonPart extends Entity {
-    private static final EntityDataAccessor<Integer> OWNER = SynchedEntityData.defineId(DragonPart.class,
-            EntityDataSerializers.INT);
-    private static final EntityDataAccessor<Integer> SLOT = SynchedEntityData.defineId(DragonPart.class,
-            EntityDataSerializers.INT);
-
-    private WhiteDragon owner;
-    private int slotIndex;
+public final class DragonPart extends PartEntity<WhiteDragon> {
+    private final int slotIndex;
     private float bodyScale;
-    private EntityDimensions dimensions = EntityDimensions.scalable(Flight.PART_SPECS[0].width(),
-            Flight.PART_SPECS[0].height());
+    private EntityDimensions dimensions;
     private Vec3 prevCenter = Vec3.ZERO, curCenter = Vec3.ZERO;
     private boolean centerInit;
 
-    public DragonPart(EntityType<? extends DragonPart> type, Level level) {
-        super(type, level);
+    DragonPart(WhiteDragon owner, int slot) {
+        super(owner);
+        slotIndex = slot;
         noPhysics = true;
         setNoGravity(true);
+        resize(owner.bodyScale());
+    }
+
+    // PartEntity passes the parent type to Entity. Keep typed world queries and tags distinct.
+    @Override
+    public EntityType<?> getType() {
+        return ModEntities.PART;
+    }
+
+    @Override
+    public Holder<EntityType<?>> typeHolder() {
+        return BuiltInRegistries.ENTITY_TYPE.wrapAsHolder(getType());
     }
 
     @Override
     protected void defineSynchedData(SynchedEntityData.Builder b) {
-        b.define(OWNER, -1);
-        b.define(SLOT, 0);
     }
 
     @Override
@@ -46,27 +53,12 @@ public final class DragonPart extends Entity {
     protected void addAdditionalSaveData(ValueOutput out) {
     }
 
-    void attach(WhiteDragon dragon, int slot) {
-        owner = dragon;
-        applySlot(slot);
-        entityData.set(OWNER, dragon.getId());
-        entityData.set(SLOT, slotIndex);
-    }
-
-    private void applySlot(int slot) {
-        slotIndex = Math.clamp(slot, 0, Flight.PART_COUNT - 1);
-        Flight.PartSpec s = Flight.PART_SPECS[slotIndex];
-        bodyScale = owner == null ? Flight.STANDARD : owner.bodyScale();
+    private void resize(float size) {
+        Flight.PartSpec s = spec();
+        bodyScale = size;
         float scale = bodyScale * (s.weakpoint() ? Flight.HEAD_FACTOR : 1);
         dimensions = EntityDimensions.scalable(s.width() * scale, s.height() * scale);
         refreshDimensions();
-    }
-
-    @Override
-    public void onSyncedDataUpdated(EntityDataAccessor<?> key) {
-        super.onSyncedDataUpdated(key);
-        if (SLOT.equals(key))
-            applySlot(entityData.get(SLOT));
     }
 
     @Override
@@ -75,14 +67,18 @@ public final class DragonPart extends Entity {
     }
 
     void syncToCenter(Vec3 center) {
-        if (!centerInit || center.distanceToSqr(curCenter) > 64) {
-            prevCenter = curCenter = center;
-            centerInit = true;
-        } else {
-            prevCenter = curCenter;
-            curCenter = center;
-        }
+        float size = getParent().bodyScale();
+        if (size != bodyScale)
+            resize(size);
+        boolean snap = !centerInit || center.distanceToSqr(curCenter) > 64;
+        if (!snap)
+            setOldPosAndRot();
+        prevCenter = snap ? center : curCenter;
+        curCenter = center;
+        centerInit = true;
         setPos(center.x, center.y - dimensions.height() * 0.5, center.z);
+        if (snap)
+            setOldPosAndRot();
     }
 
     Vec3 center() {
@@ -108,28 +104,12 @@ public final class DragonPart extends Entity {
     }
 
     boolean isPartOf(WhiteDragon d) {
-        return owner != null && owner == d;
+        return getParent() == d && isAlive();
     }
 
     @Override
-    public void tick() {
-        super.tick();
-        if (!level().isClientSide()) {
-            if (owner == null || owner.isRemoved() || !owner.isAlive() || owner.level() != level()) {
-                discard();
-            }
-            return;
-        }
-        if (owner == null || owner.isRemoved()) {
-            int id = entityData.get(OWNER);
-            if (id >= 0 && level().getEntity(id) instanceof WhiteDragon wd)
-                owner = wd;
-        }
-        if (owner != null && owner.bodyScale() != bodyScale)
-            applySlot(slotIndex);
-        if (owner != null && owner.isAlive() && owner.flight != null && owner.flight.hasPose()) {
-            syncToCenter(owner.flight.partCenter(owner.flight.solvedOrigin(), slotIndex));
-        }
+    public boolean isAlive() {
+        return centerInit && super.isAlive() && getParent().isAlive();
     }
 
     @Override
@@ -149,12 +129,12 @@ public final class DragonPart extends Entity {
 
     @Override
     public boolean isPickable() {
-        return !isRemoved();
+        return isAlive();
     }
 
     @Override
     public boolean isAttackable() {
-        return true;
+        return isAlive();
     }
 
     @Override
@@ -179,18 +159,19 @@ public final class DragonPart extends Entity {
 
     @Override
     public Entity getGraphRoot() {
-        return owner != null ? owner.getGraphRoot() : this;
+        return getParent().getGraphRoot();
     }
 
     @Override
     public ItemStack getPickResult() {
-        return owner != null ? owner.getPickResult() : null;
+        return getParent().getPickResult();
     }
 
     @Override
     public boolean hurtServer(ServerLevel level, DamageSource source, float amount) {
-        if (owner == null || !owner.isAlive() || isInvulnerableToBase(source))
+        if (!isAlive() || isInvulnerableToBase(source))
             return false;
+        WhiteDragon owner = getParent();
         Entity attacker = source.getEntity();
         if (attacker == owner || (attacker instanceof DragonPart dp && dp.isPartOf(owner)))
             return false;

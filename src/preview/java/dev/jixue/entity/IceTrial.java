@@ -8,7 +8,9 @@ import dev.jixue.content.ModEffects;
 import dev.jixue.content.ModEntities;
 import dev.jixue.flight.Flight;
 import dev.jixue.flight.FlightCollider;
+import dev.jixue.world.AltarEntity;
 import dev.jixue.world.ModBlocks;
+import java.util.function.Consumer;
 import net.minecraft.core.BlockPos;
 import net.minecraft.server.MinecraftServer;
 import net.minecraft.server.level.ServerLevel;
@@ -23,6 +25,10 @@ import net.minecraft.world.item.Items;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.CrackingIceBlock;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.EntityMobGriefingEvent;
+import net.neoforged.neoforge.event.entity.living.LivingDestroyBlockEvent;
+import net.neoforged.neoforge.event.level.BlockEvent;
 import org.joml.Vector3f;
 
 /** Stage the next legal opener. The dragon still chooses, aims and executes each move. */
@@ -58,6 +64,18 @@ public final class IceTrial {
         collider.beginTick();
         if (collider.resolve(x, y + .6, z, .2f, push))
             throw new IllegalStateException("Stale collision after removal");
+        level.setBlockAndUpdate(pos.below(), Blocks.DIRT.defaultBlockState());
+        level.setBlockAndUpdate(pos, Blocks.BAMBOO.defaultBlockState());
+        collider.beginTick();
+        if (!collider.resolve(x, y + 1.15, z, .55f, push))
+            throw new IllegalStateException("Lost live bamboo collision");
+        collider.beginTick(true);
+        if (collider.resolve(x, y + 1.15, z, .55f, push)
+                || !collider.resolve(x, y + .8, z, .55f, push) || push.y != 0 || push.lengthSquared() == 0
+                || !level.getBlockState(pos).is(Blocks.BAMBOO))
+            throw new IllegalStateException("Falling coil perched on or destroyed bamboo");
+        level.setBlockAndUpdate(pos, Blocks.AIR.defaultBlockState());
+        level.setBlockAndUpdate(pos.below(), Blocks.AIR.defaultBlockState());
         System.out.println("DUEL_PASS collision sky=true slab=true cross_chunk=true removal=true");
     }
 
@@ -99,6 +117,61 @@ public final class IceTrial {
             throw new IllegalStateException("Moving spine never reached the wall");
         java.util.Arrays.sort(nanos);
         System.out.printf("DUEL_PASS breach edits=%d median_us=%d p95_us=%d%n", edits, nanos[32]/1000, nanos[60]/1000);
+        for (var pos : cells)
+            level.setBlockAndUpdate(pos.immutable(), Blocks.STONE.defaultBlockState());
+        checkProtection(level, boss, origin, links, travel, wall);
+        boss.tickCount++;
+        if (!boss.terrain.clearSpine(level, boss, origin, links, links, travel))
+            throw new IllegalStateException("Veto persisted after tick and listener removal");
+    }
+
+    private static void checkProtection(ServerLevel level, WhiteDragon boss, Vec3 origin, Vector3f[] links,
+            Vector3f travel, BlockPos wall) {
+        class Counts { int rules, places; }
+        var events = new Counts();
+        var denied = new java.util.HashSet<BlockPos>();
+        Consumer<EntityMobGriefingEvent> rule = event -> {
+            if (event.getEntity() == boss)
+                event.setCanGrief(++events.rules > 1);
+        };
+        Consumer<LivingDestroyBlockEvent> stopBreak = event -> {
+            if (event.getEntity() == boss) {
+                if (!denied.add(event.getPos().immutable()))
+                    throw new IllegalStateException("Duplicate veto for " + event.getPos());
+                event.setCanceled(true);
+            }
+        };
+        Consumer<BlockEvent.EntityPlaceEvent> stopPlace = event -> {
+            if (event.getEntity() == boss) {
+                events.places++;
+                event.setCanceled(true);
+            }
+        };
+        var bus = NeoForge.EVENT_BUS;
+        bus.addListener(EntityMobGriefingEvent.class, rule);
+        bus.addListener(LivingDestroyBlockEvent.class, stopBreak);
+        bus.addListener(BlockEvent.EntityPlaceEvent.class, stopPlace);
+        try {
+            boss.tickCount++;
+            var terrain = boss.terrain;
+            if (terrain.clearSpine(level, boss, origin, links, links, travel)
+                    || terrain.allowed(level, boss) || events.rules != 1 || !denied.isEmpty())
+                throw new IllegalStateException("Griefing veto was ignored or queried twice");
+            boss.tickCount++;
+            if (!terrain.allowed(level, boss) || terrain.clearSpine(level, boss, origin, links, links, travel)
+                    || events.rules != 2 || denied.isEmpty() || !level.getBlockState(wall).is(Blocks.STONE))
+                throw new IllegalStateException("Block veto failed or permission leaked across ticks");
+            var sky = wall.above(2);
+            if (DragonTerrain.place(level, boss, sky, Blocks.ICE.defaultBlockState())
+                    || events.places != 1 || !level.isEmptyBlock(sky))
+                throw new IllegalStateException("Placement veto failed");
+            System.out.printf("DUEL_PASS protection queries=%d cancelled_breaks=%d cancelled_places=%d%n",
+                    events.rules, denied.size(), events.places);
+        } finally {
+            bus.unregister(stopPlace);
+            bus.unregister(stopBreak);
+            bus.unregister(rule);
+        }
     }
 
     static void checkMechanics(ServerLevel level, BlockPos center, String beat) {
@@ -110,6 +183,8 @@ public final class IceTrial {
             checkCollision(level, center.above(6));
         BlockPos left = center.west(3), right = center.east(3);
         if (beat.equals("ICE_RIDGE")) {
+            if (!(level.getBlockEntity(center) instanceof AltarEntity))
+                throw new IllegalStateException("Ridge fixture missing its altar at " + center);
             var boss = ModEntities.DRAGON.create(level, EntitySpawnReason.TRIGGERED);
             boss.configureEncounter(false, center);
             var terrain = new DragonTerrain();
@@ -118,21 +193,25 @@ public final class IceTrial {
                 boss.tickCount = tick;
                 terrain.tick(level, boss, parts, true, tick == 0 ? Vec3.atBottomCenterOf(center) : null, tick);
             }
-            int brittle = 0, crystals = 0;
-            for (var pos : BlockPos.betweenClosed(center.offset(-10, 0, -10), center.offset(10, 3, 10))) {
+            int brittle = 0, crystals = 0, lower = 0;
+            for (var pos : BlockPos.betweenClosed(center.offset(-10, -2, -10), center.offset(10, 3, 10))) {
                 var state = level.getBlockState(pos);
                 if (!state.is(Blocks.BRITTLE_ICE) && !state.is(Blocks.ICE_CRYSTAL) && !state.is(Blocks.PACKED_ICE))
                     continue;
                 if (pos.getX() == center.getX() || pos.getZ() == center.getZ())
                     throw new IllegalStateException("Blocked lightning lane " + pos);
+                if (pos.getY() < center.getY())
+                    lower++;
+                if (level.isEmptyBlock(pos.below()))
+                    throw new IllegalStateException("Floating ice ridge " + pos);
                 if (state.is(Blocks.BRITTLE_ICE))
                     brittle++;
                 if (state.is(Blocks.ICE_CRYSTAL))
                     crystals++;
             }
-            if (brittle == 0 || crystals == 0)
-                throw new IllegalStateException("Ridge incomplete: brittle=" + brittle + " crystals=" + crystals);
-            System.out.println("DUEL_PASS ridge brittle=" + brittle + " crystals=" + crystals + " lanes=true");
+            if (brittle == 0 || crystals == 0 || lower == 0)
+                throw new IllegalStateException("Ridge incomplete: brittle=" + brittle + " crystals=" + crystals + " lower=" + lower);
+            System.out.println("DUEL_PASS ridge brittle=" + brittle + " crystals=" + crystals + " lower=" + lower + " lanes=true");
             return;
         }
         if (beat.equals("ICE_CRACK")) {

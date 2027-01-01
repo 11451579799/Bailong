@@ -5,6 +5,7 @@ import net.minecraft.core.BlockPos;
 import net.minecraft.core.Direction;
 import net.minecraft.util.Mth;
 import net.minecraft.world.level.Level;
+import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.levelgen.Heightmap;
@@ -62,8 +63,14 @@ public final class FlightCollider {
         private final int[] footprintTops = new int[footprintKeys.length];
         private final int[] surfaces = new int[surfaceKeys.length];
         private final java.util.IdentityHashMap<VoxelShape, List<AABB>> boxes = new java.util.IdentityHashMap<>();
+        private boolean settling;
 
         public void beginTick() {
+            beginTick(false);
+        }
+
+        public void beginTick(boolean settling) {
+            this.settling = settling;
             java.util.Arrays.fill(chunks, null);
             java.util.Arrays.fill(surfaceKeys, Long.MIN_VALUE);
             java.util.Arrays.fill(footprintKeys, Long.MIN_VALUE);
@@ -158,7 +165,7 @@ public final class FlightCollider {
             double height = Double.NaN;
             for (int y = top; y >= bot; y--) {
                 VoxelShape shape = shapeAt(bx, y, bz);
-                if (!shape.isEmpty()) {
+                if (!shape.isEmpty() && !yieldingStem(bx, y, bz, shape)) {
                     height = y + shape.max(Direction.Axis.Y);
                     break;
                 }
@@ -217,6 +224,31 @@ public final class FlightCollider {
             if (y < level.getMinY() || y >= level.getMaxY())
                 return false;
             return !shapeAt(x, y, z).isEmpty();
+        }
+
+        // On a permanent landing a bamboo tip cannot carry the weight of a whole coil.
+        // Keep its column out of the height field and slide the centreline around the stalk.
+        private boolean yieldingStem(int x, int y, int z, VoxelShape shape) {
+            return settling && shape != Shapes.block()
+                    && chunkAt(x, z).getBlockState(probe.set(x, y, z)).is(Blocks.BAMBOO);
+        }
+
+        private boolean slidePastStem(int x, int y, int z) {
+            if (curY < y || curY >= y + 1)
+                return false;
+            // Leave the central joint outside the occupied cell while the outer scales brush past.
+            double dx = curX - x - .5, dz = curZ - z - .5;
+            double d2 = dx * dx + dz * dz;
+            if (d2 >= .5)
+                return false;
+            if (d2 < 1e-10) {
+                curX = x + 1.01;
+            } else {
+                double push = Math.sqrt(.5 / d2) - 1;
+                curX += dx * push;
+                curZ += dz * push;
+            }
+            return true;
         }
 
         private boolean pushBox(double x0, double y0, double z0, double x1, double y1, double z1) {
@@ -309,6 +341,8 @@ public final class FlightCollider {
                                 continue;
                             if (shape == Shapes.block()) {
                                 hitPass |= pushBox(bx, by, bz, bx + 1.0, by + 1.0, bz + 1.0);
+                            } else if (yieldingStem(bx, by, bz, shape)) {
+                                hitPass |= slidePastStem(bx, by, bz);
                             } else {
                                 var parts = boxes.get(shape);
                                 if (parts == null)

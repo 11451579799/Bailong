@@ -44,7 +44,7 @@ final class DragonContacts {
             double bestD2 = Double.POSITIVE_INFINITY;
             Vec3 ec = eb.getCenter();
             for (DragonPart part : parts) {
-                if (part == null || part.isRemoved())
+                if (!part.isAlive())
                     continue;
                 if (!part.getBoundingBox().intersects(x0, y0, z0, x1, y1, z1))
                     continue;
