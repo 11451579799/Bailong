@@ -36,7 +36,7 @@ public final class BalanceLog implements AutoCloseable {
                 + "taken,absorbed,blocked,shots,apples,steak,shieldWear,source,boss,max,phase,move,clock,"
                 + "stagger,posture,stance,canMount,riding,horns,ward,duel,cue,dx,dy,dz,received,called,"
                 + "answer,rite,neck,head,charged,linked,cut,arrows,headHeight,neckHeight,chestWear,presses,"
-                + "passive,step,lesson,opening,awaitingPass,outcome");
+                + "passive,step,lesson,opening,awaitingPass,wardBreak,outcome");
     }
 
     public void checkKit(ServerPlayer p) {
@@ -111,7 +111,7 @@ public final class BalanceLog implements AutoCloseable {
                 if (pin.isLinked()) linked++;
             }
         out.printf(Locale.ROOT, "%.3f,%.1f,%d,%s,%d,%d,%d,%d,%b,%b,%d,%b,%b,%d,%.2f,%.2f,%.2f,%s,%b,%b,%b,"
-                        + "%.2f,%.2f,%d,%d,%d,%d,%.2f,%.2f,%d,%d,%b,%s,%b,%s,%b,%s%n",
+                        + "%.2f,%.2f,%d,%d,%d,%d,%.2f,%.2f,%d,%d,%b,%s,%b,%s,%b,%s,%s%n",
                 d.getHealth(), d.getMaxHealth(), d.visualPhase(), move == null ? "-" : move, d.clock(),
                 d.staggerTicks(), d.posture(), d.stanceMeter(), d.canMount(p), d.carryingRider(), d.severedHorns(),
                 d.warded(), d.lastStand(), cue, d.getX(), d.getY(), d.getZ(),
@@ -119,7 +119,7 @@ public final class BalanceLog implements AutoCloseable {
                 Math.sqrt(neck), Math.sqrt(head), charged, linked, d.cutChannels(), inv.countItem(Items.ARROW),
                 headHeight, neckHeight, p.getItemBySlot(EquipmentSlot.CHEST).getDamageValue(), presses,
                 d.chain.director.passiveOrbit(), d.chain.step(), d.chain.taughtLure(), d.chain.opening(),
-                d.awaitingDuelPass(), outcome);
+                d.awaitingDuelPass(), d.breachMethod == null ? "-" : d.breachMethod, outcome);
         if (tick == 1 || tick % 100 == 0)
             out.flush();
         if (outcome.isEmpty())

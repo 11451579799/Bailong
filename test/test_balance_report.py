@@ -133,6 +133,20 @@ class BalanceReportTest(unittest.TestCase):
         rows[-1].update(cut='4', shots='1')
         self.assertEqual(summarize('mixed-regular-1', rows, 10)['ward_route'], 'shot')
 
+    def test_ward_strike_keeps_the_reserve_and_disallows_assists(self):
+        rows = fight(8)
+        for r in rows:
+            r.update(wardBreak='-', blocking='false', awaitingPass='false')
+        rows[-2].update(ward='true', boss='114.8', linked='2')
+        rows[-1].update(duel='true', boss='114.8', wardBreak='STRIKE', awaitingPass='true')
+        # A link expiring in the same tick must not override the server's cause.
+        self.assertEqual(summarize('melee-regular-1', rows, 8)['ward_route'], 'strike')
+        for field, value, reason in [('boss', '110', 'protected health'), ('awaitingPass', 'false', 'transition'),
+                                     ('blocking', 'true', 'assistance'), ('shots', '1', 'bow forbidden'),
+                                     ('wardBreak', 'RIDE', 'assistance'), ('wardBreak', '-', 'Unrecognized')]:
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, reason):
+                summarize('melee-regular-1', rows[:-1] + [rows[-1] | {field: value}], 8)
+
     def test_director_is_observed_only_in_instrumented_cases(self):
         rows = fight(20)
         self.assertIsNone(summarize('mixed-regular-1', rows, 20)['intercepts'])
@@ -157,6 +171,27 @@ class BalanceReportTest(unittest.TestCase):
             rows[-1].update(shots='1')
             with self.assertRaisesRegex(ValueError, 'bow forbidden'):
                 summarize(style + '-regular-1', rows, 330)
+
+    def test_far_break_uses_the_original_position_and_excludes_air_and_riders(self):
+        rows = fight(36)
+        self.assertIsNone(summarize('mixed-regular-1', rows, 36)['far_breaks'])
+        for r in rows:
+            r.update(dx='12', dz='3', posture='2', stagger='68')
+        rows[0]['head'] = '1'  # Head passes during the glide.
+        for r in rows[3:16]:
+            r.update(x='11', dx='3', dz='7', stagger='67', head='2', ground='false')
+        rows[15]['ground'] = 'true'
+        rows[16]['posture'] = '0'
+        rows[19].update(riding='true', stagger='67', head='2')
+        rows[20].update(stagger='66', head='1')  # Already mounted during this break.
+        rows[21]['posture'] = '0'
+        rows[22]['dx'] = '11.99'
+        result = summarize('mixed-regular-1', rows, 36)
+        self.assertEqual((result['far_breaks'], result['far_ground']), (2, 1))
+        self.assertEqual((result['far_samples'], result['far_distance']), (1, 5))
+        self.assertIsNone(result['head180_ticks'])
+        rows[15]['ground'] = 'false'
+        self.assertEqual(summarize('mixed-regular-1', rows, 36)['far_ground'], 0)
 
     def test_a_window_is_not_a_mount(self):
         rows = fight(10)

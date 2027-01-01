@@ -25,6 +25,8 @@ def mobile_windows(rows, deltas):
         metrics[kind] = len(group)
         metrics[kind + '_near'] = sum(any(float(r['head']) <= 3 or float(r['neck']) <= 3 for r in rows[a:b])
                                       for a, b in group)
+        metrics[kind + '_head'] = sum(any(float(r['head']) <= 3 for r in rows[a:b]) for a, b in group)
+        metrics[kind + '_head_ticks'] = sum(float(rows[i]['head']) <= 3 for a, b in group for i in range(a, b))
         metrics[kind + '_high'] = sum(all(min(float(r['headHeight']), float(r['neckHeight'])) > 4.3
                                            and float(r['headHeight']) != 100 and float(r['neckHeight']) != 100
                                            for r in rows[a:b]) for a, b in group)
@@ -44,6 +46,35 @@ def intervals(rows, predicate):
             start = None
     if start is not None:
         yield start, len(rows)
+
+
+def distant_breaks(rows):
+    """Keep a fixed player reference. A drive-by or mounted hit is not a ground opening."""
+    if not {'dx', 'dz', 'ground'} <= rows[0].keys():
+        return dict(far_breaks=None, far_ground=None, far_samples=None, far_distance=None)
+    count = ground = 0
+    distances = []
+    for start, end in intervals(rows, lambda r: r['posture'] == '2' and float(r['boss']) > 0):
+        first = rows[start]
+        x, z = float(first['x']), float(first['z'])
+        if math.hypot(float(first['dx']) - x, float(first['dz']) - z) < 12:
+            continue
+        count += 1
+        # The first decrement marks touchdown or the bounded fall timeout.
+        left = int(first['stagger'])
+        ready = next((i for i in range(start, end) if int(rows[i]['stagger']) < left), end)
+        if ready + 12 < end:
+            sample = rows[ready + 12]
+            distances.append(math.hypot(float(sample['dx']) - x, float(sample['dz']) - z))
+        for i in range(start, end):
+            r = rows[i]
+            if r['riding'] == 'true':
+                break
+            if i >= ready and r['ground'] == 'true' and float(r['head']) <= 3:
+                ground += 1
+                break
+    return dict(far_breaks=count, far_ground=ground, far_samples=len(distances),
+                far_distance=round(statistics.median(distances), 3) if distances else None)
 
 
 def motion(rows):
@@ -83,12 +114,20 @@ def director_events(rows):
 
 
 def ward_route(rows, duel):
-    """Infer the actual break from the transition, independent of intended strategy."""
+    """Use the server's cause when recorded, infer from the transition on older runs."""
     if duel is None:
         return None
     if not duel or rows[duel - 1]['ward'] != 'true':
         return 'unknown'
     before, after = rows[duel - 1:duel + 1]
+    if 'wardBreak' in after:
+        route = after['wardBreak'].lower()
+        if route not in ('strike', 'reversal', 'wire', 'shot', 'ride'):
+            raise ValueError(f'Unrecognized ward break {route!r}')
+        if (route == 'strike' and (before['riding'] == 'true' or after['awaitingPass'] != 'true'
+                                  or abs(float(after['boss']) - .14 * float(after['max'])) > .001)):
+            raise ValueError('Ward strike bypassed the transition or consumed protected health')
+        return route
     # LAST_STAND can overwrite the execution or snare cue on this same tick.
     methods = []
     if before['riding'] == 'true' and after['riding'] == 'false':
@@ -195,8 +234,13 @@ def summarize(name, rows, limit):
     damage100 = 100 * float(last['taken']) / net if net else None
     at_ward = next((i for i, r in enumerate(rows) if r['ward'] == 'true'), None)
     assist_only = style not in ('mixed', 'bow', 'ridefirst')
-    if style in NO_BOW and int(last['shots']):
+    # Before wardBreak was recorded, melee/guard could switch to an assisted shot.
+    sword_only = 'wardBreak' in first and style in ('melee', 'guard')
+    if (style in NO_BOW or sword_only) and int(last['shots']):
         raise ValueError(f'{name}: bow forbidden in a strict ward trial')
+    if sword_only and style == 'melee' and (any(r['blocking'] == 'true' or r['riding'] == 'true' for r in rows)
+                                               or route not in (None, 'strike')):
+        raise ValueError(f'{name}: unexpected assistance in sword-only trial')
     if assist_only and int(last['shots']) and (at_ward is None
             or any(int(r['shots']) for r in rows[:at_ward + 300])):
         raise ValueError(f'{name}: unplanned ranged attack before the 15s ward allowance')
@@ -225,6 +269,7 @@ def summarize(name, rows, limit):
                 arrows_left=int(final_inventory['arrows']), arrows_net=192 - int(final_inventory['arrows']),
                 shield_wear=max(int(r['shieldWear']) for r in rows),
                 wall_pct=round(100 * sum(r['wall'] == 'true' for r in rows) / n, 2), coverage=round(coverage, 5),
+                head180_ticks=sum(float(r['head']) <= 3 for r in rows[:3600]) if limit >= 3600 else None,
                 taken180=float(at180['taken']) if limit >= 3600 else None,
                 apples180=int(at180['apples']) if limit >= 3600 else None,
                 steak180=int(at180['steak']) if limit >= 3600 else None,
@@ -243,7 +288,7 @@ def summarize(name, rows, limit):
                 broken_damage=round(sum(d for r, d in zip(rows, deltas) if int(r['stagger']) > 0 or r['posture'] == '2'
                                         and r['outcome'] != 'kill'), 2),
                 bow_damage=round(sum(d for r, d in zip(rows, deltas) if r['received'] == 'arrow'), 2),
-                **periods, **windows, **motion(rows), **director_events(rows))
+                **periods, **windows, **distant_breaks(rows), **motion(rows), **director_events(rows))
 
 
 def compare(cases):
