@@ -1,4 +1,4 @@
-# 白龙 3.1 开发索引
+# 白龙 3.1.1 开发索引
 
 在 `Bailong/Boss` 下运行命令。安装、配置、构建和发布见 [README](README.md)。Java 包以 `dev.jixue` 为根，通用入口是 `src/main/java/dev/jixue/Jixue.java`，客户端入口是 `src/client/java/dev/jixue/client/JixueClient.java`。JUnit 用例在 `src/test/java`，实机驱动在 `src/preview/java`。
 
@@ -24,7 +24,7 @@
 - 镇龙石傀源稿为 `art/Sentinel.blend`。烘焙读取 `art/work/frost_sentinel.bbmodel`，核对 `assets/jixue/textures/entity/frost_sentinel.png`（128×128），输出 `dev/jixue/sentinel.bin`。`SentinelTest` 覆盖五套动画。
 - `python -B tools/dev.py` 调用 `verifyMod`，按 Gradle 输入增量执行。`python -B tools/dev.py full` 强制重跑，依赖已缓存时可加 `--offline`。`tools/check_jar.py` 无损重打包并逐条核对内容，检查入口、资源引用与配色包。预览和发布使用根目录验证通过的 JAR。失败时先看控制台，Gradle 加 `-PverboseTests` 显示测试标准输出。JUnit 报告在 `build/reports/tests/test/index.html`。
 - 服务器碰撞计时在独立 JVM 中运行（`serverFlightTest`），随 `test` 自动执行。只查飞行用 `.\gradlew.bat test --tests '*FlightTest'`，替换类名可选其他 JUnit 用例。只查美术脚本用 `python -B -m unittest discover -s test -p "test_*.py" -v`。仅修改文档用 `python -B tools/dev.py docs`。
-- 使用 JDK 25 运行 `.\gradlew.bat runGameTestServer`，在 `build/gametest` 下启动独立的 NeoForge 测试服务端。`ServerTrial` 检查打包后的指令、祭坛方块实体和白龙生成、更新与查找。测试驱动只打进 `studio.jar`。
+- 使用 JDK 25 运行 `.\gradlew.bat runGameTestServer`，在 `build/gametest` 下启动独立的 NeoForge 测试服务端。`ServerTrial` 检查指令、祭坛、白龙生成与更新，并验证 16 个受击部位的攻击编号、独立更新计数和退场清理。测试驱动只打进 `studio.jar`。
 
 ## 隔离预览
 
@@ -72,14 +72,15 @@ python -B tools/preview.py --fresh --body-trace tools/preview/field.txt
 | `epic.txt` | 震退、野外掩体、消融、天门失守与龙坠 | `--fresh` |
 | `climb.txt` | 双幕转场、破界、登龙、终结、触地雪浪、抽筋/送别与存读 | `--fresh`、FFmpeg |
 | `ravine.txt` | 沟壑与石台净空、落地遗体位置 | `--fresh` |
-| `return.txt` | 低空与贴身击杀后的主台落点及脊柱支撑 | `--fresh` |
+| `return.txt` | 石塔外、玩家近身与竹林旁击杀后的落点和脊柱支撑 | `--fresh` |
 | `duel.txt` | 祭坛四幕战斗、神器采集与战后遗体检查 | `--fresh`、FFmpeg（`--timing-only` 测帧间隔，跳过录屏） |
 | `field.txt` | 野外四幕战斗 | `--fresh`、FFmpeg（可用 `--timing-only` 跳过录屏） |
 | `grove.txt` | 天然竹海遗坛四碑、补给、唤醒与退场 | `--fresh` |
 | `ruins.txt` | 实体遗址生成、碰撞、双碑供能与地形保留 | `--fresh`、FFmpeg |
 | `arrival.txt` | 遗坛仪式、白龙降临与落地冲击 | `--fresh`、FFmpeg（可用 `--timing-only`） |
 | `rise.txt` | 遗址生成顺序帧间隔对比（旧-新-新-旧） | `--fresh --timing-only` |
-| `freezing.txt` | 皮革护甲免疫、霜雷引爆、遗风、霜棱连锁开裂与退冰 | `--fresh` |
+| `breach.txt` | 龙身撞墙、保护事件取消破坏与放置、同刻重复拦截检查 | `--fresh` |
+| `freezing.txt` | 竹林碰撞、皮甲免疫、霜雷引爆、遗风、霜棱开裂与退冰、台阶冰脊 | `--fresh` |
 
 ## 多打法平衡验证
 
