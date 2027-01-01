@@ -99,16 +99,19 @@ final class MotionTrack {
         }
     }
 
-    /** TRK2 stores two clips by column. Keep just the current row and its first differences. */
+    /** Two column-major clips. TRK3 also folds signed differences. Keep just the current row and its first differences. */
     static final class Decoder {
+        private final boolean folded;
         private final byte[] planes;
         private final int[] bits, delta;
         private final int frames, words;
         private int row;
 
         Decoder(DataInputStream in, int frames, int columns) throws IOException {
-            if (in.readInt() != 0x54524b32)
-                throw new IOException("Expected TRK2 in flight.bin");
+            int format = in.readInt();
+            if (format != 0x54524b32 && format != 0x54524b33)
+                throw new IOException("Expected TRK2 or TRK3 in flight.bin");
+            folded = format == 0x54524b33;
             this.frames = frames;
             words = 2 * frames * columns;
             planes = new byte[words * 4];
@@ -123,6 +126,8 @@ final class MotionTrack {
             for (int i = 0; i < bits.length; i++, k += frames) {
                 int code = (planes[k] & 255) << 24 | (planes[k + words] & 255) << 16
                         | (planes[k + 2 * words] & 255) << 8 | (planes[k + 3 * words] & 255);
+                if (folded)
+                    code = (code >>> 1) ^ -(code & 1);
                 if (frame == 0) {
                     bits[i] = code;
                     delta[i] = 0;

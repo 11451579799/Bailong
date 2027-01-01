@@ -24,8 +24,10 @@ def encode_tracks(data, offset, clips, frames, columns):
                 next_delta = (value - previous) & 0xffffffff
                 encoded.append((next_delta - delta) & 0xffffffff)
                 previous, delta = value, next_delta
-    packed = struct.pack(f'>{count}I', *encoded)
-    return data[:offset] + b'TRK2' + b''.join(packed[i::4] for i in range(4)) + data[end:]
+    # ZigZag makes both signs of small second differences share zero upper bytes.
+    folded = (((v << 1) ^ -(v >> 31)) & 0xffffffff for v in encoded)
+    packed = struct.pack(f'>{count}I', *folded)
+    return data[:offset] + b'TRK3' + b''.join(packed[i::4] for i in range(4)) + data[end:]
 
 
 def flight(data):

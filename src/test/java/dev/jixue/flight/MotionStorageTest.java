@@ -36,9 +36,33 @@ final class MotionStorageTest {
     }
 
     @Test
+    void bothFormatsResetDeltaBetweenClips() throws IOException {
+        for (byte version : new byte[]{'2', '3'}) {
+            byte[] data = new byte[20];
+            data[0] = 'T';
+            data[1] = 'R';
+            data[2] = 'K';
+            data[3] = version;
+            // Two frames per clip. First delta is -1, second is +1.
+            if (version == '2')
+                for (int i = 5; i < data.length; i += 4) data[i] = -1;
+            else
+                data[17] = 1;
+            data[19] = (byte) (version == '2' ? 1 : 2);
+            var decoder = new MotionTrack.Decoder(new DataInputStream(new ByteArrayInputStream(data)), 2, 1);
+            for (int bits : new int[]{0, -1, 0, 1}) {
+                decoder.nextFrame();
+                if (Float.floatToRawIntBits(decoder.value(0)) != bits)
+                    fail("Corrupted signed delta");
+            }
+        }
+    }
+
+    @Test
     void rejectInvalidMagicAndTruncation() {
         reject(new byte[4]);
         reject(new byte[]{'T', 'R', 'K', '2', 1});
+        reject(new byte[]{'T', 'R', 'K', '3', 1});
     }
 
     private static void reject(byte[] invalid) {
