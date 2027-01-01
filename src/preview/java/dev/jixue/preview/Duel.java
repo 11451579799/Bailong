@@ -32,6 +32,7 @@ import net.minecraft.world.phys.Vec3;
 final class Duel {
     // Keep the unaggregated timeline; write it only after the fight to avoid measuring file I/O.
     private static final long[] frameTimes = new long[240000];
+    private static final long[] presents = Studio.TIMING ? new long[frameTimes.length] : null;
     private static final int[] frameTicks = new int[frameTimes.length];
     private static volatile int currentTick;
     private static int samples;
@@ -100,6 +101,10 @@ final class Duel {
         HudElementRegistry.attachElementAfter(VanillaHudElements.BOSS_BAR, Jixue.id("preview_timer"), g -> {
             if (lastFrame != 0 && samples < frameTimes.length) {
                 long now = System.nanoTime();
+                if (Studio.TIMING) {
+                    presents[samples] = Studio.presentNanos;
+                    Studio.presentNanos = 0;
+                }
                 frameTicks[samples] = currentTick;
                 frameTimes[samples++] = now - lastFrame;
                 lastFrame = now;
@@ -156,11 +161,11 @@ final class Duel {
         if (samples == frameTimes.length || tickSamples == tickTimes.length)
             throw new IllegalStateException("Timing buffer full");
         try (var file = new java.io.BufferedWriter(new java.io.FileWriter(name + "-timing.csv"))) {
-            file.write("tick,frame_ns,server_ns\n");
+            file.write("tick,frame_ns,server_ns,present_ns\n");
             for (int i = 0; i < samples; ++i)
-                file.write(frameTicks[i] + "," + frameTimes[i] + ",\n");
+                file.write(frameTicks[i] + "," + frameTimes[i] + ",," + presents[i] + "\n");
             for (int i = 0; i < tickSamples; ++i)
-                file.write(tickIds[i] + ",," + tickTimes[i] + "\n");
+                file.write(tickIds[i] + ",," + tickTimes[i] + ",\n");
         }
     }
     private WhiteDragon boss;
@@ -236,7 +241,7 @@ final class Duel {
             throw new IllegalArgumentException("Use a fresh preview world for recording");
         var server = mc.getSingleplayerServer();
         int rate = mode == Shot.DUEL ? 15 : 25;
-        boolean measure = mode == Shot.DUEL && Boolean.getBoolean("jixue.preview.timingOnly");
+        boolean measure = mode == Shot.DUEL && Studio.TIMING;
         var sinew = mode == Shot.SINEW ? SinewTrial.start(mc) : null;
         var ice = mode == Shot.ICE || mode == Shot.BLOOM ? new dev.jixue.entity.IceTrial(mode == Shot.BLOOM) : null;
         var initiative = mode == Shot.INITIATIVE ? new InitiativeTrial(ALTAR)
@@ -278,6 +283,7 @@ final class Duel {
                     bodyTrial = this;
                 }
                 samples = 0;
+                Studio.presentNanos = 0;
                 lastFrame = System.nanoTime();
             }).get();
             long start = System.nanoTime();

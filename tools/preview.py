@@ -1,5 +1,6 @@
 """Run multiple trusted local command plans in a single isolated Fabric world."""
 import argparse
+import csv
 import os
 from pathlib import Path
 import re
@@ -22,6 +23,15 @@ WAIT 1100
 PIC boss
 execute as @p at @s run jixue dismiss
 """
+
+def check_shader(output, expected):
+    """Iris may reload resources. Check the final announcement, including the full filename."""
+    packs = re.findall(r"^(?:.*?\]: )?Using shaderpack: (.+)$", output, re.MULTILINE)
+    actual = packs[-1].strip() if packs else None
+    if actual != expected:
+        sys.exit(f"Requested shader did not load: expected {expected!r}, last reported {actual!r}")
+    print("Shader", actual)
+
 
 def check_effects(frames):
     """Sample the lower (mod) row. The upper vanilla control varies by shader."""
@@ -112,7 +122,7 @@ def main():
             shutil.copyfile(source_pack, game/"shaderpacks"/pack)
         (game/"config"/"iris.properties").write_text(f"enableShaders=true\nshaderPack={pack.name}\n", encoding="utf8")
     run = str(time.time_ns())
-    frames, commands = [], []
+    frames, commands, timings = [], [], []
     for plan in plans:
         for raw in plan.splitlines():
             line = raw.strip()
@@ -129,8 +139,12 @@ def main():
                     parser.error("Recording requires ffmpeg on PATH")
                 name = run + "-" + name
                 line = mode + " " + name
-                if measure:
-                    print("Timing", game/(name + ".csv"), flush=True)
+                if measure and args.body_trace:
+                    # DUEL writes a body trace instead of frame timings in this mode.
+                    print("Body trace enabled, skipping performance summary", flush=True)
+                elif measure:
+                    timings.append(game/(name + ("-timing.csv" if mode == "DUEL" else ".csv")))
+                    print("Timing", timings[-1], flush=True)
                 else:
                     print("Recording", game/(name + ".mp4"), flush=True)
                 if mode == "REVEAL":
@@ -206,6 +220,8 @@ lang:zh_cn
         errors = [line for line in output.splitlines() if "[JixuePreview/" in line and "[STDERR]" in line]
         print("\n".join(errors[:15] or output.splitlines()[-15:]))
         sys.exit(f"Preview failed (exit {proc.returncode}). See {log}")
+    if args.shader:
+        check_shader(output, pack.name)
     if arrival and not args.timing_only and (match := re.search(r"SUMMON_PASS audio=(\d+)", output)) and int(match[1]) > 0:
         import struct
         with wav.open("rb") as audio:
@@ -222,8 +238,6 @@ lang:zh_cn
             print(line.split("]: ")[-1])
     print("World", "reused" if "JIXUE_WORLD_REUSE" in output else "created")
     if "EFFECTS ON" in commands:
-        if args.shader and f"Using shaderpack: {pack.name}" not in output:
-            sys.exit("Requested shader did not load")
         check_effects({frame.stem.split("-")[-1]: frame for frame in frames})
     for frame in frames:
         with Image.open(frame) as im:
@@ -235,6 +249,13 @@ lang:zh_cn
                 frame = frame.with_stem(frame.stem+"-crop")
                 im.crop((x,y,x+w,y+h)).save(frame)
         print(frame)
+    if timings:
+        from tools.timing_report import report
+        for path in timings:
+            try:
+                print(report(path))
+            except (OSError, ValueError, csv.Error) as error:
+                sys.exit(f"Cannot summarize {path}: {error}")
 
 if __name__ == "__main__":
     main()

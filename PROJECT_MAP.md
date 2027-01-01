@@ -6,10 +6,10 @@
 
 | 任务 | 包与入口 | 相关测试 |
 | --- | --- | --- |
-| 四幕流程、14% 结界与首轮冲锋 | `combat` 的 `Battle`、`CombatDirector`、`AttackCycle`、`MoveSpec`、`CombatMechanics`，`entity` 的 `WhiteDragon`、`DragonSteering`、`DragonManeuvers`、`FrostDome`、`StormEye` | `BattleTest`、`DirectorTest`、`AttackTest`、`CombatMechanicsTest` |
+| 四幕流程、14% 结界与首轮冲锋 | `combat` 的 `Battle`、`Battle.Move`（招式 ID、时序与预警）、`CombatDirector`、`AttackCycle`、`CombatMechanics`，`entity` 的 `WhiteDragon`（实体与决策）、`DragonRite`（入场与阶段转换）、`AttackExecutor`（逐刻调度、前摇、命中和中断）、`DragonSteering`、`DragonManeuvers`、`FrostDome`、`StormEye` | `BattleTest`、`DirectorTest`、`AttackTest`、`CombatMechanicsTest` |
 | 部位伤害、破势与掉落 | `entity` 的 `DragonDamage`、`StrikeResolution`、`DragonLoot`、`DragonRemains`，`combat/StrikeZone` | `AttackTest`、`LandingTest` |
 | 配置与地形保护 | `config/BossConfig`、`entity/DragonTerrain`、`world/RuinCourt` | `BossConfigTest`、`TerrainTest` |
-| 飞行、骨骼、碰撞与登背 | `flight` 的 `Flight`、`FlightSolver`、`FlightContacts`、`FlightCollider`、`BodyFlow`、`PursuitPath`、`MotionTrack`、`RenderPose`，`entity` 的 `DragonPart`、`SpineRiding`、`CourtLanding` | `FlightTest`、`MotionStorageTest`、`LandingTest` |
+| 飞行、骨骼、碰撞与登背 | `flight` 的 `Flight`、`FlightSolver`（整刻采样夹具见测试 FlightTrial）、`FlightContacts`、`FlightCollider`、`BodyFlow`、`PursuitPath`、`MotionTrack`、`RenderPose`，`entity` 的 `DragonPart`、`SpineRiding`、`CourtLanding` | `FlightTest`、`MotionStorageTest`、`LandingTest` |
 | 战斗同步与提示 | `network` 的 `CombatFrame`、`CombatSync`、`RideSignal`、`StormSignal`，`combat/Presentation`、`client/BossHud`、`client/CameraImpulse` | `CombatSyncTest`、`PresentationTest` |
 | 预警、风暴与冰场 | `combat` 的 `Telegraph`、`FrostPattern`、`StormBanks`，`client` 的 `BossAtmosphere`、`StormHorizon`、`StormClouds`、`FrostArt`、`FrostGeometry`、`VoxelDraw` | `FrostPatternTest`、`SpectacleTest` |
 | 竹海遗坛、遗址与石门 | `world` 的 `SanctumStructure`、`CloudseaSanctum`、`BambooGrove`、`RuinLayout`、`RuinCourt`、`FrostPass`、`WindEye`，`entity/FrostSentinel` | `RuinLayoutTest`、`SentinelTest` |
@@ -20,10 +20,10 @@
 ## 资源与验证
 
 - `src/main/resources` 存放 Fabric 元数据、Mixin 配置、`assets/jixue` 下的语言、音效和贴图，以及 `data` 下的配方、标签与世界生成数据。
-- `build.gradle` 调用 `art/src/bake.py` 分别烘焙配色、动作和精灵图。配色见 `dragon_colors.py` 与 `materials/`，动作见 `flight_storage.py` 与 `sentinel.py`，物品与环境见 `sprites.py`、`ruins.py` 和 `storm.py`，均在 `art/src/` 下。
+- `build.gradle` 调用 `art/src/bake.py` 分别烘焙配色、动作和精灵图。配色见 `dragon_colors.py` 与 `materials/`，动作轨道用 TRK3（二阶差分、ZigZag、字节分平面），兼容读取 TRK2。编码见 `flight_storage.py` 与 `sentinel.py`，物品与环境见 `sprites.py`、`ruins.py` 和 `storm.py`，均在 `art/src/` 下。
 - 镇龙石傀源稿为 `art/Sentinel.blend`。烘焙读取 `art/work/frost_sentinel.bbmodel`，核对 `assets/jixue/textures/entity/frost_sentinel.png`（128×128），输出 `dev/jixue/sentinel.bin`。`SentinelTest` 覆盖五套动画。
-- `python -B tools/dev.py` 调用 `verifyMod`，按 Gradle 输入增量执行。`python -B tools/dev.py full` 强制重跑，依赖已缓存时可加 `--offline`。`tools/check_jar.py` 检查入口、资源引用与配色包。失败时先看控制台，JUnit 报告在 `build/reports/tests/test/index.html`。
-- 只查飞行用 `.\gradlew.bat test --tests '*FlightTest'`，替换类名可选其他 JUnit 用例。只查美术脚本用 `python -B -m unittest discover -s test -p "test_*.py" -v`。仅修改文档用 `python -B tools/dev.py docs`。
+- `python -B tools/dev.py` 调用 `verifyMod`，按 Gradle 输入增量执行。`python -B tools/dev.py full` 强制重跑，依赖已缓存时可加 `--offline`。`tools/check_jar.py` 无损重打包并逐条核对内容，检查入口、资源引用与配色包。预览和发布使用根目录验证通过的 JAR。失败时先看控制台，Gradle 加 `-PverboseTests` 显示测试标准输出。JUnit 报告在 `build/reports/tests/test/index.html`。
+- 服务器碰撞计时在独立 JVM 中运行（`serverFlightTest`），随 `test` 自动执行。只查飞行用 `.\gradlew.bat test --tests '*FlightTest'`，替换类名可选其他 JUnit 用例。只查美术脚本用 `python -B -m unittest discover -s test -p "test_*.py" -v`。仅修改文档用 `python -B tools/dev.py docs`。
 
 ## 隔离预览
 
@@ -45,7 +45,7 @@ python -B tools/preview.py --fresh --body-trace tools/preview/field.txt
 ```
 
 - **帧时间**　`DUEL` 和 `ASCENT` 支持 `--timing-only` 跳过视频录制。测性能时关闭 `--body-trace`。只需帧时间可省略 `--profile`，定位长帧时再用它保存 JFR。
-- **战斗数据**　`DUEL` 计时输出的 `*-timing.csv` 中，用非空的 `frame_ns` 换算毫秒并计算 P99.5，单独统计 `server_ns`。按 `tick` 对照 `*-motion.csv` 中的招式与位置。比较两个版本时保持光影、分辨率、视距和采样窗口一致，单列最大帧时间及超过目标预算的帧数。
+- **战斗数据**　`DUEL` 计时输出的 `*-timing.csv` 中，用非空的 `frame_ns` 换算毫秒并计算 P99.5，单独统计 `server_ns`。预览包在同一帧间隔内累加 `GpuSurface.present()` 调用耗时为 `present_ns`，它已包含在 `frame_ns` 中。相减只代表呈现调用之外的耗时，不能直接当成模组耗时。按 `tick` 对照 `*-motion.csv` 中的招式与位置。比较两个版本时保持光影、分辨率、视距和采样窗口一致，单列最大帧时间及超过目标预算的帧数。
 - **1% low**　将帧时间从长到短排序，取最慢的 1% 帧（帧数向上取整），用 1000 除以这些帧的平均毫秒数得到 FPS。
 - **动作回放**　`Studio` 分派计划，`Duel`、`DuelTrace` 和 `BodyTrace` 负责战斗跟拍与采样。需要区分渲染路径时，可向预览 JVM 传入 `-Djixue.disableGpuRig=true` 或 `-Djixue.disableFaceCulling=true`，每次只改变一项。
 - **验收**　检查隔离目录的 `preview.log`。确认出现 `JIXUE_PREVIEW_PASS`，光影测试还要确认 `Using shaderpack` 与指定包一致。另行查看目标画面，计时文件生成后仍可能有战后检查失败。
@@ -84,18 +84,20 @@ python -B tools/preview.py --fresh --body-trace tools/preview/field.txt
 
 日常对照用 `python -B tools/balance.py --fast --styles mixed guard orbitguard --seconds 180`。按改动替换相关打法，保留混合对照。短局只看前三分钟的进度和代价。遇到收益反转、返场或破界问题，再对相关打法使用 `--seconds 600` 复查整场。复盘已有数据直接使用统计脚本。
 
-运行前需有本机 Fabric 实例和离线构建缓存。每局由 [Fabric Client Game Test](https://github.com/FabricMC/fabric-docs/blob/main/reference/latest/src/gametest/java/com/example/docs/ExampleModClientGameTest.java) 新建独立世界，定位种子 8412 的天然遗坛。`BalancePlayer` 根据客户端视野、提示和已知场地操作，`BalanceLog` 在服务器逐刻记录。`--seeds 41 72` 控制玩家误差和起始绕行方向，白龙保留游戏随机性。`--profiles regular practiced slow` 分别模拟 5、3、8 刻反应延迟。每局从白龙生成开始计时，结界持续 15 秒后允许补弓射眼，单列 `assisted`。实际破界方式 `ward_route` 从破界前后的接雷、离背、断链和切断雷路事件推断，证据不足或冲突记为 `unknown`。
+运行前需有本机 Fabric 实例和离线构建缓存。每局由 [Fabric Client Game Test](https://github.com/FabricMC/fabric-docs/blob/main/reference/latest/src/gametest/java/com/example/docs/ExampleModClientGameTest.java) 新建独立世界，定位种子 8412 的天然遗坛。`BalancePlayer` 根据客户端视野、提示和已知场地操作，`BalanceLog` 在服务器逐刻记录。`--seeds 41 72` 控制玩家误差和起始绕行方向，白龙保留游戏随机性。`--profiles regular practiced slow` 分别模拟 5、3、8 刻反应延迟。每局从白龙生成开始计时，`melee`、`guard` 和三个禁弓专项全程不补弓。其余允许补弓的近战打法在结界持续 15 秒后可射眼，单列 `assisted`。实际破界方式 `ward_route` 由服务器记录，`strike` 代表近战击首。老日志仍按接雷、离背、断链和切断雷路事件推断，证据不足或冲突记为 `unknown`。
 
-用 `--styles` 选取打法。`orbit` 绕行等窗口，`orbitcall` 加入冷却结束后叫阵，`melee` 主动追击，`guard` 盾反近战，`bow` 纯弓，`ride` 叫阵或盾反后优先登背，`pylon` 鸣碑、借碑登龙与连碑。`mixed` 混合打法会优先攻击倒地且可接近的龙眼，`ridefirst` 只把这个选择改为优先登背。
+用 `--styles` 选取打法。`orbit` 绕行等窗口，`orbitcall` 加入冷却结束后叫阵，`melee` 只用剑主动追击，`guard` 盾反近战，`bow` 纯弓，`ride` 叫阵或盾反后优先登背，`pylon` 鸣碑、借碑登龙与连碑。`mixed` 混合打法会优先攻击倒地且可接近的龙眼，`ridefirst` 只把这个选择改为优先登背。
 
 专项按需加入。`orbitsteady` 固定绕行方向，`orbitbait` 再加叫阵，`orbitguard` 还会在冲锋时举盾并优先打可接近的倒地龙眼。`phaseorbit` 先用盾反近战打到第二幕，再切为同向绕行叫阵，单列分析。日志的 `passive` 和 `step` 来自服务端选招逻辑，只供复盘，`INTERCEPT` 也可能来自其他连段。`net_turns` 为有方向的净圈数，`path_turns` 将往返转角都计入。
 
-`guardclimb`、`guardbolt`、`guardwire` 都用盾反近战开局，到结界后分别尝试登背、借雷双返、连碑截龙。三种打法全程禁弓。和 `guard`、`mixed` 同组运行可对照补弓及直接射眼的消耗与耗时。
+`guardclimb`、`guardbolt`、`guardwire` 都用盾反近战开局，到结界后分别尝试登背、借雷双返、连碑截龙。三种打法全程禁弓，结界期间关闭普通追击，保留各自的专项操作。和 `melee`、`guard`、`mixed` 同组运行可对照击首与射眼的消耗和耗时。
 
 `--fast` 使用原版刻冲刺和 Fabric 客户端测试的同步机制，每轮推进一个 50 毫秒游戏刻，每 8 刻绘制一次，仍逐刻检测准星、按键和服务器结算。加速局要求输入全覆盖，时长和冷却按游戏刻计算。加速与原速分开统计。
 
 进程退出后可用 `python -B tools/balance.py --resume build/balance/<批次>` 续跑。它沿用原时钟与时限，校验模组和测试包、对局终态与采样完整性，仅重跑缺失或不完整的局，原始数据保留在原目录。更改测试代码后需单独建立新批次。
 
 结果在 `build/balance/<批次>/`。`manifest.json` 记录测试条件和 JAR 摘要，每局一个 CSV。`python -B tools/balance_report.py <批次目录> [其他批次目录...]` 合并同版本、同时限的不同对局，在首个目录输出 `summary.csv`。死亡和击杀后保留终局血量到统一时限，`mean_progress` 是全程平均削血百分比，`taken` 是扣除吸收后的实际承伤。登龙距离只表示接近，仍需准星点中才可能上背。
+
+`head180_ticks` 统计前 180 秒玩家眼睛距龙吻或头骨碰撞箱不超过 3 格的刻数。起始水平距离至少 12 格的破势计入 `far_breaks`。失衡倒计时开始减少后、首次登背前，玩家曾在地面进入上述范围的次数记为 `far_ground`。在倒计时首次减少后的第 12 刻，取龙身中心距破势瞬间玩家位置的水平距离，`far_samples` 和 `far_distance` 分别记录有效样本数和单局中位数。旧日志缺少坐标时留空。
 
 `pace180` 比较同水平、同输入种子的前 180 秒削血量与混合打法的比值。`orbit_flag` 标出进度至少为混合打法 90%、承伤低且仍存活、苹果牛排和净耗箭数均不更多且至少一项更少的绕圈局。`slow_flag` 标出进度不超过 75% 且没有上述承伤或消耗优势的主动打法局。两者仅用于筛查，还需复核通关、破界方式和操作量。

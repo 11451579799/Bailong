@@ -13,6 +13,21 @@ import org.spongepowered.asm.mixin.injection.callback.CallbackInfo;
 @Mixin(Minecraft.class)
 public abstract class BalanceFramesMixin {
     @Unique private int jixue$frames;
+    @Unique private long jixue$presentStart;
+    @Unique private static final String JIXUE_PRESENT = "Lcom/mojang/renderpearl/api/device/GpuSurface;present()V";
+
+    @Inject(method = "renderFrame", at = @At(value = "INVOKE", target = JIXUE_PRESENT))
+    private void jixue$beginPresent(boolean tick, CallbackInfo ci) {
+        if (Studio.TIMING)
+            jixue$presentStart = System.nanoTime();
+    }
+
+    @Inject(method = "renderFrame", at = @At(value = "INVOKE", target = JIXUE_PRESENT, shift = At.Shift.AFTER))
+    private void jixue$endPresent(boolean tick, CallbackInfo ci) {
+        if (Studio.TIMING)
+            Studio.presentNanos += System.nanoTime() - jixue$presentStart;
+    }
+
     @Shadow private void pick(float partialTick) { throw new AssertionError(); }
 
     @Inject(method = "renderFrame", at = @At("HEAD"), cancellable = true)

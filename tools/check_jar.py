@@ -4,7 +4,8 @@ from io import BytesIO
 import json
 from pathlib import Path
 from struct import unpack_from
-from zipfile import ZipFile
+from zipfile import ZipFile, ZIP_DEFLATED
+from copy import copy
 
 from PIL import Image
 
@@ -166,7 +167,25 @@ def check_jar(path):
         print(f'Checked {path.name}, {len(models)} models')
 
 
+def pack(source, target):
+    # A seekable output avoids per-entry data descriptors. Keep the JAR manifest first.
+    require(source.resolve() != target.resolve(), 'Pack into a separate file')
+    with ZipFile(source) as src, ZipFile(target, 'w') as dst:
+        for entry in src.infolist():
+            # Level 8 keeps more of the shared JSON model structure in this asset set.
+            level = 8 if entry.filename.endswith('.json') else 9
+            dst.writestr(copy(entry), src.read(entry), ZIP_DEFLATED, compresslevel=level)
+    with ZipFile(source) as src, ZipFile(target) as dst:
+        require(src.namelist() == dst.namelist(), 'JAR entry order changed')
+        for name in src.namelist():
+            require(src.read(name) == dst.read(name), f'Packing changed {name}')
+
+
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('jar', type=Path)
-    check_jar(parser.parse_args().jar)
+    parser.add_argument('--pack', type=Path)
+    args = parser.parse_args()
+    if args.pack:
+        pack(args.jar, args.pack)
+    check_jar(args.pack or args.jar)

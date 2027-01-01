@@ -107,21 +107,39 @@ tasks.register('balanceRuntime', Sync) {
     into layout.buildDirectory.dir('studio/balance')
 }
 
+def serverBenchmark = 'dev/jixue/flight/ServerFlightTest.class'
+tasks.register('serverFlightTest', Test) {
+    testClassesDirs = sourceSets.test.output.classesDirs
+    classpath = sourceSets.test.runtimeClasspath
+    include serverBenchmark
+}
+
 test {
+    exclude serverBenchmark
+    dependsOn 'serverFlightTest'
+}
+
+tasks.withType(Test).configureEach {
     useJUnitPlatform()
     maxHeapSize = '2g'
     inputs.file('art/work/flight.bin')
     testLogging {
         events 'failed'
         exceptionFormat = 'full'
-        showStandardStreams = true
+        showStandardStreams = project.hasProperty('verboseTests')
     }
 }
 
 tasks.register('artTest', Exec) {
-    inputs.files(art, 'art/work/dragon.json', 'art/work/uv.json', 'tools/balance.py', 'tools/balance_report.py',
-            fileTree('test') { include 'test_*.py' })
     inputs.property('runtime', artRuntime)
+    def stamp = layout.buildDirectory.file('verification/artTest.ok')
+    outputs.file(stamp)
+    doLast { stamp.get().asFile.text = 'ok\n' }
+    inputs.files(art, 'art/work/dragon.json', 'art/work/uv.json', 'PROJECT_MAP.md', fileTree('tools') { include '*.py' },
+            fileTree('src/main/java/dev/jixue/world') { include '*Block.java' },
+            'src/main/resources/data/jixue/tags/block/ruin_blocks.json',
+            fileTree('src/main/resources/assets/jixue/textures/block') { include 'ruin_*.png' },
+            fileTree('test') { include 'test_*.py' })
     commandLine python, '-B', '-m', 'unittest', 'discover', '-s', 'test', '-p', 'test_*.py'
 }
 
@@ -142,9 +160,13 @@ tasks.register('checkDocs') {
     }
 }
 
+def packedJar = layout.buildDirectory.file("verified/${jar.archiveFileName.get()}")
 tasks.register('checkJar', Exec) {
-    dependsOn jar
-    commandLine python, '-B', '-m', 'tools.check_jar', jar.archiveFile.get().asFile
+    inputs.property('runtime', artRuntime)
+    outputs.file(packedJar)
+    inputs.files(jar.archiveFile, dragon, 'tools/check_jar.py', art, 'art/work/flight.bin',
+            'src/main/resources', 'src/test/java', 'src/preview/java')
+    commandLine python, '-B', '-m', 'tools.check_jar', jar.archiveFile.get().asFile, '--pack', packedJar.get().asFile
 }
 
 check.dependsOn 'artTest', 'checkDocs', 'checkJar', 'previewJar'
@@ -153,11 +175,11 @@ check.dependsOn 'artTest', 'checkDocs', 'checkJar', 'previewJar'
 tasks.register('verifyMod') {
     dependsOn check
     def output = layout.projectDirectory.file(jar.archiveFileName.get())
-    inputs.file(jar.archiveFile)
+    inputs.file(packedJar)
     outputs.file(output)
     doLast {
         def staging = file("build/${output.asFile.name}.tmp").toPath()
-        Files.copy(jar.archiveFile.get().asFile.toPath(), staging, StandardCopyOption.REPLACE_EXISTING)
+        Files.copy(packedJar.get().asFile.toPath(), staging, StandardCopyOption.REPLACE_EXISTING)
         Files.move(staging, output.asFile.toPath(), StandardCopyOption.REPLACE_EXISTING)
     }
 }
