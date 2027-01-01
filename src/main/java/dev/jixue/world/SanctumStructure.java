@@ -5,8 +5,7 @@ import dev.jixue.Jixue;
 import dev.jixue.config.BossConfig;
 import java.util.Optional;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.Registry;
-import net.minecraft.core.registries.BuiltInRegistries;
+import net.minecraft.core.registries.Registries;
 import net.minecraft.nbt.CompoundTag;
 import net.minecraft.util.RandomSource;
 import net.minecraft.world.level.ChunkPos;
@@ -17,16 +16,17 @@ import net.minecraft.world.level.levelgen.Heightmap;
 import net.minecraft.world.level.levelgen.structure.*;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceSerializationContext;
 import net.minecraft.world.level.levelgen.structure.pieces.StructurePieceType;
+import net.neoforged.neoforge.registries.RegisterEvent;
 
 public final class SanctumStructure extends Structure {
     private static final MapCodec<SanctumStructure> CODEC = simpleCodec(SanctumStructure::new);
     private static final StructureType<SanctumStructure> TYPE = () -> CODEC;
     private static final StructurePieceType PIECE = (context, tag) -> new Terrace(tag);
 
-    public static void bootstrap() {
+    public static void register(RegisterEvent event) {
         var id = Jixue.id("cloudsea_sanctum");
-        Registry.register(BuiltInRegistries.STRUCTURE_TYPE, id, TYPE);
-        Registry.register(BuiltInRegistries.STRUCTURE_PIECE, id, PIECE);
+        event.register(Registries.STRUCTURE_TYPE, id, () -> TYPE);
+        event.register(Registries.STRUCTURE_PIECE, id, () -> PIECE);
     }
 
     private SanctumStructure(StructureSettings settings) {

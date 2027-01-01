@@ -1,4 +1,4 @@
-"""Run multiple trusted local command plans in a single isolated Fabric world."""
+"""Run multiple trusted local command plans in a single isolated NeoForge world."""
 import argparse
 import csv
 import os
@@ -84,13 +84,13 @@ def main():
     args = parser.parse_args()
     plans = [p.read_text("utf-8-sig") for p in args.plans] or [DEFAULT]
     from tools.dev import gradle
-    from tools.preview_runtime import INSTANCE, client_command, mod_jar
+    from tools.preview_runtime import INSTANCE, mod_jar, run_client
     from PIL import Image
     if status := gradle("verifyMod"):
         sys.exit(status)
     if args.sr and not args.shader:
         parser.error("--sr requires --shader")
-    game = ROOT / "build" / ("preview-sr" if args.sr else "preview-iris" if args.shader else "preview")
+    game = ROOT / "build" / ("preview-neo-sr" if args.sr else "preview-neo-iris" if args.shader else "preview-neo")
     mods = game / "mods"
     mods.mkdir(parents=True, exist_ok=True)
     if args.shader:
@@ -100,9 +100,9 @@ def main():
                 source_pack.is_file() and pack.suffix.lower() == ".zip" or (source_pack/"shaders").is_dir()):
             parser.error("--shader requires an installed shader ZIP or folder")
         for mod in (("sodium", "iris", "super_resolution") if args.sr else ("sodium", "iris")):
-            jars = list((INSTANCE/"mods").glob(f"*{mod}-fabric-*.jar"))
+            jars = list((INSTANCE/"mods").glob(f"*{mod}*neoforge*.jar"))
             if len(jars) != 1:
-                parser.error(f"Expected one installed {mod} JAR")
+                parser.error(f"Expected one installed NeoForge {mod} JAR in {INSTANCE / 'mods'}")
             shutil.copyfile(jars[0], mods/(mod+".jar"))
         (game/"shaderpacks").mkdir(exist_ok=True)
         (game/"config").mkdir(exist_ok=True)
@@ -161,12 +161,10 @@ def main():
             commands.append(line)
     if not frames:
         parser.error("Provide at least one PIC name for visual verification")
-    shutil.copyfile(ROOT / "build/studio/studio.jar", mods / "studio.jar")
-    shutil.copyfile(mod_jar(), mods / "jixue.jar")
-    api = list((INSTANCE / "mods").glob("fabric-api-*.jar"))
-    if len(api) != 1:
-        parser.error(f"Expected one installed Fabric API JAR under {INSTANCE / 'mods'}")
-    shutil.copyfile(api[0], mods / "fabric-api.jar")
+    fixture = game / "fixture"
+    fixture.mkdir(exist_ok=True)
+    shutil.copyfile(ROOT / "build/studio/studio.jar", fixture / "studio.jar")
+    shutil.copyfile(mod_jar(), fixture / "jixue.jar")
     (game/"plan.txt").write_text("\n".join(commands), encoding="utf8")
     mix = any(c.startswith("MIX ") for c in commands)
     arrival = next((c.split()[1] for c in commands if c.startswith("ASCENT ")), None)
@@ -190,27 +188,26 @@ soundCategory_music:1.0
 soundCategory_record:1.0
 lang:zh_cn
 """, encoding="utf8")
-    cmd = client_command(game)
-    cmd.insert(1, f"-XX:ActiveProcessorCount={4 if args.shader else 6}")
+    jvm = [f"-XX:ActiveProcessorCount={4 if args.shader else 6}"]
     if args.profile:
-        cmd.insert(1, f"-XX:StartFlightRecording=settings=profile,delay=20s,filename={run}.jfr,dumponexit=true")
+        jvm.append(f"-XX:StartFlightRecording=settings=profile,delay=20s,filename={run}.jfr,dumponexit=true")
     log = game/"preview.log"
     if args.fresh:
-        cmd.insert(1, "-Djixue.preview.fresh=true")
+        jvm.append("-Djixue.preview.fresh=true")
     if args.shader:
-        cmd.insert(1, "-Djixue.preview.shader=true")
+        jvm.append("-Djixue.preview.shader=true")
     if args.body_trace:
-        cmd.insert(1, "-Djixue.preview.bodyTrace=true")
+        jvm.append("-Djixue.preview.bodyTrace=true")
     if args.timing_only:
-        cmd.insert(1, "-Djixue.preview.timingOnly=true")
+        jvm.append("-Djixue.preview.timingOnly=true")
     env = dict(os.environ, ALSOFT_DRIVERS="null") if mix or (arrival and args.timing_only) else None
     if arrival and not args.timing_only:
         config = game/"arrival.ini"
         wav = game/"arrival.wav"
         config.write_text(f"[general]\nfrequency = 48000\nchannels = stereo\n[wave]\nfile = {wav.as_posix()}\n", encoding="utf8")
         env = dict(os.environ, ALSOFT_DRIVERS="wave", ALSOFT_CONF=str(config), ALSOFT_WAVE_FILE=str(wav))
-    with log.open("wb") as stream:
-        proc = subprocess.run(cmd, cwd=game, env=env, stdout=stream, stderr=subprocess.STDOUT, timeout=300 if any(c.split()[0] in RECORDINGS for c in commands) else 180)
+    recording = any(c.split()[0] in RECORDINGS for c in commands)
+    proc = run_client(game, jvm, log, 420 if recording else 300, env)
     output = log.read_text("utf8", errors="replace")
     for kind, expected in (("view", distance), ("simulation", 5)):
         values = re.findall(rf"Changing {kind} distance to (\d+)", output)

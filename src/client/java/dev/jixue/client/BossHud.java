@@ -18,10 +18,6 @@ import dev.jixue.world.ModBlocks;
 import java.util.ArrayList;
 import java.util.Collection;
 import java.util.List;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientEntityEvents;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLevelEvents;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElement;
 import net.minecraft.client.Camera;
 import net.minecraft.client.Minecraft;
 import net.minecraft.core.particles.ParticleTypes;
@@ -36,6 +32,10 @@ import net.minecraft.network.chat.contents.TranslatableContents;
 import net.minecraft.world.phys.BlockHitResult;
 import net.minecraft.world.phys.EntityHitResult;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.neoforge.event.entity.EntityJoinLevelEvent;
+import net.neoforged.neoforge.event.entity.EntityLeaveLevelEvent;
+import net.neoforged.neoforge.event.level.LevelEvent;
 
 /**
  * Elden Ring / Black Myth inspired celestial Boss HUD:
@@ -72,13 +72,14 @@ public final class BossHud {
     private static int toastWidth;
     private static long lastFrameNanos;
 
-    static final HudElement ELEMENT = BossHud::render;
-
     private BossHud() {
     }
 
-    static void init() {
-        ClientEntityEvents.ENTITY_LOAD.register((entity, level) -> {
+    static void init(IEventBus bus) {
+        bus.addListener((EntityJoinLevelEvent event) -> {
+            if (!event.getLevel().isClientSide())
+                return;
+            var entity = event.getEntity();
             if (entity instanceof WhiteDragon d)
                 DRAGONS.add(d);
             if (entity instanceof DragonRemains body) {
@@ -86,22 +87,29 @@ public final class BossHud {
                 sortBodies = true;
             }
         });
-        ClientEntityEvents.ENTITY_UNLOAD.register((entity, level) -> {
+        bus.addListener((EntityLeaveLevelEvent event) -> {
+            if (!event.getLevel().isClientSide())
+                return;
+            var entity = event.getEntity();
             if (entity instanceof WhiteDragon d)
                 DRAGONS.remove(d);
             if (entity instanceof DragonRemains body)
                 REMAINS.remove(body);
         });
-        ClientLevelEvents.AFTER_CLIENT_LEVEL_CHANGE.register((mc, level) -> {
+        bus.addListener((LevelEvent.Load event) -> {
+            var level = event.getLevel();
+            if (!level.isClientSide())
+                return;
             DRAGONS.removeIf(d -> d.level() != level);
             REMAINS.removeIf(body -> body.level() != level);
             reset();
         });
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, mc) -> {
-            DRAGONS.clear();
-            REMAINS.clear();
-            reset();
-        });
+    }
+
+    static void disconnect() {
+        DRAGONS.clear();
+        REMAINS.clear();
+        reset();
     }
 
     static boolean tracks(WhiteDragon dragon) {
@@ -455,7 +463,7 @@ public final class BossHud {
         }
     }
 
-    private static void render(GuiGraphicsExtractor g) {
+    static void render(GuiGraphicsExtractor g) {
         Minecraft mc = Minecraft.getInstance();
         if (mc.level == null || mc.player == null || mc.gui.hud.isHidden())
             return;

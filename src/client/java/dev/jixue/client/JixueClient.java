@@ -15,22 +15,13 @@ import dev.jixue.world.ModBlocks;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
-import net.fabricmc.api.ClientModInitializer;
-import net.fabricmc.fabric.api.client.command.v2.*;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientLifecycleEvents;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.item.v1.ItemTooltipCallback;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayConnectionEvents;
-import net.fabricmc.fabric.api.client.networking.v1.ClientPlayNetworking;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
-import net.fabricmc.loader.api.FabricLoader;
 import net.minecraft.client.Minecraft;
-import net.minecraft.client.core.registries.BuiltInClientRegistries;
+import net.minecraft.client.core.registries.ClientRegistries;
 import net.minecraft.client.renderer.blockentity.BlockEntityRendererProvider;
 import net.minecraft.client.renderer.blockentity.state.BlockEntityRenderState;
 import net.minecraft.client.renderer.entity.*;
-import net.minecraft.core.Registry;
+import net.minecraft.commands.CommandSourceStack;
+import net.minecraft.commands.Commands;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -39,9 +30,24 @@ import net.minecraft.world.entity.Entity;
 import net.minecraft.world.entity.EntityType;
 import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.entity.BlockEntityType;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.bus.api.IEventBus;
+import net.neoforged.fml.common.Mod;
+import net.neoforged.fml.loading.FMLPaths;
+import net.neoforged.neoforge.client.event.ClientPlayerNetworkEvent;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RegisterClientCommandsEvent;
+import net.neoforged.neoforge.client.event.RegisterHudLayersEvent;
+import net.neoforged.neoforge.client.event.lifecycle.ClientStoppingEvent;
+import net.neoforged.neoforge.client.gui.VanillaHudLayers;
+import net.neoforged.neoforge.client.network.event.RegisterClientPayloadHandlersEvent;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.entity.player.ItemTooltipEvent;
+import net.neoforged.neoforge.registries.RegisterEvent;
 
-public final class JixueClient implements ClientModInitializer {
-    private static final Path SKIN_FILE = FabricLoader.getInstance().getConfigDir().resolve("jixue-dragon.json");
+@Mod(value = Jixue.MOD_ID, dist = Dist.CLIENT)
+public final class JixueClient {
+    private static final Path SKIN_FILE = FMLPaths.CONFIGDIR.get().resolve("jixue-dragon.json");
     private static DragonPalette preference = DragonPalette.AUTO;
     private static volatile boolean activeJade = true;
 
@@ -72,7 +78,7 @@ public final class JixueClient implements ClientModInitializer {
         return DragonPalette.AUTO;
     }
 
-    private static int skin(FabricClientCommandSource source, DragonPalette choice, boolean reload) {
+    private static int skin(CommandSourceStack source, DragonPalette choice, boolean reload) {
         try {
             if (reload)
                 preference = DragonPalette.load(SKIN_FILE);
@@ -81,32 +87,38 @@ public final class JixueClient implements ClientModInitializer {
                 preference = choice;
             }
         } catch (IOException | IllegalArgumentException e) {
-            source.sendError(Component.translatable("tip.jixue.palette_error", SKIN_FILE.toString()));
+            source.sendFailure(Component.translatable("tip.jixue.palette_error", SKIN_FILE.toString()));
             return 0;
         }
         var current = preference.resolve(packPalette());
         activeJade = current == DragonPalette.JADE;
-        source.sendFeedback(Component.translatable(preference == DragonPalette.AUTO ? "tip.jixue.pack" : "tip.jixue.override",
-                Component.translatable(current.title)));
+        source.sendSuccess(() -> Component.translatable(preference == DragonPalette.AUTO ? "tip.jixue.pack" : "tip.jixue.override",
+                Component.translatable(current.title)), false);
         return 1;
     }
 
-    private static <T extends Entity> void renderer(EntityType<T> type, EntityRendererProvider<T> provider) {
-        Registry.register(BuiltInClientRegistries.ENTITY_RENDERER, BuiltInRegistries.ENTITY_TYPE.getKey(type),
-                provider);
-    }
+    public JixueClient(IEventBus modBus) {
+        modBus.addListener(JixueClient::registerRenderers);
+        modBus.addListener(JixueClient::registerPayloads);
+        modBus.addListener((RegisterHudLayersEvent event) ->
+                event.registerAbove(VanillaHudLayers.BOSS_OVERLAY, Jixue.id("boss_hud"), BossHud::render));
 
-    private static <T extends BlockEntity, S extends BlockEntityRenderState> void blockRenderer(
-            BlockEntityType<T> type, BlockEntityRendererProvider<T, S> provider) {
-        Registry.register(BuiltInClientRegistries.BLOCK_ENTITY_RENDERER,
-                BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(type), provider);
-    }
+        var bus = NeoForge.EVENT_BUS;
+        bus.addListener(JixueClient::registerCommands);
+        bus.addListener(JixueClient::tooltip);
+        bus.addListener((ClientTickEvent.Post event) -> {
+            DragonRig.Rig.sweep(false);
+            BossHud.tick(Minecraft.getInstance());
+        });
+        bus.addListener((ClientPlayerNetworkEvent.LoggingOut event) -> {
+            BossHud.disconnect();
+            DragonRig.Rig.sweep(true);
+        });
+        bus.addListener((ClientStoppingEvent event) -> DragonRig.Rig.sweep(true));
+        BossHud.init(bus);
+        bus.addListener(StormHorizon::extract);
+        bus.addListener(StormHorizon::submit);
 
-    @Override
-    public void onInitializeClient() {
-        ClientTickEvents.END_CLIENT_TICK.register(client -> DragonRig.Rig.sweep(false));
-        ClientPlayConnectionEvents.DISCONNECT.register((handler, client) -> client.execute(() -> DragonRig.Rig.sweep(true)));
-        ClientLifecycleEvents.CLIENT_STOPPING.register(client -> DragonRig.Rig.sweep(true));
         try {
             if (Files.notExists(SKIN_FILE))
                 DragonPalette.AUTO.save(SKIN_FILE);
@@ -114,31 +126,51 @@ public final class JixueClient implements ClientModInitializer {
         } catch (IOException | IllegalArgumentException e) {
             System.getLogger("jixue").log(System.Logger.Level.WARNING, "Using auto for " + SKIN_FILE, e);
         }
-        renderer(ModEntities.DRAGON, DragonRenderer<WhiteDragon>::new);
-        renderer(ModEntities.REMAINS, DragonRenderer<DragonRemains>::new);
-        renderer(ModEntities.PART, NoopRenderer::new);
-        renderer(ModEntities.STORM_EYE, NoopRenderer::new);
-        renderer(ModEntities.SKY_PEARL, ctx -> new JixueRenderers.OrbRenderer<>(ctx, false));
-        renderer(ModEntities.SENTINEL, JixueRenderers.SentinelRenderer::new);
-        renderer(ModEntities.STORM_WISP, ctx -> new JixueRenderers.OrbRenderer<>(ctx, true));
-        blockRenderer(ModBlocks.ALTAR_ENTITY, JixueRenderers.AltarRenderer::new);
-        blockRenderer(ModBlocks.PYLON_ENTITY, JixueRenderers.PylonRenderer::new);
-        blockRenderer(ModBlocks.TROPHY_ENTITY, JixueRenderers.TrophyRenderer::new);
-        ClientCommandRegistrationCallback.EVENT.register((d, registry) -> {
-            var command = ClientCommands.literal("jixueskin").executes(c -> skin(c.getSource(), null, false))
-                    .then(ClientCommands.literal("reload").executes(c -> skin(c.getSource(), null, true)));
-            for (var palette : DragonPalette.values()) {
-                command.then(ClientCommands.literal(palette.key()).executes(c -> skin(c.getSource(), palette, false)));
-            }
-            d.register(command);
+    }
+
+    private static <T extends Entity> void renderer(RegisterEvent.RegisterHelper<EntityRendererProvider<?>> registry,
+            EntityType<T> type, EntityRendererProvider<T> provider) {
+        registry.register(BuiltInRegistries.ENTITY_TYPE.getKey(type), provider);
+    }
+
+    private static <T extends BlockEntity, S extends BlockEntityRenderState> void blockRenderer(
+            RegisterEvent.RegisterHelper<BlockEntityRendererProvider<?, ?>> registry,
+            BlockEntityType<T> type, BlockEntityRendererProvider<T, S> provider) {
+        registry.register(BuiltInRegistries.BLOCK_ENTITY_TYPE.getKey(type), provider);
+    }
+
+    private static void registerRenderers(RegisterEvent event) {
+        event.register(ClientRegistries.ENTITY_RENDERER, registry -> {
+            renderer(registry, ModEntities.DRAGON, DragonRenderer<WhiteDragon>::new);
+            renderer(registry, ModEntities.REMAINS, DragonRenderer<DragonRemains>::new);
+            renderer(registry, ModEntities.PART, NoopRenderer::new);
+            renderer(registry, ModEntities.STORM_EYE, NoopRenderer::new);
+            renderer(registry, ModEntities.SKY_PEARL, ctx -> new JixueRenderers.OrbRenderer<>(ctx, false));
+            renderer(registry, ModEntities.SENTINEL, JixueRenderers.SentinelRenderer::new);
+            renderer(registry, ModEntities.STORM_WISP, ctx -> new JixueRenderers.OrbRenderer<>(ctx, true));
         });
-        BossHud.init();
-        HudElementRegistry.attachElementAfter(VanillaHudElements.BOSS_BAR, Jixue.id("boss_hud"), BossHud.ELEMENT);
-        ClientPlayNetworking.registerGlobalReceiver(CombatFrame.TYPE, (frame, context) -> {
+        event.register(ClientRegistries.BLOCK_ENTITY_RENDERER, registry -> {
+            blockRenderer(registry, ModBlocks.ALTAR_ENTITY, JixueRenderers.AltarRenderer::new);
+            blockRenderer(registry, ModBlocks.PYLON_ENTITY, JixueRenderers.PylonRenderer::new);
+            blockRenderer(registry, ModBlocks.TROPHY_ENTITY, JixueRenderers.TrophyRenderer::new);
+        });
+    }
+
+    private static void registerCommands(RegisterClientCommandsEvent event) {
+        var command = Commands.literal("jixueskin").executes(c -> skin(c.getSource(), null, false))
+                .then(Commands.literal("reload").executes(c -> skin(c.getSource(), null, true)));
+        for (var palette : DragonPalette.values()) {
+            command.then(Commands.literal(palette.key()).executes(c -> skin(c.getSource(), palette, false)));
+        }
+        event.getDispatcher().register(command);
+    }
+
+    private static void registerPayloads(RegisterClientPayloadHandlersEvent event) {
+        event.register(CombatFrame.TYPE, (frame, context) -> {
             if (context.player().level().getEntity(frame.entity()) instanceof WhiteDragon dragon)
                 DragonRenderer.receive(dragon, frame);
         });
-        ClientPlayNetworking.registerGlobalReceiver(FrostPattern.TYPE, (pattern, context) -> {
+        event.register(FrostPattern.TYPE, (pattern, context) -> {
             var player = context.player();
             var level = player.level();
             if (pattern.shape() == FrostPattern.Shape.WHIP)
@@ -157,12 +189,11 @@ public final class JixueClient implements ClientModInitializer {
                 level.addParticle(particle, point.x, point.y + random.nextGaussian() * .012f, point.z, 0, 0, 0);
             });
         });
-        StormHorizon.register();
-        ClientPlayNetworking.registerGlobalReceiver(StormSignal.TYPE, (signal, ctx) ->
+        event.register(StormSignal.TYPE, (signal, ctx) ->
                 BossAtmosphere.locate(signal.center(), ctx.player()));
-        ClientPlayNetworking.registerGlobalReceiver(RideSignal.TYPE, (signal, ctx) ->
+        event.register(RideSignal.TYPE, (signal, ctx) ->
                 CameraImpulse.mount(signal.active()));
-        ClientPlayNetworking.registerGlobalReceiver(LightningBeam.TYPE, (beam, context) -> {
+        event.register(LightningBeam.TYPE, (beam, context) -> {
             var player = context.player();
             var level = player.level();
             var random = level.getRandom();
@@ -174,52 +205,52 @@ public final class JixueClient implements ClientModInitializer {
                 }
             });
         });
-        ItemTooltipCallback.EVENT.register((stack, ctx, flag, lines) -> {
-            if (stack.is(ModItems.FROST_TEMPLATE) || stack.is(ModItems.PARRY_JADE)
-                    || stack.is(ModItems.GALE_PLUME) || stack.is(ModItems.THUNDER_SEAL)) {
-                lines.add(Component.translatable("tip.jixue." + BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath()));
-                if (stack.is(ModItems.FROST_TEMPLATE))
-                    lines.add(Component.translatable("tip.jixue.copy"));
-            } else if (stack.is(ModItems.SEAL)) {
-                lines.add(Component.translatable("tip.jixue.seal"));
-                lines.add(Component.translatable("tip.jixue.seal_use"));
-            } else if (stack.is(ModItems.HEART)) {
-                lines.add(Component.translatable("tip.jixue.heart"));
-                lines.add(Component.translatable("tip.jixue.heart_use"));
-            } else if (stack.is(ModItems.ECLIPSE_EDICT)) {
-                lines.add(Component.translatable("tip.jixue.edict"));
-                lines.add(Component.translatable("tip.jixue.edict_use"));
-            } else if (stack.is(ModItems.ASTROLABE)) {
-                lines.add(Component.translatable("tip.jixue.astrolabe"));
-                lines.add(Component.translatable("tip.jixue.astrolabe_use"));
-            } else if (stack.is(ModItems.DRAGON_SINEW)) {
-                lines.add(Component.translatable("tip.jixue.sinew.aim").withStyle(net.minecraft.ChatFormatting.GOLD));
-                lines.add(Component.translatable("tip.jixue.sinew.glide").withStyle(net.minecraft.ChatFormatting.DARK_AQUA));
-            } else if (stack.is(ModItems.DISC) || stack.is(ModItems.DISC_HIFI)) {
-                lines.add(Component.translatable("tip.jixue.disc"));
-            } else if (stack.is(ModItems.FROST_SCALE)) {
-                lines.add(Component.translatable("tip.jixue.scale"));
-            } else if (stack.is(ModItems.THUNDER_HORN)) {
-                lines.add(Component.translatable("tip.jixue.horn"));
-            } else if (stack.is(ModItems.CLOUD_CLEAVER)) {
-                lines.add(Component.translatable("tip.jixue.cleaver"));
-                lines.add(Component.translatable("tip.jixue.cleaver_use"));
-            } else if (stack.is(ModItems.SKY_PEARL)) {
-                lines.add(Component.translatable("tip.jixue.pearl"));
-                lines.add(Component.translatable("tip.jixue.pearl_use"));
-            } else if (stack.is(ModItems.MIRROR_AEGIS)) {
-                lines.add(Component.translatable("tip.jixue.aegis"));
-                lines.add(Component.translatable("tip.jixue.aegis_use"));
-            } else if (stack.is(ModBlocks.FROST_ALTAR.asItem())) {
-                lines.add(Component.translatable("tip.jixue.altar"));
-            } else if (stack.is(ModBlocks.STORM_PYLON.asItem())) {
-                lines.add(Component.translatable("tip.jixue.pylon"));
-            } else if (stack.is(ModBlocks.DRAGON_TROPHY.asItem())) {
-                lines.add(Component.translatable("tip.jixue.trophy"));
-            }
-        });
-        ClientTickEvents.END_CLIENT_TICK.register(client -> {
-            BossHud.tick(client);
-        });
+    }
+
+    private static void tooltip(ItemTooltipEvent event) {
+        var stack = event.getItemStack();
+        var lines = event.getToolTip();
+        if (stack.is(ModItems.FROST_TEMPLATE) || stack.is(ModItems.PARRY_JADE)
+                || stack.is(ModItems.GALE_PLUME) || stack.is(ModItems.THUNDER_SEAL)) {
+            lines.add(Component.translatable("tip.jixue." + BuiltInRegistries.ITEM.getKey(stack.getItem()).getPath()));
+            if (stack.is(ModItems.FROST_TEMPLATE))
+                lines.add(Component.translatable("tip.jixue.copy"));
+        } else if (stack.is(ModItems.SEAL)) {
+            lines.add(Component.translatable("tip.jixue.seal"));
+            lines.add(Component.translatable("tip.jixue.seal_use"));
+        } else if (stack.is(ModItems.HEART)) {
+            lines.add(Component.translatable("tip.jixue.heart"));
+            lines.add(Component.translatable("tip.jixue.heart_use"));
+        } else if (stack.is(ModItems.ECLIPSE_EDICT)) {
+            lines.add(Component.translatable("tip.jixue.edict"));
+            lines.add(Component.translatable("tip.jixue.edict_use"));
+        } else if (stack.is(ModItems.ASTROLABE)) {
+            lines.add(Component.translatable("tip.jixue.astrolabe"));
+            lines.add(Component.translatable("tip.jixue.astrolabe_use"));
+        } else if (stack.is(ModItems.DRAGON_SINEW)) {
+            lines.add(Component.translatable("tip.jixue.sinew.aim").withStyle(net.minecraft.ChatFormatting.GOLD));
+            lines.add(Component.translatable("tip.jixue.sinew.glide").withStyle(net.minecraft.ChatFormatting.DARK_AQUA));
+        } else if (stack.is(ModItems.DISC) || stack.is(ModItems.DISC_HIFI)) {
+            lines.add(Component.translatable("tip.jixue.disc"));
+        } else if (stack.is(ModItems.FROST_SCALE)) {
+            lines.add(Component.translatable("tip.jixue.scale"));
+        } else if (stack.is(ModItems.THUNDER_HORN)) {
+            lines.add(Component.translatable("tip.jixue.horn"));
+        } else if (stack.is(ModItems.CLOUD_CLEAVER)) {
+            lines.add(Component.translatable("tip.jixue.cleaver"));
+            lines.add(Component.translatable("tip.jixue.cleaver_use"));
+        } else if (stack.is(ModItems.SKY_PEARL)) {
+            lines.add(Component.translatable("tip.jixue.pearl"));
+            lines.add(Component.translatable("tip.jixue.pearl_use"));
+        } else if (stack.is(ModItems.MIRROR_AEGIS)) {
+            lines.add(Component.translatable("tip.jixue.aegis"));
+            lines.add(Component.translatable("tip.jixue.aegis_use"));
+        } else if (stack.is(ModBlocks.FROST_ALTAR.asItem())) {
+            lines.add(Component.translatable("tip.jixue.altar"));
+        } else if (stack.is(ModBlocks.STORM_PYLON.asItem())) {
+            lines.add(Component.translatable("tip.jixue.pylon"));
+        } else if (stack.is(ModBlocks.DRAGON_TROPHY.asItem())) {
+            lines.add(Component.translatable("tip.jixue.trophy"));
+        }
     }
 }

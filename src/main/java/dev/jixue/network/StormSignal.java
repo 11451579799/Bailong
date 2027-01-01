@@ -2,7 +2,7 @@ package dev.jixue.network;
 
 import dev.jixue.Jixue;
 import io.netty.buffer.ByteBuf;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.neoforged.neoforge.network.PacketDistributor;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -19,8 +19,8 @@ public record StormSignal(BlockPos center) implements CustomPacketPayload {
     public static void broadcast(ServerLevel level, BlockPos center) {
         for (var player : level.players()) {
             double d = player.distanceToSqr(center.getX(), center.getY(), center.getZ());
-            if (d > 64 * 64 && d < 300 * 300 && ServerPlayNetworking.canSend(player, TYPE))
-                ServerPlayNetworking.send(player, new StormSignal(center));
+            if (d > 64 * 64 && d < 300 * 300 && player.connection.hasChannel(TYPE))
+                PacketDistributor.sendToPlayer(player, new StormSignal(center));
         }
     }
 }

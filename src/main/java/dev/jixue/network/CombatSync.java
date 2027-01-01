@@ -3,8 +3,7 @@ package dev.jixue.network;
 import dev.jixue.entity.WhiteDragon;
 import dev.jixue.network.CombatFrame.*;
 import java.util.List;
-import net.fabricmc.fabric.api.networking.v1.PlayerLookup;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.neoforged.neoforge.network.PacketDistributor;
 import net.minecraft.world.phys.Vec3;
 
 /** Per-entity cache. Never share a baseline across despawns, worlds or concurrent fights. */
@@ -79,9 +78,7 @@ public final class CombatSync {
     public void publish(WhiteDragon dragon) {
         CombatFrame frame = capture(dragon.getId(), dragon.tickCount % 20 == 0);
         if (frame != null)
-            for (var player : PlayerLookup.tracking(dragon))
-                if (ServerPlayNetworking.canSend(player, CombatFrame.TYPE))
-                    ServerPlayNetworking.send(player, frame);
+            PacketDistributor.sendToPlayersTrackingEntity(dragon, frame);
     }
 
     public void resync() { lastBeat = null; }

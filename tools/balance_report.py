@@ -1,4 +1,4 @@
-"""Summarise complete Fabric survival traces. Keep deaths, timeouts and assisted clears."""
+"""Summarise complete survival traces. Keep deaths, timeouts and assisted clears."""
 import argparse
 import csv
 import json

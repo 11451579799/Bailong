@@ -1,5 +1,8 @@
 package dev.jixue.preview;
 
+import dev.jixue.content.MirrorAegisItem;
+import dev.jixue.content.ModEffects;
+import dev.jixue.content.ModEntities;
 import dev.jixue.content.ModItems;
 import dev.jixue.world.AltarEntity;
 import dev.jixue.world.ModBlocks;
@@ -9,6 +12,7 @@ import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
+import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.item.ItemEntity;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
@@ -49,11 +53,32 @@ final class RelicTrial {
         System.out.println("RELIC_PASS repair=3 enchantable=3 sword=1");
     }
 
+    private static void guard(ServerPlayer player) {
+        var level = player.level();
+        var dragon = ModEntities.DRAGON.create(level, EntitySpawnReason.TRIGGERED);
+        check(dragon != null, "Could not create dragon for guard test");
+        dragon.setPos(player.getEyePosition().add(player.getLookAngle().scale(4)).subtract(0, dragon.getEyeHeight(), 0));
+        var shield = new ItemStack(ModItems.MIRROR_AEGIS);
+        player.setItemInHand(InteractionHand.MAIN_HAND, shield);
+        try {
+            ModItems.MIRROR_AEGIS.use(level, player, InteractionHand.MAIN_HAND);
+            boolean damaged = player.hurtServer(level, level.damageSources().mobAttack(dragon), 6);
+            check(!damaged && MirrorAegisItem.charge(shield) == 35 && player.hasEffect(ModEffects.STORM_RESONANCE),
+                    "Mirror Aegis did not cancel and charge on incoming damage");
+        } finally {
+            player.stopUsingItem();
+            player.removeEffect(ModEffects.STORM_RESONANCE);
+            dragon.discard();
+        }
+        System.out.println("RELIC_PASS mirror guard");
+    }
+
     static void run(ServerPlayer player) {
         equipment();
         var level = player.level();
         check(!player.hasInfiniteMaterials(), "Expected survival");
         dev.jixue.entity.DuelTrace.checkSummons(player);
+        guard(player);
         for (Block block : new Block[]{ModBlocks.FROST_ALTAR, ModBlocks.STORM_PYLON, ModBlocks.DRAGON_TROPHY}) {
             level.setBlockAndUpdate(TEST, block.defaultBlockState());
             if (block == ModBlocks.FROST_ALTAR) {

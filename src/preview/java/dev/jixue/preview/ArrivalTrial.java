@@ -7,6 +7,12 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RenderHudLayerEvent;
+import net.neoforged.neoforge.client.gui.VanillaHudLayers;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.tick.LevelTickEvent;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.core.BlockPos;
@@ -30,19 +36,22 @@ final class ArrivalTrial {
     private static long tickStart, worldStart, worldTime, allocated;
 
     static void init() {
-        net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.START_SERVER_TICK.register(server -> {
+        NeoForge.EVENT_BUS.addListener((ServerTickEvent.Pre event) -> {
             if (!recording) return;
             tickStart = System.nanoTime();
             worldTime = 0;
             allocated = threads.getCurrentThreadAllocatedBytes();
         });
-        net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.START_LEVEL_TICK.register(level -> {
+        NeoForge.EVENT_BUS.addListener((LevelTickEvent.Pre event) -> {
+            if (event.getLevel().isClientSide()) return;
             if (tickStart != 0) worldStart = System.nanoTime();
         });
-        net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_LEVEL_TICK.register(level -> {
+        NeoForge.EVENT_BUS.addListener((LevelTickEvent.Post event) -> {
+            if (event.getLevel().isClientSide()) return;
             if (tickStart != 0) worldTime += System.nanoTime() - worldStart;
         });
-        net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents.END_SERVER_TICK.register(server -> {
+        NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post event) -> {
+            var server = event.getServer();
             if (recording && tickStart != 0 && ticks < tickTimes.length) {
                 starts[ticks] = tickStart - begin;
                 work[ticks] = System.nanoTime() - tickStart;
@@ -60,24 +69,25 @@ final class ArrivalTrial {
             tickStart = 0;
         });
         if (Boolean.getBoolean("jixue.preview.bodyTrace"))
-            net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents.END_CLIENT_TICK.register(mc -> {
+            NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> {
+                var mc = Minecraft.getInstance();
                 if (trace != null && mc.player != null)
                     for (var d : mc.level.getEntities(dev.jixue.content.ModEntities.DRAGON, mc.player.getBoundingBox().inflate(90),
                             dev.jixue.entity.WhiteDragon::isAlive))
                         trace.sample(d);
             });
-        net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry.attachElementAfter(
-                net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements.BOSS_BAR, dev.jixue.Jixue.id("arrival_timer"), g -> {
-                    if (last == 0 || count == times.length)
-                        return;
-                    long now = System.nanoTime();
-                    if (now-last > worst) {
-                        worst = now-last;
-                        when = now-begin;
-                    }
-                    times[count++] = now-last;
-                    last = now;
-                });
+        NeoForge.EVENT_BUS.addListener((RenderHudLayerEvent.Post event) -> {
+            if (!event.getName().equals(VanillaHudLayers.BOSS_OVERLAY)) return;
+            if (last == 0 || count == times.length)
+                return;
+            long now = System.nanoTime();
+            if (now-last > worst) {
+                worst = now-last;
+                when = now-begin;
+            }
+            times[count++] = now-last;
+            last = now;
+        });
     }
 
     private static double ease(double t, double a, double b) {

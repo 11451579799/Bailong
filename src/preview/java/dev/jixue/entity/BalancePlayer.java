@@ -10,7 +10,6 @@ import java.util.ArrayDeque;
 import java.util.LinkedHashSet;
 import java.util.Random;
 import java.util.Set;
-import net.fabricmc.fabric.api.client.gametest.v1.context.ClientGameTestContext;
 import net.minecraft.client.KeyMapping;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Options;
@@ -81,30 +80,29 @@ public final class BalancePlayer {
     public String action() { return action; }
     public int presses() { return presses; }
 
-    public void play(ClientGameTestContext context) {
+    public void play(Minecraft mc) {
         next.clear();
         click = null;
-        context.runOnClient(this::decide);
-        var input = context.getInput();
-        // TestInput.pressKey waits an extra game tick. Release single clicks on
-        // our next iteration so every strategy gets one observation per tick.
+        decide(mc);
+        // A click stays down for exactly one client tick.
         if (click != null)
             next.add(click);
         for (var key : held)
             if (!next.contains(key))
-                input.releaseKey(key);
+                key.setDown(false);
         for (var key : next)
             if (!held.contains(key)) {
-                input.holdKey(key);
+                key.setDown(true);
+                KeyMapping.click(key.getKey());
                 presses++;
             }
         held.clear();
         held.addAll(next);
     }
 
-    public void release(ClientGameTestContext context) {
+    public void release() {
         for (var key : held)
-            context.getInput().releaseKey(key);
+            key.setDown(false);
         held.clear();
     }
 

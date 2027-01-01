@@ -47,10 +47,10 @@ public final class BalanceLog implements AutoCloseable {
                 || inv.countItem(Items.ARROW) != 192 || inv.countItem(Items.GOLDEN_APPLE) != 8
                 || inv.countItem(Items.COOKED_BEEF) != 16 || !inv.getItem(3).is(Items.SHIELD)
                 || !inv.getItem(1).is(Items.BOW) || !inv.getItem(2).is(Items.DIAMOND_SWORD)
-                || inv.getItem(1).getEnchantments().isEmpty() || inv.getItem(2).getEnchantments().isEmpty())
+                || inv.getItem(1).getTagEnchantments().isEmpty() || inv.getItem(2).getTagEnchantments().isEmpty())
             throw new IllegalStateException("Invalid survival kit or game settings " + p.position() + " " + p.getMainHandItem());
         for (var slot : new EquipmentSlot[]{EquipmentSlot.HEAD, EquipmentSlot.CHEST, EquipmentSlot.LEGS, EquipmentSlot.FEET})
-            if (p.getItemBySlot(slot).getEnchantments().isEmpty())
+            if (p.getItemBySlot(slot).getTagEnchantments().isEmpty())
                 throw new IllegalStateException("Missing protection " + slot);
     }
 

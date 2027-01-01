@@ -4,7 +4,7 @@ import java.lang.invoke.MethodHandle;
 import java.lang.invoke.MethodHandles;
 import java.lang.invoke.MethodType;
 import java.util.Optional;
-import net.fabricmc.loader.api.FabricLoader;
+import net.neoforged.fml.ModList;
 
 /** Only integrated SR profiles leave a reduced world viewport inside a full-size depth texture. */
 final class SceneDepth {
@@ -12,7 +12,7 @@ final class SceneDepth {
     private static boolean disabled;
     static {
         MethodHandle scale = null, profile = null;
-        if (FabricLoader.getInstance().isModLoaded("super_resolution")) {
+        if (ModList.get().isLoaded("super_resolution")) {
             try {
                 var lookup = MethodHandles.publicLookup();
                 scale = lookup.findStatic(Class.forName("io.homo.superresolution.common.minecraft.handler.RenderHandlerManager"),

@@ -1,0 +1,25 @@
+license="All-Rights-Reserved"
+
+[[mods]]
+modId="jixue"
+version="3.1.0+26.4.1"
+displayName="霁雪 · 白龙降世 | Jixue"
+description="A four-act white dragon battle with breakable terrain and adaptive combat."
+iconFile="jixue:crest.png"
+
+[[mixins]]
+config="jixue.mixins.json"
+
+[[dependencies.jixue]]
+modId="neoforge"
+type="required"
+versionRange="[26.4.1.7-beta,26.4.2)"
+ordering="NONE"
+side="BOTH"
+
+[[dependencies.jixue]]
+modId="minecraft"
+type="required"
+versionRange="[26.4.1]"
+ordering="NONE"
+side="BOTH"

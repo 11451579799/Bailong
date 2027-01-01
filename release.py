@@ -3,15 +3,15 @@ import argparse
 from pathlib import Path
 from hashlib import sha256
 from zipfile import ZipFile, ZIP_DEFLATED
-import json
+import tomllib
 import os
 
 from tools.check_jar import check_jar
 
 root = Path(__file__).resolve().parent
 os.chdir(root)
-version = json.loads(Path('src/main/resources/fabric.mod.json').read_text('utf8'))['version']
-jar = Path(f'jixue-boss-{version}.jar')
+version = tomllib.loads(Path('src/main/resources/META-INF/neoforge.mods.toml').read_text('utf8'))['mods'][0]['version']
+jar = Path(f'jixue-boss-neoforge-{version}.jar')
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("--tested", type=Path, help="JAR used by an independent client fixture")
 parser.add_argument("--compact", action="store_true", help="Omit optional Blender projects")
@@ -47,7 +47,7 @@ if not args.compact:
             files.append(blend)
 
 suffix = "-Compact" if args.compact else ""
-outfile = Path(f"Jixue-Boss-{version}{suffix}.zip")
+outfile = Path(f"Jixue-Boss-NeoForge-{version}{suffix}.zip")
 # Keep the previous release intact until all entries have been checked.
 staging = outfile.with_suffix(".zip.tmp")
 with ZipFile(staging, "w", ZIP_DEFLATED, compresslevel=6) as z:

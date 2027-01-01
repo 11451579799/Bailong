@@ -1,39 +1,71 @@
-import groovy.json.JsonSlurper
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 
 plugins {
-    id 'net.fabricmc.fabric-loom' version '1.20.2'
+    id 'java-library'
+    id 'net.neoforged.moddev' version '2.0.152'
 }
 
 group = 'dev.jixue'
-version = new JsonSlurper().parse(file('src/main/resources/fabric.mod.json')).version
+def metadata = file('src/main/resources/META-INF/neoforge.mods.toml').getText('UTF-8')
+version = (metadata =~ /(?m)^version="([^"]+)"/)[0][1]
+base.archivesName = 'jixue-boss-neoforge'
 java.toolchain.languageVersion = JavaLanguageVersion.of(25)
 
-loom {
-    splitEnvironmentSourceSets()
+repositories {
+    mavenCentral()
+}
+
+sourceSets {
+    main.java.srcDir 'src/client/java'
+    preview {
+        compileClasspath += sourceSets.main.compileClasspath + sourceSets.main.output
+        runtimeClasspath += sourceSets.main.runtimeClasspath
+    }
+}
+
+// The studio probes package-private state in the mod. Let FML overlay the
+// two separate JARs as one module so JPMS never sees split packages.
+def studioRun = { run, File game ->
+    run.loadedMods = []
+    run.gameDirectory = game
+    run.environment 'MOD_CLASSES', ['jixue.jar', 'studio.jar'].collect {
+        'jixue%%' + new File(game, "fixture/$it").absolutePath
+    }.join(File.pathSeparator)
+}
+
+neoForge {
+    version = '26.4.1.7-beta'
+    addModdingDependenciesTo(sourceSets.test)
     mods {
         jixue {
             sourceSet sourceSets.main
-            sourceSet sourceSets.client
+        }
+    }
+    runs {
+        client {
+            client()
+            if (project.hasProperty('studioDir')) {
+                studioRun(delegate, file(project.property('studioDir')))
+                def balance = gameDirectory.get().asFile.parentFile.name == 'balance'
+                programArguments.addAll '--username', 'JixuePreview', '--uuid', 'c6a0de00-5b54-4f98-a6de-0355f340afc4',
+                        '--width', balance ? '854' : '1280', '--height', balance ? '480' : '800'
+                jvmArguments.addAll providers.gradleProperty('studioJvm').getOrElse('').tokenize('~')
+            }
+        }
+        server {
+            server()
+            programArgument '--nogui'
+        }
+        gameTestServer {
+            type = 'gameTestServer'
+            studioRun(delegate, layout.buildDirectory.dir('gametest').get().asFile)
+            programArguments.addAll '--tests', 'jixue_studio:boss'
         }
     }
 }
 
-sourceSets {
-    preview {
-        compileClasspath += sourceSets.client.compileClasspath + sourceSets.client.output + sourceSets.main.output
-    }
-    test {
-        compileClasspath += sourceSets.client.output + sourceSets.client.compileClasspath
-        runtimeClasspath += sourceSets.client.output + sourceSets.client.runtimeClasspath
-    }
-}
-
 dependencies {
-    minecraft 'com.mojang:minecraft:26.4'
-    implementation 'net.fabricmc:fabric-loader:0.20.1'
-    implementation 'net.fabricmc.fabric-api:fabric-api:0.170.1+26.4.1'
     testImplementation platform('org.junit:junit-bom:5.13.4')
     testImplementation 'org.junit.jupiter:junit-jupiter'
     testRuntimeOnly 'org.junit.platform:junit-platform-launcher'
@@ -47,9 +79,7 @@ tasks.withType(JavaCompile).configureEach {
 
 // Retain source locations in crash reports. Ship neither local-variable
 // tables nor test fixtures in the mod.
-[compileJava, compileClientJava].each {
-    it.options.debugOptions.debugLevel = 'source,lines'
-}
+compileJava.options.debugOptions.debugLevel = 'source,lines'
 
 def python = providers.gradleProperty('python').getOrElse('python')
 def art = fileTree('art/src') { include '*.py', 'materials/*.py' }
@@ -93,19 +123,28 @@ processResources {
     }
 }
 
+processPreviewResources {
+    inputs.property('modMetadata', metadata)
+    filesMatching('META-INF/neoforge.mods.toml') { expand(modMetadata: metadata) }
+}
+
 tasks.register('previewJar', Jar) {
     archiveFileName = 'studio.jar'
     destinationDirectory = layout.buildDirectory.dir('studio')
     from sourceSets.preview.output
 }
 
-// The installed Fabric bundle omits the client test runner. Use the matching
-// module already resolved for this project, only in isolated balance runs.
-tasks.register('balanceRuntime', Sync) {
-    dependsOn jar, previewJar
-    from sourceSets.preview.compileClasspath.filter { it.name.startsWith('fabric-client-gametest-api-v1-') }
-    into layout.buildDirectory.dir('studio/balance')
+tasks.register('balanceRuntime') {
+    dependsOn 'verifyMod'
 }
+
+tasks.register('stageGameTest', Copy) {
+    dependsOn 'verifyMod'
+    from(tasks.named('previewJar'))
+    from(layout.projectDirectory.file(jar.archiveFileName.get())) { rename { 'jixue.jar' } }
+    into layout.buildDirectory.dir('gametest/fixture')
+}
+tasks.matching { it.name == 'runGameTestServer' }.configureEach { dependsOn 'stageGameTest' }
 
 def serverBenchmark = 'dev/jixue/flight/ServerFlightTest.class'
 tasks.register('serverFlightTest', Test) {

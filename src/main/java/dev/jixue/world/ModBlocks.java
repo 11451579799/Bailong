@@ -128,44 +128,50 @@ public final class ModBlocks {
         return state.getBlock() instanceof RuinBlock;
     }
 
-    public static final Block FROST_ALTAR = registerWithItem("frost_altar", Blocks.DEEPSLATE_BRICKS,
+    public static final Block FROST_ALTAR = registerBlock("frost_altar", Blocks.DEEPSLATE_BRICKS,
             props -> new FrostAltarBlock(props.strength(12.0F, 1200.0F)
-                    .lightLevel(s -> s.getValue(LIT) || s.getValue(BLESSED) ? 15 : 0)),
-            Rarity.EPIC);
+                    .lightLevel(s -> s.getValue(LIT) || s.getValue(BLESSED) ? 15 : 0)));
 
-    public static final Block STORM_PYLON = registerWithItem("storm_pylon", Blocks.AMETHYST_BLOCK,
+    public static final Block STORM_PYLON = registerBlock("storm_pylon", Blocks.AMETHYST_BLOCK,
             props -> new StormPylonBlock(props.strength(6.0F, 36.0F)
-                    .lightLevel(s -> s.getValue(LIT) ? 15 : 0)),
-            Rarity.RARE);
+                    .lightLevel(s -> s.getValue(LIT) ? 15 : 0)));
 
-    public static final Block DRAGON_TROPHY = registerWithItem("dragon_trophy", Blocks.AMETHYST_BLOCK,
+    public static final Block DRAGON_TROPHY = registerBlock("dragon_trophy", Blocks.AMETHYST_BLOCK,
             props -> new DragonTrophyBlock(props.strength(3.0F, 1200.0F)
-                    .lightLevel(s -> s.getValue(BLESSED) ? 15 : 12)),
-            Rarity.EPIC);
+                    .lightLevel(s -> s.getValue(BLESSED) ? 15 : 12)));
 
-    public static final BlockEntityType<AltarEntity> ALTAR_ENTITY = registerEntity(FROST_ALTAR, AltarEntity::new);
-    public static final BlockEntityType<PylonEntity> PYLON_ENTITY = registerEntity(STORM_PYLON, PylonEntity::new);
-    public static final BlockEntityType<TrophyEntity> TROPHY_ENTITY = registerEntity(DRAGON_TROPHY, TrophyEntity::new);
+    // Block entity types create intrusive holders and must wait for their own registry event.
+    public static BlockEntityType<AltarEntity> ALTAR_ENTITY;
+    public static BlockEntityType<PylonEntity> PYLON_ENTITY;
+    public static BlockEntityType<TrophyEntity> TROPHY_ENTITY;
 
     private ModBlocks() {
     }
 
-    public static void bootstrap() {
-        // Ensures static initializers register all blocks, items, and block entity types.
+    public static void bootstrap() {}
+
+    public static void registerItems() {
+        registerItem(FROST_ALTAR, Rarity.EPIC);
+        registerItem(STORM_PYLON, Rarity.RARE);
+        registerItem(DRAGON_TROPHY, Rarity.EPIC);
+    }
+
+    public static void registerBlockEntities() {
+        ALTAR_ENTITY = registerEntity(FROST_ALTAR, AltarEntity::new);
+        PYLON_ENTITY = registerEntity(STORM_PYLON, PylonEntity::new);
+        TROPHY_ENTITY = registerEntity(DRAGON_TROPHY, TrophyEntity::new);
     }
 
     private static Block registerBlock(String name, Block base, Function<BlockBehaviour.Properties, Block> ctor) {
         ResourceKey<Block> key = ResourceKey.create(Registries.BLOCK, Jixue.id(name));
-        return Blocks.register(key, ctor, BlockBehaviour.Properties.ofFullCopy(base));
+        return Registry.register(BuiltInRegistries.BLOCK, key,
+                ctor.apply(BlockBehaviour.Properties.ofFullCopy(base).setId(key)));
     }
 
-    private static Block registerWithItem(String name, Block base,
-            Function<BlockBehaviour.Properties, Block> ctor, Rarity rarity) {
-        Block block = registerBlock(name, base, ctor);
+    private static void registerItem(Block block, Rarity rarity) {
         ResourceKey<Item> key = ResourceKey.create(Registries.ITEM, BuiltInRegistries.BLOCK.getKey(block));
         Item.Properties props = new Item.Properties().setId(key).useBlockDescriptionPrefix().rarity(rarity);
         Registry.register(BuiltInRegistries.ITEM, key, new BlockItem(block, props));
-        return block;
     }
 
     private static <T extends BlockEntity> BlockEntityType<T> registerEntity(Block block,

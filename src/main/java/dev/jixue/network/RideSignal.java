@@ -2,7 +2,7 @@ package dev.jixue.network;
 
 import dev.jixue.Jixue;
 import io.netty.buffer.ByteBuf;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.neoforged.neoforge.network.PacketDistributor;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
 import net.minecraft.server.level.ServerPlayer;
@@ -16,7 +16,7 @@ public record RideSignal(boolean active) implements CustomPacketPayload {
     @Override public Type<RideSignal> type() { return TYPE; }
 
     public static void send(ServerPlayer rider, boolean active) {
-        if (ServerPlayNetworking.canSend(rider, TYPE))
-            ServerPlayNetworking.send(rider, new RideSignal(active));
+        if (rider.connection.hasChannel(TYPE))
+            PacketDistributor.sendToPlayer(rider, new RideSignal(active));
     }
 }

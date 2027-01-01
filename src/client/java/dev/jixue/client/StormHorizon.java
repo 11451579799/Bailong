@@ -2,14 +2,17 @@ package dev.jixue.client;
 
 import com.mojang.blaze3d.vertex.PoseStack;
 import com.mojang.blaze3d.vertex.VertexConsumer;
+import dev.jixue.Jixue;
 import dev.jixue.combat.FrostPattern;
 import dev.jixue.combat.Presentation;
-import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.level.LevelRenderEvents;
+import java.util.List;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.renderer.rendertype.RenderTypes;
 import net.minecraft.util.LightCoordsUtil;
+import net.minecraft.util.context.ContextKey;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.neoforge.client.event.ExtractLevelRenderStateEvent;
+import net.neoforged.neoforge.client.event.SubmitCustomGeometryEvent;
 import org.joml.Vector3f;
 import static java.lang.Math.*;
 
@@ -18,7 +21,10 @@ final class StormHorizon {
     private static final int LIGHT = LightCoordsUtil.FULL_BRIGHT;
 
     private record Lash(FrostPattern swing, long tick) {}
-    private static final java.util.List<Lash> lashes = new java.util.ArrayList<>();
+    private record Frame(RainCourt.Frame rain, List<Lash> arcs, Vec3 distant, double time,
+                         float radius, double shade, boolean shaders, boolean nativeSky) {}
+    private static final ContextKey<Frame> FRAME = new ContextKey<>(Jixue.id("storm_horizon"));
+    private static final List<Lash> lashes = new java.util.ArrayList<>();
 
     static void reset() {
         lashes.clear();
@@ -48,80 +54,83 @@ final class StormHorizon {
         }
     }
 
-    static void register() {
-        LevelExtractionEvents.END_EXTRACTION.register(ctx -> {
-            float ink = (float) RainCourt.ink();
-            float shade = (float) Presentation.skyCover(BossAtmosphere.stormCover(), ink);
-            if (shade <= 0)
-                return;
-            var state = ctx.levelState();
+    private static final Vector3f INK = new Vector3f(.016f, .073f, .081f);
+    private static final Vector3f STORM_SKY = new Vector3f(.038f, .067f, .17f);
+
+    static void extract(ExtractLevelRenderStateEvent event) {
+        var state = event.getRenderState();
+        float partialTick = event.getDeltaTracker().getGameTimeDeltaPartialTick(false);
+        var rain = RainCourt.extract(partialTick);
+        long now = event.getLevel().getGameTime();
+        if (!lashes.isEmpty())
+            lashes.removeIf(l -> now < l.tick || now - l.tick >= 9);
+        Vec3 distant = BossAtmosphere.distant();
+        float ink = (float) RainCourt.ink();
+        float shade = (float) Presentation.skyCover(BossAtmosphere.stormCover(), ink);
+        if (rain == null && lashes.isEmpty() && distant == null && shade <= 0) {
+            state.setRenderData(FRAME, null);
+            return;
+        }
+
+        var mc = Minecraft.getInstance();
+        boolean shaders = IrisCompat.isShaderPackInUse();
+        boolean nativeSky = mc.options.improvedFog().get() && !shaders;
+        if (shade > 0) {
             var sky = state.skyRenderState;
             if (sky.skyColor != null)
                 sky.skyColor = new Vector3f(sky.skyColor).lerp(STORM_SKY, shade).lerp(INK, ink);
             sky.rainBrightness *= 1 - .98f * shade;
-            if (nativeSky(Minecraft.getInstance())) {
+            if (nativeSky) {
                 // 26.4 composites the sky (and OIT clouds) into distance fog. Keep its depth intact.
                 sky.starBrightness *= 1 - shade;
                 int tint = net.minecraft.util.ARGB.srgbLerp(shade, 0xffffffff, 0xff52638a);
                 state.cloudColor = net.minecraft.util.ARGB.multiply(state.cloudColor, tint);
             }
-        });
-        LevelRenderEvents.COLLECT_SUBMITS.register(ctx -> {
-            if (IrisCompat.isRenderingShadowPass())
-                return;
-            var mc = Minecraft.getInstance();
-            var camera = ctx.levelState().cameraRenderState.pos;
-            if (mc.level == null || camera == null)
-                return;
-            RainCourt.submit(mc, camera, ctx.poseStack(), ctx.submitNodeCollector());
-            if (!lashes.isEmpty()) {
-                long now = mc.level.getGameTime();
-                lashes.removeIf(l -> now < l.tick || now - l.tick >= 9);
-                if (!lashes.isEmpty()) {
-                    var arcs = lashes.toArray(Lash[]::new);
-                    double time = now + mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
-                    EffectBatch.GLOW.submit(ctx.submitNodeCollector(), ctx.poseStack(), (m, out) -> {
-                        for (Lash lash : arcs)
-                            arc(m, out, lash.swing, camera, time - lash.tick);
-                    });
-                }
-            }
-            float radius = max(28, min(112, mc.options.getEffectiveRenderDistance() * 11));
-            double shade = Presentation.skyCover(BossAtmosphere.stormCover(), RainCourt.ink());
-            // Some Iris packs interpret emissive entity materials as additive light.
-            // Cloud cover and the distant silhouette must absorb daylight.
-            var type = RenderTypes.entityTranslucent(StormClouds.SNOW);
-            if (shade > .01 && !nativeSky(mc)) {
-                var dome = IrisCompat.isShaderPackInUse() ? type : RenderTypes.entityTranslucentEmissive(StormClouds.SNOW);
-                ctx.submitNodeCollector().submitCustomGeometry(ctx.poseStack(), dome,
-                        (m, out) -> twilight(m, out, radius, shade));
-            }
-            Vec3 center = BossAtmosphere.distant();
-            if (center == null || shade > .1)
-                return;
-            Vec3 offset = center.subtract(camera);
-            double gain = Presentation.horizon(offset.length());
-            if (gain < .01)
-                return;
-            // Project inside view distance at the same angular size. Foreground depth still occludes it.
-            float scale = (float) min(1, radius / (offset.length() + 65));
-            double time = mc.level.getGameTime() + mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
-            var pose = ctx.poseStack();
-            pose.pushPose();
-            pose.translate(offset.x * scale, offset.y * scale, offset.z * scale);
-            pose.scale(scale, scale, scale);
-            pose.rotate(new org.joml.Quaternionf().rotationY((float) atan2(-offset.x, -offset.z)));
-            ctx.submitNodeCollector().submitCustomGeometry(pose, type,
-                    (m, out) -> tempest(m, out, time, gain));
-            pose.popPose();
-        });
+        }
+        float radius = max(28, min(112, mc.options.getEffectiveRenderDistance() * 11));
+        state.setRenderData(FRAME, new Frame(rain, List.copyOf(lashes), distant, now + (double) partialTick,
+                radius, shade, shaders, nativeSky));
     }
 
-    private static final Vector3f INK = new Vector3f(.016f, .073f, .081f);
-    private static final Vector3f STORM_SKY = new Vector3f(.038f, .067f, .17f);
-
-    private static boolean nativeSky(Minecraft mc) {
-        return mc.options.improvedFog().get() && !IrisCompat.isShaderPackInUse();
+    static void submit(SubmitCustomGeometryEvent event) {
+        var state = event.getLevelRenderState();
+        var frame = state.getRenderData(FRAME);
+        var camera = state.cameraRenderState.pos;
+        if (frame == null || camera == null || IrisCompat.isRenderingShadowPass())
+            return;
+        var pose = event.getPoseStack();
+        var collector = event.getSubmitNodeCollector();
+        if (frame.rain != null)
+            RainCourt.submit(frame.rain, camera, pose, collector);
+        if (!frame.arcs.isEmpty()) {
+            EffectBatch.GLOW.submit(collector, pose, (m, out) -> {
+                for (Lash lash : frame.arcs)
+                    arc(m, out, lash.swing, camera, frame.time - lash.tick);
+            });
+        }
+        // Some Iris packs interpret emissive entity materials as additive light.
+        // Cloud cover and the distant silhouette must absorb daylight.
+        var type = RenderTypes.entityTranslucent(StormClouds.SNOW);
+        if (frame.shade > .01 && !frame.nativeSky) {
+            var dome = frame.shaders ? type : RenderTypes.entityTranslucentEmissive(StormClouds.SNOW);
+            collector.submitCustomGeometry(pose, dome,
+                    (m, out) -> twilight(m, out, frame.radius, frame.shade));
+        }
+        if (frame.distant == null || frame.shade > .1)
+            return;
+        Vec3 offset = frame.distant.subtract(camera);
+        double gain = Presentation.horizon(offset.length());
+        if (gain < .01)
+            return;
+        // Project inside view distance at the same angular size. Foreground depth still occludes it.
+        float scale = (float) min(1, frame.radius / (offset.length() + 65));
+        pose.pushPose();
+        pose.translate(offset.x * scale, offset.y * scale, offset.z * scale);
+        pose.scale(scale, scale, scale);
+        pose.rotate(new org.joml.Quaternionf().rotationY((float) atan2(-offset.x, -offset.z)));
+        collector.submitCustomGeometry(pose, type,
+                (m, out) -> tempest(m, out, frame.time, gain));
+        pose.popPose();
     }
 
     // Sky skirt for shader packs that replace vanilla celestial colours or disabled Improved Fog.

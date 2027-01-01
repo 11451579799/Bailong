@@ -2,6 +2,7 @@
 import argparse
 from io import BytesIO
 import json
+import tomllib
 from pathlib import Path
 from struct import unpack_from
 from zipfile import ZipFile, ZIP_DEFLATED
@@ -23,14 +24,19 @@ def require(condition, message):
 
 
 def check_classes(jar):
-    mod = json.loads(jar.read('fabric.mod.json'))
-    for side, name in [('main', 'dev.jixue.Jixue'), ('client', 'dev.jixue.client.JixueClient')]:
-        require(name in mod['entrypoints'][side], f'Missing {side} entrypoint {name}')
-        jar.getinfo(name.replace('.', '/') + '.class')
+    require('fabric.mod.json' not in jar.namelist(), 'Fabric metadata in NeoForge build')
+    mod = tomllib.loads(jar.read('META-INF/neoforge.mods.toml').decode('utf8'))
+    require([entry['modId'] for entry in mod['mods']] == ['jixue'], 'Unexpected NeoForge mod ID')
+    deps = {dep['modId']: dep['versionRange'] for dep in mod['dependencies']['jixue']
+            if dep['type'] == 'required' and dep['side'] == 'BOTH'}
+    require(deps.get('minecraft') == '[26.4.1]' and 'neoforge' in deps, 'Incorrect target versions')
+    for name in ('dev/jixue/Jixue', 'dev/jixue/client/JixueClient'):
+        require(b'Lnet/neoforged/fml/common/Mod;' in jar.read(name + '.class'), f'Missing @Mod on {name}')
     jar.getinfo('dev/jixue/content/Setsu.class')
-    jar.getinfo(mod['icon'])
+    namespace, icon = mod['mods'][0]['iconFile'].split(':', 1)
+    jar.getinfo(f'assets/{namespace}/{icon}')
     for entry in mod['mixins']:
-        config = json.loads(jar.read(entry if isinstance(entry, str) else entry['config']))
+        config = json.loads(jar.read(entry['config']))
         for section in ('mixins', 'client', 'server'):
             for name in config.get(section, []):
                 jar.getinfo((config['package'] + '.' + name).replace('.', '/') + '.class')
@@ -40,6 +46,7 @@ def check_classes(jar):
                 for path in root.rglob('*.java')}
     for name in jar.namelist():
         if name.endswith('.class'):
+            require(b'net/fabricmc/' not in jar.read(name), f'Fabric reference in {name}')
             require(name[:-6].partition('$')[0] not in fixtures and '/preview/' not in name,
                     f'Development class in mod: {name}')
 

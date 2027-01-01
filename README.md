@@ -1,6 +1,6 @@
 # 霁雪 · 白龙降世 3.1
 
-Minecraft Java 26.4 的独立 Fabric 首领模组。白龙拥有 88 节脊柱、16 个受击部位与 14 种招式。玩家可以举盾照返、打断连招，在龙首失衡时近身追击。
+Minecraft Java 26.4.1 的独立 NeoForge 首领模组。白龙拥有 88 节脊柱、16 个受击部位与 14 种招式。玩家可以举盾照返、打断连招，在龙首失衡时近身追击。
 
 [安装与初试](#安装与初试) · [白龙配色](#白龙配色) · [生存玩法](#生存玩法与内容) · [四幕战斗](#阶段与核心机制) · [战斗配置](#战斗配置) · [开发索引](PROJECT_MAP.md)
 
@@ -13,10 +13,14 @@ Minecraft Java 26.4 的独立 Fabric 首领模组。白龙拥有 88 节脊柱、
 }
 ```
 
+## 加载器支持计划
+
+`neoforge-26.4.1` 分支仅支持 NeoForge。短期内计划将白龙 Boss 的新功能和维护集中到 NeoForge，现有 Fabric 26.4 版本保留在 `main`。切换前先验证客户端、独立服务端与联机战斗。独立龙娘暂不随本次迁移发布。
+
 ## 安装与初试
 
-1. 选择 Minecraft Java 26.4 的 Fabric 实例（Java 25 或更高版本，Fabric Loader 0.20.0 或更高版本）。
-2. 将 `jixue-boss-3.1.0+26.4.jar` 与匹配的 Fabric API 放入 `mods`。移除旧版白龙 JAR 并停用同名旧资源包/数据包，客户端和服务端须使用同一版本。
+1. 使用 Minecraft Java 26.4.1、Java 25 和 NeoForge 26.4.1.7-beta（或同一游戏版本的后续构建）。
+2. 将 `jixue-boss-neoforge-3.1.0+26.4.1.jar` 放入 `mods`。无需 Fabric API。移除旧版白龙 JAR 并停用同名旧资源包/数据包，客户端和服务端须使用同一版本。
 3. 在允许指令的非和平测试世界中，找一片开阔地。快速试战用 `/jixue boss`，体验完整祭坛流程用 `/jixue sanctum`，再取主台北侧补给箱中的唤龙玉，右键霜天祭坛。
 
 | 指令 | 用途 |
@@ -26,7 +30,7 @@ Minecraft Java 26.4 的独立 Fabric 首领模组。白龙拥有 88 节脊柱、
 | `/locate structure jixue:cloudsea_sanctum` | 在主世界定位自然生成的竹海遗坛 |
 | `/jixue sanctum` | 在前方约 22 格处依地势生成竹海遗坛和守卫石门 |
 | `/jixue reload` | 热重载 `config/jixue-boss.json` |
-| `/jixue maiden` | 安装 Setsu 后，在前方 3 格召出龙娘 |
+| `/jixue maiden` | 预留联动指令，需要兼容的 NeoForge 版 Setsu |
 | `/jixue status` | 查看附近白龙的阶段、血量、当前动作 |
 | `/jixue dismiss` | 移除附近白龙（无掉落） |
 
@@ -143,7 +147,7 @@ Minecraft Java 26.4 的独立 Fabric 首领模组。白龙拥有 88 节脊柱、
 
 ## 可选龙娘联动
 
-击杀白龙掉落霁雪龙珠。与独立模组 Setsu 双装且版本匹配时，右键龙珠召唤 `setsu:maiden`（失败保留龙珠）。单独安装白龙也可完整游玩。
+击杀白龙掉落霁雪龙珠。本分支保留 `setsu:maiden` 的召唤接口，目前的 Fabric 版 Setsu 无法直接搭配使用。未安装兼容版本时召唤失败会保留龙珠，单独安装白龙即可完整游玩。
 
 ## 战斗配置
 
@@ -166,7 +170,7 @@ Minecraft Java 26.4 的独立 Fabric 首领模组。白龙拥有 88 节脊柱、
 
 ## 从源码构建
 
-在本目录准备 JDK 25、Python 3 和 Pillow。可用 `JIXUE_JDK` 指定 JDK 根目录。首次构建需联网，由仓库自带的 Gradle Wrapper 下载依赖。仅实机预览需要本机已安装的 Fabric 实例。
+在本目录准备 JDK 25、Python 3.11 或更新版本和 Pillow。可用 `JIXUE_JDK` 指定 JDK 根目录。首次构建需联网，由仓库自带的 Gradle Wrapper 下载依赖。常规预览由 Gradle 启动隔离的 NeoForge 客户端。
 
 | 操作 | 命令 |
 | --- | --- |
@@ -174,6 +178,6 @@ Minecraft Java 26.4 的独立 Fabric 首领模组。白龙拥有 88 节脊柱、
 | 强制完整验证 | `python -B tools/dev.py full` |
 | 仅检查文档 | `python -B tools/dev.py docs` |
 | 隔离实机预览 | `python -B tools/preview.py` |
-| 分发已预览的版本 | `python -B release.py --compact --tested build/preview/mods/jixue.jar` |
+| 分发已预览的版本 | `python -B release.py --compact --tested build/preview-neo/fixture/jixue.jar` |
 
-使用 Iris 预览后，分发命令中的 `--tested` 路径改为 `build/preview-iris/mods/jixue.jar`。增量或完整验证通过后，模组 JAR 输出到仓库根目录。定向测试、预览环境与场景见 [开发索引](PROJECT_MAP.md)。
+使用 Iris 预览后，分发命令中的 `--tested` 路径改为 `build/preview-neo-iris/fixture/jixue.jar`。增量或完整验证通过后，模组 JAR 输出到仓库根目录。定向测试、预览环境与场景见 [开发索引](PROJECT_MAP.md)。

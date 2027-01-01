@@ -9,11 +9,11 @@ import dev.jixue.entity.StormEye;
 import dev.jixue.entity.StormWispEntity;
 import dev.jixue.entity.WhiteDragon;
 import dev.jixue.flight.Flight;
-import net.fabricmc.fabric.api.object.builder.v1.entity.FabricDefaultAttributeRegistry;
 import net.minecraft.core.Registry;
 import net.minecraft.core.registries.*;
 import net.minecraft.resources.*;
 import net.minecraft.world.entity.*;
+import net.neoforged.neoforge.event.entity.EntityAttributeCreationEvent;
 
 public final class ModEntities {
     private ModEntities() {
@@ -48,9 +48,11 @@ public final class ModEntities {
             EntityType.Builder.of(StormWispEntity::new, MobCategory.MONSTER).sized(0.95F, 0.95F).eyeHeight(0.5F)
                     .fireImmune().noLootTable().clientTrackingRange(8).updateInterval(1));
 
-    public static void registerAttributes() {
-        FabricDefaultAttributeRegistry.register(SENTINEL, FrostSentinel.attributes());
-        FabricDefaultAttributeRegistry.register(DRAGON, WhiteDragon.attributes());
-        FabricDefaultAttributeRegistry.register(STORM_WISP, StormWispEntity.attributes());
+    static void bootstrap() {}
+
+    static void registerAttributes(EntityAttributeCreationEvent event) {
+        event.put(SENTINEL, FrostSentinel.attributes().build());
+        event.put(DRAGON, WhiteDragon.attributes().build());
+        event.put(STORM_WISP, StormWispEntity.attributes().build());
     }
 }

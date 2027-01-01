@@ -1,30 +1,22 @@
-"""Run paired survival fights with Fabric's client game test, outside the launcher instance."""
+"""Run paired survival fights with the NeoForge studio client, outside the launcher instance."""
 import argparse
 import hashlib
 import itertools
 import json
 from pathlib import Path
 import shutil
-import subprocess
 import sys
 import time
 from zipfile import ZipFile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 from tools.dev import ROOT, gradle
-from tools.preview_runtime import INSTANCE, client_command, mod_jar
+from tools.preview_runtime import mod_jar, run_client
 from tools.balance_report import PROBES, read_case, report
 
 STYLES = ('orbit', 'orbitcall', 'melee', 'guard', 'bow', 'ride', 'pylon', 'mixed', 'ridefirst')
 PROFILES = ('regular', 'practiced', 'slow')
 OUT = ROOT / 'build/balance'
-
-
-def single(folder, pattern):
-    candidates = list(folder.glob(pattern))
-    if len(candidates) != 1:
-        raise RuntimeError(f'Expected exactly one {pattern} in {folder}: {candidates}')
-    return candidates[0]
 
 
 def prior_results(folder, jars):
@@ -46,9 +38,7 @@ def prior_results(folder, jars):
 def run(args):
     if not args.built and gradle('balanceRuntime', '--offline'):
         return 1
-    sources = (ROOT / 'build/libs' / mod_jar().name, ROOT / 'build/studio/studio.jar',
-               single(ROOT / 'build/studio/balance', 'fabric-client-gametest-api-v1-*.jar'),
-               single(INSTANCE / 'mods', 'fabric-api-*.jar'))
+    sources = (mod_jar(), ROOT / 'build/studio/studio.jar')
     jars = {p.name: hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     reused = {}
     if args.resume:
@@ -67,11 +57,11 @@ def run(args):
             if 'jixue-studio.mixins.json' not in jar.namelist():
                 raise ValueError('Rebuild balanceRuntime before using --fast or the additional strategies')
     game = OUT / (time.strftime('%Y%m%d-%H%M%S') + '-' + str(time.time_ns() % 1000000))
-    mods = game / 'mods'
-    mods.mkdir(parents=True)
-    for src in sources:
-        shutil.copyfile(src, mods / src.name)
-        if hashlib.sha256((mods / src.name).read_bytes()).hexdigest() != jars[src.name]:
+    fixture = game / 'fixture'
+    fixture.mkdir(parents=True)
+    for src, name in zip(sources, ('jixue.jar', 'studio.jar')):
+        shutil.copyfile(src, fixture / name)
+        if hashlib.sha256((fixture / name).read_bytes()).hexdigest() != jars[src.name]:
             raise ValueError(f'Build changed during staging: {src.name}')
     manifest = dict(cases=cases, seconds=args.seconds, jars=jars, reused=reused, fast=args.fast)
     (game / 'manifest.json').write_text(json.dumps(manifest, indent=2), encoding='utf8')
@@ -90,18 +80,11 @@ enableVsync:false
 inactivityFpsLimit:"minimized"
 soundCategory_master:0.0
 ''', encoding='utf8')
-    cmd = client_command(game)
-    cmd[1:1] = ['-XX:ActiveProcessorCount=6', '-Dfabric.client.gametest=true',
-                '-Dfabric.client.gametest.modid=jixue_studio',
-                f'-Djixue.balance.fast={str(args.fast).lower()}',
-                f'-Djixue.balance.seconds={args.seconds}']
-    cmd[cmd.index('--width') + 1] = '854'
-    cmd[cmd.index('--height') + 1] = '480'
+    jvm = ['-XX:ActiveProcessorCount=6', f'-Djixue.balance.fast={str(args.fast).lower()}',
+           f'-Djixue.balance.seconds={args.seconds}']
     print(f'{len(remaining)} fights in {game}', flush=True)
     log = game / 'balance.log'
-    with log.open('wb') as out:
-        result = subprocess.run(cmd, cwd=game, stdout=out, stderr=subprocess.STDOUT,
-                                timeout=240 + len(remaining) * (120 + args.seconds * 3))
+    result = run_client(game, jvm, log, 300 + len(remaining) * (120 + args.seconds * 3))
     messages = log.read_text(encoding='utf8', errors='replace')
     for line in messages.splitlines():
         if 'JIXUE_BALANCE' in line:

@@ -19,15 +19,16 @@
 
 ## 资源与验证
 
-- `src/main/resources` 存放 Fabric 元数据、Mixin 配置、`assets/jixue` 下的语言、音效和贴图，以及 `data` 下的配方、标签与世界生成数据。
+- `src/main/resources` 存放 NeoForge 元数据（`META-INF/neoforge.mods.toml`）、Mixin 配置、`assets/jixue` 下的语言、音效和贴图，以及 `data` 下的配方、标签与世界生成数据。
 - `build.gradle` 调用 `art/src/bake.py` 分别烘焙配色、动作和精灵图。配色见 `dragon_colors.py` 与 `materials/`，动作轨道用 TRK3（二阶差分、ZigZag、字节分平面），兼容读取 TRK2。编码见 `flight_storage.py` 与 `sentinel.py`，物品与环境见 `sprites.py`、`ruins.py` 和 `storm.py`，均在 `art/src/` 下。
 - 镇龙石傀源稿为 `art/Sentinel.blend`。烘焙读取 `art/work/frost_sentinel.bbmodel`，核对 `assets/jixue/textures/entity/frost_sentinel.png`（128×128），输出 `dev/jixue/sentinel.bin`。`SentinelTest` 覆盖五套动画。
 - `python -B tools/dev.py` 调用 `verifyMod`，按 Gradle 输入增量执行。`python -B tools/dev.py full` 强制重跑，依赖已缓存时可加 `--offline`。`tools/check_jar.py` 无损重打包并逐条核对内容，检查入口、资源引用与配色包。预览和发布使用根目录验证通过的 JAR。失败时先看控制台，Gradle 加 `-PverboseTests` 显示测试标准输出。JUnit 报告在 `build/reports/tests/test/index.html`。
 - 服务器碰撞计时在独立 JVM 中运行（`serverFlightTest`），随 `test` 自动执行。只查飞行用 `.\gradlew.bat test --tests '*FlightTest'`，替换类名可选其他 JUnit 用例。只查美术脚本用 `python -B -m unittest discover -s test -p "test_*.py" -v`。仅修改文档用 `python -B tools/dev.py docs`。
+- 使用 JDK 25 运行 `.\gradlew.bat runGameTestServer`，在 `build/gametest` 下启动独立的 NeoForge 测试服务端。`ServerTrial` 检查打包后的指令、祭坛方块实体和白龙生成、更新与查找。测试驱动只打进 `studio.jar`。
 
 ## 隔离预览
 
-`tools/preview.py` 读取本机 Fabric 实例的客户端、库、资源和 Fabric API。用 `MC_HOME` 指定 `.minecraft`，用 `MC_VERSION_DIR` 指定 `versions` 下的实例目录名。脚本先验证构建，再复制模组和 `build/studio/studio.jar` 到隔离实例。默认目录为 `build/preview`，指定 `--shader` 时为 `build/preview-iris`。光影预览需要实例中已安装 Iris 和 Sodium。`--shader` 接受光影 ZIP 文件名或包含 `shaders/` 的文件夹名。
+`tools/preview.py` 先验证构建，将模组和 `build/studio/studio.jar` 复制到隔离目录的 `fixture`，再通过 ModDevGradle 的 `runClient` 加载。测试代码会读取包内状态，因此 FML 用 `MOD_CLASSES` 将两个 JAR 组合为同一 Java 模块。`mods` 仅放额外的光影等依赖。默认目录为 `build/preview-neo`，光影与超分辨率分别使用 `build/preview-neo-iris` 和 `build/preview-neo-sr`。仅光影预览需要本机 NeoForge 实例及匹配的 Iris 和 Sodium。用 `MC_HOME` 指定 `.minecraft`，用 `MC_VERSION_DIR` 指定 `versions` 下的实例目录名。`--shader` 接受光影 ZIP 文件名或包含 `shaders/` 的文件夹名。
 
 不传计划时运行默认截图场景。`--fresh` 新建隔离世界，`--crop x y w h` 指定截图区域。可在一次启动中合并兼容的计划。
 
@@ -84,7 +85,7 @@ python -B tools/preview.py --fresh --body-trace tools/preview/field.txt
 
 日常对照用 `python -B tools/balance.py --fast --styles mixed guard orbitguard --seconds 180`。按改动替换相关打法，保留混合对照。短局只看前三分钟的进度和代价。遇到收益反转、返场或破界问题，再对相关打法使用 `--seconds 600` 复查整场。复盘已有数据直接使用统计脚本。
 
-运行前需有本机 Fabric 实例和离线构建缓存。每局由 [Fabric Client Game Test](https://github.com/FabricMC/fabric-docs/blob/main/reference/latest/src/gametest/java/com/example/docs/ExampleModClientGameTest.java) 新建独立世界，定位种子 8412 的天然遗坛。`BalancePlayer` 根据客户端视野、提示和已知场地操作，`BalanceLog` 在服务器逐刻记录。`--seeds 41 72` 控制玩家误差和起始绕行方向，白龙保留游戏随机性。`--profiles regular practiced slow` 分别模拟 5、3、8 刻反应延迟。每局从白龙生成开始计时，`melee`、`guard` 和三个禁弓专项全程不补弓。其余允许补弓的近战打法在结界持续 15 秒后可射眼，单列 `assisted`。实际破界方式 `ward_route` 由服务器记录，`strike` 代表近战击首。老日志仍按接雷、离背、断链和切断雷路事件推断，证据不足或冲突记为 `unknown`。
+首次运行前先执行完整构建并预览一次以缓存依赖。每局由 NeoForge 预览模组的 `BalanceTest` 新建独立世界，定位种子 8412 的天然遗坛。`BalancePlayer` 根据客户端视野、提示和已知场地操作，`BalanceLog` 在服务器逐刻记录。`--seeds 41 72` 控制玩家误差和起始绕行方向，白龙保留游戏随机性。`--profiles regular practiced slow` 分别模拟 5、3、8 刻反应延迟。每局从白龙生成开始计时，`melee`、`guard` 和三个禁弓专项全程不补弓。其余允许补弓的近战打法在结界持续 15 秒后可射眼，单列 `assisted`。实际破界方式 `ward_route` 由服务器记录，`strike` 代表近战击首。老日志仍按接雷、离背、断链和切断雷路事件推断，证据不足或冲突记为 `unknown`。
 
 用 `--styles` 选取打法。`orbit` 绕行等窗口，`orbitcall` 加入冷却结束后叫阵，`melee` 只用剑主动追击，`guard` 盾反近战，`bow` 纯弓，`ride` 叫阵或盾反后优先登背，`pylon` 鸣碑、借碑登龙与连碑。`mixed` 混合打法会优先攻击倒地且可接近的龙眼，`ridefirst` 只把这个选择改为优先登背。
 
@@ -92,7 +93,7 @@ python -B tools/preview.py --fresh --body-trace tools/preview/field.txt
 
 `guardclimb`、`guardbolt`、`guardwire` 都用盾反近战开局，到结界后分别尝试登背、借雷双返、连碑截龙。三种打法全程禁弓，结界期间关闭普通追击，保留各自的专项操作。和 `melee`、`guard`、`mixed` 同组运行可对照击首与射眼的消耗和耗时。
 
-`--fast` 使用原版刻冲刺和 Fabric 客户端测试的同步机制，每轮推进一个 50 毫秒游戏刻，每 8 刻绘制一次，仍逐刻检测准星、按键和服务器结算。加速局要求输入全覆盖，时长和冷却按游戏刻计算。加速与原速分开统计。
+`--fast` 使用原版刻冲刺和 `BalanceClockMixin`，每轮推进一个 50 毫秒游戏刻，每 8 刻绘制一次。`BalanceTest` 同步客户端与集成服务器的刻末事件，逐刻检测准星、按键和服务器结算。加速局要求输入全覆盖，时长和冷却按游戏刻计算。加速与原速分开统计。
 
 进程退出后可用 `python -B tools/balance.py --resume build/balance/<批次>` 续跑。它沿用原时钟与时限，校验模组和测试包、对局终态与采样完整性，仅重跑缺失或不完整的局，原始数据保留在原目录。更改测试代码后需单独建立新批次。
 

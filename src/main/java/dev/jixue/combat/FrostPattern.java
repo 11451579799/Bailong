@@ -1,7 +1,7 @@
 package dev.jixue.combat;
 
 import io.netty.buffer.ByteBuf;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.neoforged.neoforge.network.PacketDistributor;
 import net.minecraft.core.BlockPos;
 import net.minecraft.network.codec.StreamCodec;
 import net.minecraft.network.protocol.common.custom.CustomPacketPayload;
@@ -72,8 +72,8 @@ public record FrostPattern(Shape shape, Vec3 center, double radius, boolean elec
         // Include the perimeter even when the center is outside vanilla's particle range.
         double reach = RANGE + Math.hypot(radius, length) + 1;
         for (var player : level.players())
-            if (player.blockPosition().closerToCenterThan(center, reach) && ServerPlayNetworking.canSend(player, TYPE))
-                ServerPlayNetworking.send(player, this);
+            if (player.blockPosition().closerToCenterThan(center, reach) && player.connection.hasChannel(TYPE))
+                PacketDistributor.sendToPlayer(player, this);
     }
 
     public interface Dots {

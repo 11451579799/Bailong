@@ -2,8 +2,6 @@ package dev.jixue.content;
 
 import dev.jixue.Jixue;
 import dev.jixue.world.ModBlocks;
-import net.fabricmc.fabric.api.creativetab.v1.CreativeModeTabEvents;
-import net.fabricmc.fabric.api.creativetab.v1.FabricCreativeModeTab;
 import net.minecraft.core.Registry;
 import net.minecraft.core.dispenser.DispenseBehaviorIds;
 import net.minecraft.core.registries.BuiltInRegistries;
@@ -22,6 +20,7 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Rarity;
 import net.minecraft.world.item.SpawnEggItem;
 import net.minecraft.world.level.Level;
+import net.neoforged.neoforge.event.BuildCreativeModeTabContentsEvent;
 
 /**
  * Central item registry and exclusive Creative Mode Tab for Jixue: White Dragon.
@@ -81,22 +80,27 @@ public final class ModItems {
         return Registry.register(BuiltInRegistries.ITEM, key, ctor.apply(new Item.Properties().setId(key)));
     }
 
-    public static void registerCreativeTab() {
-        CreativeModeTab tab = FabricCreativeModeTab.builder()
+    static void bootstrap() {}
+
+    static void registerCreativeTab() {
+        CreativeModeTab tab = CreativeModeTab.builder()
                 .title(Component.translatable("itemGroup.jixue"))
                 .icon(() -> new ItemStack(SEAL))
+                .displayItems((parameters, output) -> {
+                    for (var item : new net.minecraft.world.level.ItemLike[] {
+                            ASTROLABE, SEAL, ECLIPSE_EDICT, ModBlocks.FROST_ALTAR, ModBlocks.STORM_PYLON,
+                            ModBlocks.DRAGON_TROPHY, SENTINEL_EGG, FROST_SCALE, FROST_TEMPLATE, PARRY_JADE,
+                            GALE_PLUME, THUNDER_SEAL, DISC, THUNDER_HORN, DRAGON_SINEW, HEART,
+                            CLOUD_CLEAVER, SKY_PEARL, MIRROR_AEGIS })
+                        output.accept(item);
+                })
                 .build();
         Registry.register(BuiltInRegistries.CREATIVE_MODE_TAB, TAB_KEY, tab);
-        var eggs = ResourceKey.create(Registries.CREATIVE_MODE_TAB, Identifier.withDefaultNamespace("spawn_eggs"));
-        CreativeModeTabEvents.modifyOutputEvent(eggs).register(output -> output.accept(SENTINEL_EGG));
-        CreativeModeTabEvents.modifyOutputEvent(TAB_KEY).register(output -> {
-            for (var item : new net.minecraft.world.level.ItemLike[] {
-                    ASTROLABE, SEAL, ECLIPSE_EDICT, ModBlocks.FROST_ALTAR, ModBlocks.STORM_PYLON,
-                    ModBlocks.DRAGON_TROPHY, SENTINEL_EGG, FROST_SCALE, FROST_TEMPLATE, PARRY_JADE,
-                    GALE_PLUME, THUNDER_SEAL, DISC, THUNDER_HORN, DRAGON_SINEW, HEART,
-                    CLOUD_CLEAVER, SKY_PEARL, MIRROR_AEGIS })
-                output.accept(item);
-        });
+    }
+
+    static void addSpawnEgg(BuildCreativeModeTabContentsEvent event) {
+        if (event.getTabKey().identifier().equals(Identifier.withDefaultNamespace("spawn_eggs")))
+            event.accept(SENTINEL_EGG);
     }
 
     private static final class RitualItem extends Item {

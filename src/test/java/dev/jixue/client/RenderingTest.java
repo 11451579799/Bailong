@@ -94,8 +94,8 @@ final class RenderingTest {
         var d = new Vector3f(.8f, -.5f, .6f);
         long uv0 = UVPair.pack(.125f, .25f), uv1 = UVPair.pack(.125f, .5f);
         long uv2 = UVPair.pack(.75f, .5f), uv3 = UVPair.pack(.75f, .25f);
-        var plain = new BakedQuad.MaterialInfo(null, null, null, null, null, -1, null, 0);
-        var glow = new BakedQuad.MaterialInfo(null, null, null, null, null, -1, null, 12);
+        var plain = new BakedQuad.MaterialInfo(null, null, null, null, null, -1, null, 0, true);
+        var glow = new BakedQuad.MaterialInfo(null, null, null, null, null, -1, null, 12, true);
         var quads = new BakedQuad[] {
                 new BakedQuad(a, b, c, d, uv0, uv1, uv2, uv3, Direction.EAST, plain),
                 new BakedQuad(d, c, b, a, uv2, uv3, uv0, uv1, Direction.WEST, glow)

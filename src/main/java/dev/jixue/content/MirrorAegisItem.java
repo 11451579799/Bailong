@@ -89,7 +89,7 @@ public final class MirrorAegisItem extends Item {
         return InteractionResult.CONSUME;
     }
 
-    /** Called by ServerLivingEntityEvents.ALLOW_DAMAGE when a player blocks an attack with Mirror Aegis. */
+    /** Cancel incoming damage before mitigation when Mirror Aegis parries the attack. */
     public static boolean tryPerfectGuard(ServerLevel level, ServerPlayer player, DamageSource source, float amount) {
         ItemStack use = player.getUseItem();
         if (amount <= .5F || !use.is(ModItems.MIRROR_AEGIS) || !(source.getEntity() instanceof LivingEntity foe)

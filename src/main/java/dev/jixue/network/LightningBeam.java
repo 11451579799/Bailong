@@ -2,7 +2,7 @@ package dev.jixue.network;
 
 import dev.jixue.Jixue;
 import io.netty.buffer.ByteBuf;
-import net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking;
+import net.neoforged.neoforge.network.PacketDistributor;
 import net.minecraft.core.BlockPos;
 import net.minecraft.core.particles.ParticleOptions;
 import net.minecraft.core.particles.ParticleTypes;
@@ -31,8 +31,8 @@ public record LightningBeam(Vec3 start, Vec3 end) implements CustomPacketPayload
         for (var player : level.players()) {
             if (!player.blockPosition().closerToCenterThan(midpoint, radius))
                 continue;
-            if (ServerPlayNetworking.canSend(player, TYPE))
-                ServerPlayNetworking.send(player, beam);
+            if (player.connection.hasChannel(TYPE))
+                PacketDistributor.sendToPlayer(player, beam);
             else
                 beam.draw(player.blockPosition(), (type, p, count, jitter, speed) ->
                         level.sendParticles(player, type, false, false, p.x, p.y, p.z, count, jitter, jitter, jitter, speed));

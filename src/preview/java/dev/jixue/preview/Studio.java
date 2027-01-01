@@ -10,7 +10,8 @@ import java.nio.file.Path;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.TimeUnit;
-import net.fabricmc.api.ClientModInitializer;
+import net.neoforged.api.distmarker.Dist;
+import net.neoforged.fml.common.Mod;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.world.Difficulty;
@@ -19,7 +20,8 @@ import net.minecraft.world.level.levelgen.WorldOptions;
 import net.minecraft.world.level.levelgen.presets.WorldPresets;
 
 /** Test-only client, packaged separately from the mod. */
-public final class Studio implements ClientModInitializer {
+@Mod(value = "jixue_studio", dist = Dist.CLIENT)
+public final class Studio {
     public static volatile boolean balanceSprint;
     public static final boolean TIMING = Boolean.getBoolean("jixue.preview.timingOnly");
     // Consumed on the render thread at the same HUD boundary as frame time.
@@ -31,16 +33,22 @@ public final class Studio implements ClientModInitializer {
             .collect(java.util.stream.Collectors.toUnmodifiableMap(Enum::name, shot -> shot));
     private Minecraft mc;
 
-    @Override
-    public void onInitializeClient() {
-        if (Boolean.getBoolean("fabric.client.gametest"))
-            return;
-        Duel.init();
-        ArrivalTrial.init();
-        PaletteTrial.init();
-        EffectTrial.init();
+    public Studio() {
+        BalanceTest balance = Integer.getInteger("jixue.balance.seconds", 0) > 0 ? new BalanceTest() : null;
+        if (balance == null) {
+            Duel.init();
+            ArrivalTrial.init();
+            PaletteTrial.init();
+            EffectTrial.init();
+        }
         Thread.ofPlatform().daemon().name("JixuePreview").start(() -> {
             try {
+                waitForMenu();
+                if (balance != null) {
+                    balance.run(mc);
+                    System.out.println("JIXUE_BALANCE_PASS");
+                    return;
+                }
                 run();
                 System.out.println("JIXUE_PREVIEW_PASS");
             } catch (Exception ex) {
@@ -52,35 +60,21 @@ public final class Studio implements ClientModInitializer {
         });
     }
 
-    private void run() throws Exception {
+    private void waitForMenu() throws Exception {
         long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
         while ((mc = Minecraft.getInstance()) == null || !mc.isGameLoadFinished() || mc.gui == null
                 || mc.gui.overlay() != null || mc.gui.screen() == null)
             waitForLoad(deadline);
+    }
+
+    private void run() throws Exception {
         var plan = Files.readAllLines(Path.of("plan.txt"));
         boolean terrain = plan.contains("GROVE_TRIAL");
         if (!FRESH)
             for (String line : plan)
                 if (line.endsWith("_TRIAL") || line.startsWith("STAGE ") || line.startsWith("RUINS "))
                     throw new IllegalArgumentException(line + " requires --fresh");
-        mc.submit(() -> {
-            mc.options.pauseOnLostFocus = false;
-            var flows = mc.createWorldOpenFlows();
-            if (Files.exists(Path.of("saves", WORLD, "level.dat"))) {
-                System.out.println("JIXUE_WORLD_REUSE");
-                flows.openWorld(WORLD, mc::stop);
-                return;
-            }
-            var data = new WorldDataConfiguration(new DataPackConfig(List.of("vanilla"), List.of()),
-                    WorldDataConfiguration.DEFAULT.enabledFeatures());
-            var settings = new LevelSettings(WORLD, GameType.CREATIVE,
-                    new LevelSettings.DifficultySettings(Difficulty.NORMAL, false, false), true, data);
-            flows.createFreshLevel(WORLD, settings, new WorldOptions(8412L, terrain, false),
-                    terrain ? WorldPresets::createNormalWorldDimensions : WorldPresets::createTestWorldDimensions, mc.gui.screen());
-        }).get();
-        while (mc.player == null || mc.level == null || mc.getSingleplayerServer() == null || mc.gui.screen() != null)
-            waitForLoad(deadline);
-        Thread.sleep(750);
+        openWorld(mc, WORLD, !FRESH, terrain, GameType.CREATIVE);
         var server = mc.getSingleplayerServer();
         int firstEye = 0;
         net.minecraft.core.BlockPos grove = null;
@@ -191,7 +185,7 @@ public final class Studio implements ClientModInitializer {
                 String name = arg + ".png";
                 mc.submit(() -> Screenshot.grab(mc.gameDirectory, name, mc.gameRenderer.mainRenderTarget(), 1,
                         msg -> System.out.println(msg.getString()))).get();
-                deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+                long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
                 while (!Files.isRegularFile(Path.of("screenshots", name)))
                     waitForLoad(deadline);
             } else {
@@ -200,6 +194,28 @@ public final class Studio implements ClientModInitializer {
             }
         }
         Thread.sleep(500);
+    }
+
+    static void openWorld(Minecraft mc, String name, boolean reuse, boolean terrain, GameType mode) throws Exception {
+        long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(120);
+        mc.submit(() -> {
+            mc.options.pauseOnLostFocus = false;
+            var flows = mc.createWorldOpenFlows();
+            if (reuse && Files.exists(Path.of("saves", name, "level.dat"))) {
+                System.out.println("JIXUE_WORLD_REUSE");
+                flows.openWorld(name, mc::stop);
+                return;
+            }
+            var data = new WorldDataConfiguration(new DataPackConfig(List.of("vanilla"), List.of()),
+                    WorldDataConfiguration.DEFAULT.enabledFeatures());
+            var settings = new LevelSettings(name, mode,
+                    new LevelSettings.DifficultySettings(Difficulty.NORMAL, false, false), true, data);
+            flows.createFreshLevel(name, settings, new WorldOptions(8412L, terrain, false),
+                    terrain ? WorldPresets::createNormalWorldDimensions : WorldPresets::createTestWorldDimensions, mc.gui.screen());
+        }).get();
+        while (mc.player == null || mc.level == null || mc.getSingleplayerServer() == null || mc.gui.screen() != null)
+            waitForLoad(deadline);
+        Thread.sleep(750);
     }
 
     private static void waitForLoad(long deadline) throws Exception {

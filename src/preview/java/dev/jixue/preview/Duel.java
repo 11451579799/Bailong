@@ -3,7 +3,6 @@ package dev.jixue.preview;
 import static dev.jixue.math.Easing.smooth;
 
 import com.mojang.blaze3d.platform.NativeImage;
-import dev.jixue.Jixue;
 import dev.jixue.content.ModEntities;
 import dev.jixue.entity.BodyTrace;
 import dev.jixue.entity.DuelTrace;
@@ -14,10 +13,11 @@ import java.io.PrintWriter;
 import java.nio.channels.Channels;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.TimeUnit;
-import net.fabricmc.fabric.api.client.event.lifecycle.v1.ClientTickEvents;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.HudElementRegistry;
-import net.fabricmc.fabric.api.client.rendering.v1.hud.VanillaHudElements;
-import net.fabricmc.fabric.api.event.lifecycle.v1.ServerTickEvents;
+import net.neoforged.neoforge.client.event.ClientTickEvent;
+import net.neoforged.neoforge.client.event.RenderHudLayerEvent;
+import net.neoforged.neoforge.client.gui.VanillaHudLayers;
+import net.neoforged.neoforge.common.NeoForge;
+import net.neoforged.neoforge.event.tick.ServerTickEvent;
 import net.minecraft.client.Minecraft;
 import net.minecraft.client.Screenshot;
 import net.minecraft.core.BlockPos;
@@ -45,12 +45,14 @@ final class Duel {
 
     static void init() {
         if (Boolean.getBoolean("jixue.preview.bodyTrace"))
-            ClientTickEvents.END_CLIENT_TICK.register(client -> {
+            NeoForge.EVENT_BUS.addListener((ClientTickEvent.Post event) -> {
+                var client = Minecraft.getInstance();
                 if (bodyTrial != null && client.level != null
                         && client.level.getEntity(bodyTrial.id) instanceof WhiteDragon dragon && dragon.isAlive())
                     bodyTrial.body.sample(dragon);
             });
-        ServerTickEvents.END_SERVER_TICK.register(server -> {
+        NeoForge.EVENT_BUS.addListener((ServerTickEvent.Post event) -> {
+            var server = event.getServer();
             dev.jixue.world.RiseTrial.tick(server.overworld());
             if (tracing == null || tracing.boss == null || !tracing.boss.isAlive())
                 return;
@@ -98,7 +100,8 @@ final class Duel {
                     .append(d.sigils(0).size()).append(',')
                     .append(d.sigils(0).isEmpty() ? 0 : d.sigils(0).getFirst().horizontalDistance()).append('\n');
         });
-        HudElementRegistry.attachElementAfter(VanillaHudElements.BOSS_BAR, Jixue.id("preview_timer"), g -> {
+        NeoForge.EVENT_BUS.addListener((RenderHudLayerEvent.Post event) -> {
+            if (!event.getName().equals(VanillaHudLayers.BOSS_OVERLAY)) return;
             if (lastFrame != 0 && samples < frameTimes.length) {
                 long now = System.nanoTime();
                 if (Studio.TIMING) {

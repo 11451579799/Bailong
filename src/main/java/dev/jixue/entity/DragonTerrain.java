@@ -126,6 +126,8 @@ public final class DragonTerrain {
                 backed(level, x, y, z - 2), backed(level, x, y, z + 2));
     }
 
+    // A physical strike only samples base resistance. There is no Explosion for NeoForge's contextual hook.
+    @SuppressWarnings("deprecation")
     private void strike(ServerLevel level, WhiteDragon dragon, int x, int y, int z, boolean strong, boolean impact) {
         budget.probes++;
         if (belowSupport(y, dragon.support(), impact, epicenter != null) || dragon.supportsCourt(x, y, z, impact))

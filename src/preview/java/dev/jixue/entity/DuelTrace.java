@@ -12,6 +12,10 @@ import dev.jixue.content.ModEntities;
 import dev.jixue.content.ModItems;
 import dev.jixue.content.Setsu;
 import dev.jixue.flight.Flight;
+import dev.jixue.network.CombatFrame;
+import dev.jixue.network.LightningBeam;
+import dev.jixue.network.RideSignal;
+import dev.jixue.network.StormSignal;
 import dev.jixue.world.AltarEntity;
 import dev.jixue.world.ModBlocks;
 import dev.jixue.world.PylonEntity;
@@ -31,6 +35,8 @@ import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.block.Blocks;
 import net.minecraft.world.phys.Vec3;
+import net.neoforged.fml.ModList;
+import net.neoforged.neoforge.common.CommonHooks;
 
 /** Keep package-level combat telemetry out of the shipping mod. */
 public final class DuelTrace {
@@ -38,14 +44,16 @@ public final class DuelTrace {
 
     public static void checkSummons(ServerPlayer player) {
         var level = player.level();
-        if (!net.fabricmc.fabric.api.networking.v1.ServerPlayNetworking.canSend(player, FrostPattern.TYPE))
-            throw new IllegalStateException("Frost pattern receiver unavailable");
+        for (var type : java.util.List.of(FrostPattern.TYPE, CombatFrame.TYPE, LightningBeam.TYPE,
+                RideSignal.TYPE, StormSignal.TYPE))
+            if (!player.connection.hasChannel(type))
+                throw new IllegalStateException("Client channel unavailable: " + type.id());
         if (net.minecraft.core.registries.BuiltInRegistries.ENTITY_TYPE.getOptional(Jixue.id("maiden")).isPresent())
             throw new IllegalStateException("Legacy maiden registered");
 
         var hand = InteractionHand.MAIN_HAND;
         var original = player.getItemInHand(hand);
-        boolean installed = net.fabricmc.loader.api.FabricLoader.getInstance().isModLoaded("setsu");
+        boolean installed = ModList.get().isLoaded("setsu");
         try {
             player.setItemInHand(hand, new ItemStack(ModItems.HEART));
             var result = ModItems.HEART.use(level, player, hand);
@@ -422,8 +430,8 @@ public final class DuelTrace {
         if (part.getBoundingBox().distanceToSqr(player.getEyePosition()) > Math.pow(player.entityInteractionRange(), 2))
             throw new IllegalStateException("Out of reach");
         var hand = InteractionHand.MAIN_HAND;
-        var use = net.fabricmc.fabric.api.event.player.UseEntityCallback.EVENT.invoker();
-        if (use.interact(player, player.level(), hand, part, null) != InteractionResult.SUCCESS)
+        if (CommonHooks.onInteractEntity(player, part, hand, part.center().subtract(part.position()))
+                != InteractionResult.SUCCESS)
             throw new IllegalStateException("Mount interaction rejected");
         player.swing(hand, player.getMainHandItem().getInteractAnimation(), true);
     }

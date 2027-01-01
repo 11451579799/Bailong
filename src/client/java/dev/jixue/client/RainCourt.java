@@ -109,11 +109,15 @@ public final class RainCourt {
         }
     }
 
-    static void submit(Minecraft mc, Vec3 eye, PoseStack poses, SubmitNodeCollector collector) {
-        if (center == null || age < 0)
-            return;
-        double t = age + mc.getDeltaTracker().getGameTimeDeltaPartialTick(false);
-        Vec3 d = Vec3.atCenterOf(center).subtract(eye);
+    record Frame(Vec3 center, double time) {}
+
+    static Frame extract(float partialTick) {
+        return center == null || age < 0 ? null : new Frame(Vec3.atCenterOf(center), age + partialTick);
+    }
+
+    static void submit(Frame frame, Vec3 eye, PoseStack poses, SubmitNodeCollector collector) {
+        double t = frame.time;
+        Vec3 d = frame.center.subtract(eye);
         poses.pushPose();
         poses.translate(d.x, d.y, d.z);
         collector.submitCustomGeometry(poses, RenderTypes.entityTranslucent(MIST),

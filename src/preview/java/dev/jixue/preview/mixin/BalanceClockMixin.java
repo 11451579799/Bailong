@@ -8,8 +8,7 @@ import org.spongepowered.asm.mixin.injection.At;
 import org.spongepowered.asm.mixin.injection.Inject;
 import org.spongepowered.asm.mixin.injection.callback.CallbackInfoReturnable;
 
-/** Fabric's client game test synchronizes one client tick, one server tick and one test step.
- * During a sprint supply one normal tick of game time without waiting for the wall clock. */
+/** During a sprint supply one normal tick of game time without waiting for the wall clock. */
 @Mixin(DeltaTracker.Timer.class)
 public abstract class BalanceClockMixin {
     @Shadow private long lastMs;

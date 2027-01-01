@@ -3,9 +3,9 @@ package dev.jixue.client;
 import com.mojang.brigadier.exceptions.CommandSyntaxException;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.TimeUnit;
-import net.fabricmc.fabric.api.client.command.v2.ClientCommands;
-import net.fabricmc.fabric.api.client.command.v2.FabricClientCommandSource;
-import net.fabricmc.fabric.api.client.rendering.v1.level.LevelExtractionEvents;
+import net.neoforged.neoforge.client.ClientCommandHandler;
+import net.neoforged.neoforge.client.event.ExtractLevelRenderStateEvent;
+import net.neoforged.neoforge.common.NeoForge;
 import net.minecraft.client.Minecraft;
 
 /** Exercise the registered client command and observe the palette baked into visible dragon frames. */
@@ -23,12 +23,12 @@ public final class PaletteTrial {
     public static void init() {
         // Iris owns the later render passes. Inspect the complete entity
         // snapshot before render submission consumes those states.
-        LevelExtractionEvents.END_EXTRACTION.register(context -> {
+        NeoForge.EVENT_BUS.addListener((ExtractLevelRenderStateEvent context) -> {
             Watch watch = pending;
             if (watch == null || IrisCompat.isRenderingShadowPass() || Minecraft.getInstance().gui.overlay() != null)
                 return;
             watch.extractions++;
-            for (var entity : context.levelState().entityRenderStates) {
+            for (var entity : context.getRenderState().entityRenderStates) {
                 if (!(entity instanceof DragonFrame frame))
                     continue;
                 watch.dragons++;
@@ -49,9 +49,9 @@ public final class PaletteTrial {
         DragonPalette expected = reload ? DragonPalette.VIOLET : DragonPalette.parse(step);
         Watch watch = mc.submit(() -> {
             if (!reload) {
-                var source = (FabricClientCommandSource) mc.getConnection().getSuggestionsProvider();
+                var source = ClientCommandHandler.getSource();
                 try {
-                    if (ClientCommands.getActiveDispatcher().execute("jixueskin " + step, source) != 1)
+                    if (ClientCommandHandler.getDispatcher().execute("jixueskin " + step, source) != 1)
                         throw new IllegalStateException("Failed /jixueskin " + step);
                 } catch (CommandSyntaxException e) {
                     throw new IllegalStateException("Invalid /jixueskin " + step, e);

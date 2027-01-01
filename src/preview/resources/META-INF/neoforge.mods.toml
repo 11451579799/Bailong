@@ -1,0 +1,9 @@
+${modMetadata}
+
+[[mods]]
+modId="jixue_studio"
+version="1.0.0"
+displayName="Jixue Studio"
+
+[[mixins]]
+config="jixue-studio.mixins.json"
