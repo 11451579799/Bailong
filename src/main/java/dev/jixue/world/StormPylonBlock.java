@@ -44,15 +44,7 @@ public final class StormPylonBlock extends CarvedBlock {
     @Override
     public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level level, BlockState state,
             BlockEntityType<T> type) {
-        if (type != PYLON_ENTITY)
-            return null;
-        if (level.isClientSide())
-            return (lvl, pos, st, be) -> {
-                PylonEntity pylon = (PylonEntity) be;
-                if (pylon.chargeTicks > 0)
-                    pylon.chargeTicks--;
-            };
-        return (lvl, pos, st, be) -> ((PylonEntity) be).serverTick((ServerLevel) lvl, pos, st);
+        return RitualEntity.ticker(level, type, PYLON_ENTITY);
     }
 
     @Override
@@ -72,7 +64,7 @@ public final class StormPylonBlock extends CarvedBlock {
             if (dragon != null && dragon.usePylon(server, sp, pe))
                 return InteractionResult.SUCCESS;
             sp.sendOverlayMessage(pe.isCharged()
-                    ? Component.translatable("altar.jixue.charged", pe.chargeTicks / 20)
+                    ? Component.translatable("altar.jixue.charged", pe.chargeTicks() / 20)
                     : Component.translatable("altar.jixue.empty"));
         }
         return InteractionResult.SUCCESS;

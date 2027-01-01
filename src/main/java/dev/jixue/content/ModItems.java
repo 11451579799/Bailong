@@ -63,12 +63,14 @@ public final class ModItems {
         return register(id, p -> new Item(p.stacksTo(1).rarity(Rarity.RARE)));
     }
 
-    public static final Item CLOUD_CLEAVER = register("cloud_cleaver",
-            p -> new CloudCleaverItem(p.stacksTo(1).durability(2400).repairable(FROST_SCALE).enchantable(16).rarity(Rarity.EPIC).fireResistant()));
-    public static final Item SKY_PEARL = register("sky_pearl",
-            p -> new SkyPearlItem(p.durability(960).repairable(FROST_SCALE).enchantable(14).rarity(Rarity.EPIC).fireResistant()));
-    public static final Item MIRROR_AEGIS = register("mirror_aegis",
-            p -> new MirrorAegisItem(p.stacksTo(1).durability(1200).repairable(FROST_SCALE).enchantable(14).rarity(Rarity.EPIC).fireResistant()));
+    public static final Item CLOUD_CLEAVER = register("cloud_cleaver", p -> new CloudCleaverItem(relic(p, 2400, 16)));
+    public static final Item SKY_PEARL = register("sky_pearl", p -> new SkyPearlItem(relic(p, 960, 14)));
+    public static final Item MIRROR_AEGIS = register("mirror_aegis", p -> new MirrorAegisItem(relic(p, 1200, 14)));
+
+    private static Item.Properties relic(Item.Properties p, int durability, int enchantability) {
+        return p.stacksTo(1).durability(durability).repairable(FROST_SCALE).enchantable(enchantability)
+                .rarity(Rarity.EPIC).fireResistant();
+    }
 
     public static final ResourceKey<CreativeModeTab> TAB_KEY = ResourceKey.create(Registries.CREATIVE_MODE_TAB,
             Jixue.id("jixue"));
@@ -88,25 +90,12 @@ public final class ModItems {
         var eggs = ResourceKey.create(Registries.CREATIVE_MODE_TAB, Identifier.withDefaultNamespace("spawn_eggs"));
         CreativeModeTabEvents.modifyOutputEvent(eggs).register(output -> output.accept(SENTINEL_EGG));
         CreativeModeTabEvents.modifyOutputEvent(TAB_KEY).register(output -> {
-            output.accept(ASTROLABE);
-            output.accept(SEAL);
-            output.accept(ECLIPSE_EDICT);
-            output.accept(ModBlocks.FROST_ALTAR);
-            output.accept(ModBlocks.STORM_PYLON);
-            output.accept(ModBlocks.DRAGON_TROPHY);
-            output.accept(SENTINEL_EGG);
-            output.accept(FROST_SCALE);
-            output.accept(FROST_TEMPLATE);
-            output.accept(PARRY_JADE);
-            output.accept(GALE_PLUME);
-            output.accept(THUNDER_SEAL);
-            output.accept(DISC);
-            output.accept(THUNDER_HORN);
-            output.accept(DRAGON_SINEW);
-            output.accept(HEART);
-            output.accept(CLOUD_CLEAVER);
-            output.accept(SKY_PEARL);
-            output.accept(MIRROR_AEGIS);
+            for (var item : new net.minecraft.world.level.ItemLike[] {
+                    ASTROLABE, SEAL, ECLIPSE_EDICT, ModBlocks.FROST_ALTAR, ModBlocks.STORM_PYLON,
+                    ModBlocks.DRAGON_TROPHY, SENTINEL_EGG, FROST_SCALE, FROST_TEMPLATE, PARRY_JADE,
+                    GALE_PLUME, THUNDER_SEAL, DISC, THUNDER_HORN, DRAGON_SINEW, HEART,
+                    CLOUD_CLEAVER, SKY_PEARL, MIRROR_AEGIS })
+                output.accept(item);
         });
     }
 

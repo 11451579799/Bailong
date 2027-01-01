@@ -4,6 +4,7 @@ import com.google.gson.JsonParser;
 import dev.jixue.combat.Battle.Move;
 import dev.jixue.combat.CombatMechanics;
 import dev.jixue.world.ModBlocks.Ruin;
+import it.unimi.dsi.fastutil.longs.LongOpenHashSet;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
@@ -12,6 +13,7 @@ import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.SectionPos;
 import net.minecraft.world.phys.Vec3;
 import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -58,21 +60,21 @@ final class RuinLayoutTest {
         var ledger = new it.unimi.dsi.fastutil.longs.LongArrayList();
         for (var c : cells)
             ledger.add(c.offset().offset(-13, 111, 22).asLong());
-        var original = new it.unimi.dsi.fastutil.longs.LongOpenHashSet(ledger);
+        var original = new LongOpenHashSet(ledger);
         RuinLayout.groupForRemoval(ledger);
         var seenSections = new HashSet<Long>();
         long previousSection = Long.MIN_VALUE;
         for (int i = 0; i < ledger.size(); i++) {
             long pos = ledger.getLong(i);
-            long section = net.minecraft.core.SectionPos.blockToSection(pos);
+            long section = SectionPos.blockToSection(pos);
             if (!original.remove(pos) || section != previousSection && !seenSections.add(section))
                 fail("Retirement duplicated a block or reopened a section");
             previousSection = section;
         }
         assertTrue(original.isEmpty());
         for (int sign : new int[]{-1, 1}) {
-            assertTrue(used.contains(net.minecraft.core.BlockPos.asLong(0, 72, sign * 48)));
-            assertTrue(used.contains(net.minecraft.core.BlockPos.asLong(23, 38, sign * 48)));
+            assertTrue(used.contains(BlockPos.asLong(0, 72, sign * 48)));
+            assertTrue(used.contains(BlockPos.asLong(23, 38, sign * 48)));
         }
         var doomed = new HashSet<Long>();
         int order = -1;
@@ -82,8 +84,8 @@ final class RuinLayoutTest {
             order = c.fractureOrder();
             doomed.add(c.offset().asLong());
         }
-        assertTrue(doomed.contains(net.minecraft.core.BlockPos.asLong(-12, 19, -37)));
-        assertTrue(doomed.contains(net.minecraft.core.BlockPos.asLong(45, 53, 0)));
+        assertTrue(doomed.contains(BlockPos.asLong(-12, 19, -37)));
+        assertTrue(doomed.contains(BlockPos.asLong(45, 53, 0)));
         int top = RuinLayout.TOP;
         var rim = RuinLayout.brokenRim();
         assertTrue(rim.length > 128 && rim.length < 1500);
@@ -94,7 +96,7 @@ final class RuinLayoutTest {
                 fail("Unsafe celestial wheel fracture " + p);
             top = p.getY();
         }
-        assertTrue(!doomed.contains(net.minecraft.core.BlockPos.asLong(0, 59, -45)));
+        assertTrue(!doomed.contains(BlockPos.asLong(0, 59, -45)));
         assertTrue(!RuinLayout.fragileWall(21, 1, 0) && RuinLayout.fragileWall(-14, 1, -38)
                 && !RuinLayout.fragileWall(-14, -1, -38));
         assertTrue(RuinLayout.fragileWall(45, 53, 0) && RuinLayout.fragileWall(-12, 19, -37));
@@ -107,7 +109,7 @@ final class RuinLayoutTest {
                 shattered++;
         }
         assertTrue(shattered > 60 && shattered < RuinLayout.lowerWalls().length / 2);
-        var parapet = new net.minecraft.core.BlockPos(0, 3, -22);
+        var parapet = new BlockPos(0, 3, -22);
         assertTrue(RuinLayout.shockDelay(parapet, 0, 0, 0, false) < 0);
         assertTrue(RuinLayout.shockDelay(parapet, 0, 0, -16, false) >= 0);
         assertTrue(RuinLayout.shockDelay(parapet, 0, 0, 0, true) > RuinLayout.shockDelay(parapet.below(), 0, 0, 0, true));
@@ -118,14 +120,14 @@ final class RuinLayoutTest {
         }
         assertTrue(cursor == cells.length);
         // A player can run from the inner court to all eight tower interiors without jumping.
-        var floor = new HashSet<net.minecraft.core.BlockPos>();
+        var floor = new HashSet<BlockPos>();
         for (var cell : cells) {
             var p = cell.offset();
             if (p.getY() == -1 && !used.contains(p.above().asLong()) && !used.contains(p.above(2).asLong()))
                 floor.add(p);
         }
-        var queue = new ArrayDeque<net.minecraft.core.BlockPos>();
-        var origin = new net.minecraft.core.BlockPos(0, -1, -16);
+        var queue = new ArrayDeque<BlockPos>();
+        var origin = new BlockPos(0, -1, -16);
         assertTrue(floor.remove(origin));
         queue.add(origin);
         while (!queue.isEmpty()) {
@@ -136,7 +138,7 @@ final class RuinLayoutTest {
         }
         for (int i = 0; i < 8; i++) {
             double a = i * Math.PI / 4, radius = CloudseaSanctum.radius(i);
-            var foot = new net.minecraft.core.BlockPos((int) Math.round(-Math.sin(a) * radius), -1,
+            var foot = new BlockPos((int) Math.round(-Math.sin(a) * radius), -1,
                     (int) Math.round(-Math.cos(a) * radius));
             if (floor.contains(foot))
                 fail("unreachable tower " + i + " at " + foot);
@@ -174,7 +176,7 @@ final class RuinLayoutTest {
         int period = RuinLayout.RISE_PERIOD;
         for (int x = 0; x < 16; x += 3)
             for (int z = 1; z < 16; z += 3) {
-                var altar = new net.minecraft.core.BlockPos(x - 16, 111, z);
+                var altar = new BlockPos(x - 16, 111, z);
                 var staged = RuinLayout.risePlan(altar, period);
                 var remaining = new HashSet<>(java.util.Arrays.asList(cells));
                 int prior = -1;
@@ -195,16 +197,16 @@ final class RuinLayoutTest {
         assertTrue(stagedTouches * 3 < originalTouches * 2);
     }
 
-    private static int sectionTouches(net.minecraft.core.BlockPos altar, RuinLayout.Cell[] plan, int period) {
+    private static int sectionTouches(BlockPos altar, RuinLayout.Cell[] plan, int period) {
         int cursor = 0, touches = 0;
-        var sections = new it.unimi.dsi.fastutil.longs.LongOpenHashSet();
+        var sections = new LongOpenHashSet();
         for (int tick = 0; tick <= CloudseaSanctum.RISE_END; tick++) {
             sections.clear();
             for (int n = 0; n < RuinLayout.BATCH && cursor < plan.length; ++n) {
                 var cell = plan[cursor];
                 if (RuinLayout.riseTick(cell, altar, period) > tick)
                     break;
-                sections.add(net.minecraft.core.SectionPos.asLong(altar.offset(cell.offset())));
+                sections.add(SectionPos.asLong(altar.offset(cell.offset())));
                 cursor++;
             }
             touches += sections.size();

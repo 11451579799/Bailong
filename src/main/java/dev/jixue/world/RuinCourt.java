@@ -22,6 +22,7 @@ import net.minecraft.world.effect.MobEffects;
 import net.minecraft.world.entity.LivingEntity;
 import net.minecraft.world.level.block.Block;
 import net.minecraft.world.level.block.Blocks;
+import net.minecraft.world.level.chunk.LevelChunk;
 import net.minecraft.world.level.saveddata.SavedData;
 import net.minecraft.world.level.saveddata.SavedDataType;
 import net.minecraft.world.phys.AABB;
@@ -144,6 +145,22 @@ public final class RuinCourt extends SavedData {
         }
     }
 
+    // Rise and retirement visit runs of nearby blocks. Never retain a chunk (or a miss) across ticks.
+    private static final class Batch {
+        private int x = Integer.MIN_VALUE, z;
+        private LevelChunk chunk;
+
+        LevelChunk loaded(ServerLevel level, BlockPos pos) {
+            int cx = pos.getX() >> 4, cz = pos.getZ() >> 4;
+            if (x != cx || z != cz) {
+                x = cx;
+                z = cz;
+                chunk = level.getChunkSource().getChunkNow(cx, cz);
+            }
+            return chunk;
+        }
+    }
+
     private static final class Site {
         static final Codec<Site> CODEC = RecordCodecBuilder.create(b -> b.group(
                 BlockPos.CODEC.fieldOf("altar").forGetter(s -> s.altar),
@@ -209,13 +226,14 @@ public final class RuinCourt extends SavedData {
             int budget = RuinLayout.batchSize(wheel ? 24 : 104, level.getServer().getCurrentSmoothedTickTime());
             int limit = Math.min(index + budget, plan.length);
             int debris = 0;
+            var batch = new Batch();
             while (index < limit && (wheel ? RuinLayout.TOP - plan[index].offset().getY()
                     : plan[index].fractureOrder()) == band) {
                 RuinLayout.Cell cell = plan[index++];
                 BlockPos p = altar.offset(cell.offset());
                 if (!owns(p))
                     continue;
-                var chunk = level.getChunkSource().getChunkNow(p.getX() >> 4, p.getZ() >> 4);
+                var chunk = batch.loaded(level, p);
                 if (chunk == null)
                     continue;
                 var state = chunk.getBlockState(p);
@@ -278,12 +296,13 @@ public final class RuinCourt extends SavedData {
             for (var e : residents)
                 occupied.add(e.getBoundingBox().inflate(.18));
             residents.clear();
+            var batch = new Batch();
             while (cursor < limit) {
                 RuinLayout.Cell c = plan[cursor++];
                 BlockPos pos = altar.offset(c.offset());
                 if (!level.isInWorldBounds(pos) || !level.getWorldBorder().isWithinBounds(pos))
                     continue;
-                var chunk = level.getChunkSource().getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+                var chunk = batch.loaded(level, pos);
                 if (chunk == null || !chunk.getBlockState(pos).isAir() || intersects(occupied, pos))
                     continue;
                 var state = ModBlocks.ruinState(c.carving());
@@ -324,10 +343,11 @@ public final class RuinCourt extends SavedData {
                             200 + Math.max(0, foot.getY() - altar.getY()) * 10, 0, false, false, true));
             }
             int budget = RuinLayout.batchSize(RuinLayout.BATCH, level.getServer().getCurrentSmoothedTickTime());
+            var batch = new Batch();
             while (skipped < placed.size() && budget-- > 0) {
                 int i = placed.size() - 1 - skipped;
                 BlockPos p = BlockPos.of(placed.getLong(i));
-                var chunk = level.getChunkSource().getChunkNow(p.getX() >> 4, p.getZ() >> 4);
+                var chunk = batch.loaded(level, p);
                 if (chunk == null) {
                     skipped++;
                     continue;

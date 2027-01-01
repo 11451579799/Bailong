@@ -52,15 +52,7 @@ public final class FrostAltarBlock extends CarvedBlock {
     @Override
     public <T extends BlockEntity> BlockEntityTicker<T> getTicker(Level level, BlockState state,
             BlockEntityType<T> type) {
-        if (type != ALTAR_ENTITY)
-            return null;
-        if (level.isClientSide())
-            return (lvl, pos, st, be) -> {
-                AltarEntity altar = (AltarEntity) be;
-                if (altar.ritualTicks > 0)
-                    altar.ritualTicks--;
-            };
-        return (lvl, pos, st, be) -> ((AltarEntity) be).serverTick((ServerLevel) lvl, pos, st);
+        return RitualEntity.ticker(level, type, ALTAR_ENTITY);
     }
 
     @Override

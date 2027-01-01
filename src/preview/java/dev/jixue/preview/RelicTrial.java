@@ -5,6 +5,7 @@ import dev.jixue.world.AltarEntity;
 import dev.jixue.world.ModBlocks;
 import java.util.List;
 import net.minecraft.core.BlockPos;
+import net.minecraft.core.component.DataComponents;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.tags.ItemTags;
 import net.minecraft.world.InteractionHand;
@@ -38,6 +39,8 @@ final class RelicTrial {
             ItemStack stack = new ItemStack(item);
             check(stack.isDamageableItem() && stack.isEnchantable() && stack.isValidRepairItem(scale),
                     "Missing equipment components for " + item);
+            check(stack.get(DataComponents.ENCHANTABLE).value() == (item == ModItems.CLOUD_CLEAVER ? 16 : 14),
+                    "Wrong enchantability for " + item);
             check(stack.is(ItemTags.DURABILITY_ENCHANTABLE) && stack.is(ItemTags.VANISHING_ENCHANTABLE),
                     "Missing durability tags for " + item);
             check(stack.is(ItemTags.SHARP_WEAPON_ENCHANTABLE) == (item == ModItems.CLOUD_CLEAVER),

@@ -8,13 +8,8 @@ import dev.jixue.entity.WhiteDragon;
 import dev.jixue.flight.Descent;
 import dev.jixue.network.LightningBeam;
 import net.minecraft.core.BlockPos;
-import net.minecraft.core.HolderGetter;
 import net.minecraft.core.particles.ParticleTypes;
-import net.minecraft.nbt.CompoundTag;
 import net.minecraft.network.chat.Component;
-import net.minecraft.network.protocol.Packet;
-import net.minecraft.network.protocol.game.ClientGamePacketListener;
-import net.minecraft.network.protocol.game.ClientboundBlockEntityDataPacket;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.sounds.SoundEvents;
@@ -24,7 +19,6 @@ import net.minecraft.world.entity.EntitySpawnReason;
 import net.minecraft.world.entity.EntityTypes;
 import net.minecraft.world.entity.LightningBolt;
 import net.minecraft.world.item.ItemStack;
-import net.minecraft.world.level.block.entity.BlockEntity;
 import net.minecraft.world.level.block.state.BlockState;
 import net.minecraft.world.level.storage.ValueInput;
 import net.minecraft.world.level.storage.ValueOutput;
@@ -34,8 +28,7 @@ import static dev.jixue.world.ModBlocks.LIT;
 import static dev.jixue.world.ModBlocks.STORM_PYLON;
 import static dev.jixue.world.ModBlocks.nearbyPylons;
 
-public final class AltarEntity extends BlockEntity {
-    int ritualTicks;
+public final class AltarEntity extends RitualEntity {
     boolean ascendedRitual;
     private float arrivalYaw;
     public long raisedAt = -1;
@@ -56,7 +49,7 @@ public final class AltarEntity extends BlockEntity {
     }
 
     boolean awaiting(java.util.UUID guardian) {
-        return ritualTicks > 0 && guardian.equals(expectedDragon);
+        return remainingTicks > 0 && guardian.equals(expectedDragon);
     }
     private BlockPos openingPin;
     private java.util.UUID caller;
@@ -92,11 +85,11 @@ public final class AltarEntity extends BlockEntity {
     }
 
     public boolean isRitualActive() {
-        return ritualTicks > 0;
+        return remainingTicks > 0;
     }
 
     public int ritualTicks() {
-        return ritualTicks;
+        return remainingTicks;
     }
 
     public boolean isAscendedRitual() {
@@ -113,7 +106,7 @@ public final class AltarEntity extends BlockEntity {
             player.sendSystemMessage(Component.translatable("altar.jixue.sinking"));
             return false;
         }
-        if (ritualTicks > 0) {
+        if (remainingTicks > 0) {
             player.sendSystemMessage(Component.translatable("altar.jixue.busy"));
             return false;
         }
@@ -125,7 +118,7 @@ public final class AltarEntity extends BlockEntity {
         if (!player.hasInfiniteMaterials())
             offering = stack.split(1);
         arrivalYaw = (float)Math.toDegrees(Math.atan2(center.x - player.getX(), player.getZ() - center.z));
-        ritualTicks = duration();
+        remainingTicks = duration();
         expectedDragon = null;
         raisedAt = -1;
         openingPin = null;
@@ -169,6 +162,7 @@ public final class AltarEntity extends BlockEntity {
         setChanged();
     }
 
+    @Override
     void serverTick(ServerLevel level, BlockPos pos, BlockState state) {
         if (finishCanopy && level.getGameTime() % 20 == 0 && BambooGrove.finishCanopy(level, pos)) {
             finishCanopy = false;
@@ -179,10 +173,10 @@ public final class AltarEntity extends BlockEntity {
             RuinLayout.prepare();
             indexed = true;
         }
-        if (ritualTicks <= 0)
+        if (remainingTicks <= 0)
             return;
         Vec3 c = Vec3.atCenterOf(pos);
-        int elapsed = duration() - ritualTicks;
+        int elapsed = duration() - remainingTicks;
         double progress = elapsed / (double)duration();
         if (grove && elapsed == 90 && expectedDragon == null && !RuinCourt.occupied(level, pos)) {
             // Reserve a single court before the dragon appears. The saved altar owns the reservation.
@@ -193,7 +187,7 @@ public final class AltarEntity extends BlockEntity {
             level.sendBlockUpdated(pos, state, state, 3);
         }
         if (grove && elapsed < 40) {
-            ritualTicks--;
+            remainingTicks--;
             return;
         }
         // The jade runs reach the four pylons before the broken stones rise.
@@ -202,7 +196,7 @@ public final class AltarEntity extends BlockEntity {
             int i = beat / gap;
             BlockPos source = pos.offset(i == 0 ? 11 : i == 2 ? -11 : 0, 1, i == 1 ? 11 : i == 3 ? -11 : 0);
             if (level.isLoaded(source) && level.getBlockEntity(source) instanceof PylonEntity pylon) {
-                pylon.charge(level, ritualTicks + 20);
+                pylon.charge(level, remainingTicks + 20);
                 Vec3 tip = Vec3.atCenterOf(source).add(0, .7, 0);
                 LightningBeam.send(level, tip, c.add(0, 1 + progress * 3, 0));
                 level.playSound(null, source, SoundEvents.AMETHYST_BLOCK_RESONATE, SoundSource.BLOCKS,
@@ -210,7 +204,7 @@ public final class AltarEntity extends BlockEntity {
             }
         }
         // Spiral convergence particles rising above the altar
-        if (!grove && ritualTicks % 2 == 0) {
+        if (!grove && remainingTicks % 2 == 0) {
             double r = 4.6 * (1.0 - 0.65 * progress);
             double a = elapsed * 0.24;
             for (int i = 0; i < 3; i++) {
@@ -231,17 +225,17 @@ public final class AltarEntity extends BlockEntity {
                     LightningBeam.send(level, Vec3.atCenterOf(pin).add(0,.6,0), c.add(0,4.5,0));
             }
         }
-        if (!grove && ritualTicks == 55) {
+        if (!grove && remainingTicks == 55) {
             level.playSound(null, c.x, c.y, c.z, DragonVoice.TEMPEST, SoundSource.HOSTILE, 1.2F,
                     ascendedRitual ? 0.86F : 1.0F);
         }
-        if (!grove && (ritualTicks == 30 || ritualTicks == 15)) {
-            double ang = ritualTicks * 0.4;
+        if (!grove && (remainingTicks == 30 || remainingTicks == 15)) {
+            double ang = remainingTicks * 0.4;
             spawnVisualBolt(level, c.add(Math.cos(ang) * 7.0, 0, Math.sin(ang) * 7.0));
             level.playSound(null, c.x, c.y, c.z, SoundEvents.LIGHTNING_BOLT_THUNDER, SoundSource.HOSTILE, 0.95F,
                     0.72F);
         }
-        if (--ritualTicks == 0) {
+        if (--remainingTicks == 0) {
             if (summon(level, pos, c))
                 offering = ItemStack.EMPTY;
             else
@@ -319,7 +313,7 @@ public final class AltarEntity extends BlockEntity {
 
     @Override
     public void preRemoveSideEffects(BlockPos pos, BlockState state) {
-        if (level instanceof ServerLevel server && ritualTicks > 0)
+        if (level instanceof ServerLevel server && remainingTicks > 0)
             refund(server, worldPosition);
         super.preRemoveSideEffects(pos, state);
     }
@@ -343,10 +337,10 @@ public final class AltarEntity extends BlockEntity {
             out.store("ExpectedDragon", net.minecraft.core.UUIDUtil.CODEC, expectedDragon);
         if (raisedAt >= 0)
             out.putLong("CourtStart", raisedAt);
-        out.putInt("RitualTicks", ritualTicks);
-        if (ritualTicks > 0)
+        out.putInt("RitualTicks", remainingTicks);
+        if (remainingTicks > 0)
             out.putFloat("ArrivalYaw", arrivalYaw);
-        if (ritualTicks > 0 && openingPin != null) {
+        if (remainingTicks > 0 && openingPin != null) {
             out.putLong("OpeningPin", openingPin.asLong());
             if (caller != null)
                 out.store("EntryCaller", net.minecraft.core.UUIDUtil.CODEC, caller);
@@ -368,25 +362,15 @@ public final class AltarEntity extends BlockEntity {
         finishCanopy = in.getBooleanOr("FinishCanopy", false);
         expectedDragon = in.read("ExpectedDragon", net.minecraft.core.UUIDUtil.CODEC).orElse(null);
         raisedAt = in.getLongOr("CourtStart", -1L);
-        ritualTicks = in.getIntOr("RitualTicks", 0);
+        remainingTicks = in.getIntOr("RitualTicks", 0);
         arrivalYaw = in.getFloatOr("ArrivalYaw", 0);
         caller = in.read("EntryCaller", net.minecraft.core.UUIDUtil.CODEC).orElse(null);
-        openingPin = ritualTicks > 0 ? in.getLong("OpeningPin").map(BlockPos::of).orElse(null) : null;
-        offering = ritualTicks > 0 ? in.read("Offering", ItemStack.CODEC).orElse(ItemStack.EMPTY) : ItemStack.EMPTY;
+        openingPin = remainingTicks > 0 ? in.getLong("OpeningPin").map(BlockPos::of).orElse(null) : null;
+        offering = remainingTicks > 0 ? in.read("Offering", ItemStack.CODEC).orElse(ItemStack.EMPTY) : ItemStack.EMPTY;
         ascendedRitual = in.getBooleanOr("AscendedRitual", false);
         bestTicks = in.getIntOr("BestTicks", 0);
         bestParries = in.getIntOr("BestParries", 0);
         clearedNoHit = in.getBooleanOr("NoHit", false);
         totalClears = in.getIntOr("TotalClears", 0);
-    }
-
-    @Override
-    public CompoundTag getUpdateTag(HolderGetter.Provider registries) {
-        return saveWithoutMetadata(registries);
-    }
-
-    @Override
-    public Packet<ClientGamePacketListener> getUpdatePacket() {
-        return ClientboundBlockEntityDataPacket.create(this);
     }
 }
